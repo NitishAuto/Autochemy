@@ -229,9 +229,10 @@ class ORCASoftwareSuite:
         #         except Exception:
         #             pass
         # self.header_text_base = f"{user_name}'s Auto" if user_name else "Auto"
-        user_name="Auto"
-        self.sidebar_header = tk.Canvas(self.sidebar, height=36, highlightthickness=0)
-        self.sidebar_header.pack(fill=tk.X, pady=(0, 10), padx=4)
+        self.header_text_base = "Auto"
+        self._sidebar_logo_cache = None
+        self.sidebar_header = tk.Canvas(self.sidebar, height=118, highlightthickness=0, bd=0)
+        self.sidebar_header.pack(fill=tk.X, pady=(0, 8), padx=4)
         self.sidebar_header.bind("<Configure>", lambda e: self._draw_sidebar_header())
 
         self._sidebar_top_frame = ttk.Frame(self.sidebar)
@@ -454,33 +455,68 @@ class ORCASoftwareSuite:
     def _draw_sidebar_header(self):
         try:
             self.sidebar_header.delete("all")
-            bg_col = self._palette["bg_sidebar_header"]
+            bg_col = self._palette.get("bg_sidebar", self._palette["bg_sidebar_header"])
             self.sidebar_header.configure(bg=bg_col)
-            fg_col = "#000000"
-            
-            base_id = self.sidebar_header.create_text(0, 18, text=self.header_text_base,  fill=fg_col, anchor="w")
+            w = max(208, self.sidebar_header.winfo_width())
+
+            logo_path = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)),
+                "modules",
+                "data",
+                "autochemy_logo.png",
+            )
+            if os.path.isfile(logo_path):
+                target_w = max(140, min(208, w - 6))
+                cached = getattr(self, "_sidebar_logo_cache", None)
+                photo = None
+                if cached and cached[0] == target_w:
+                    photo = cached[1]
+                else:
+                    try:
+                        from PIL import Image, ImageTk
+                        im = Image.open(logo_path).convert("RGBA")
+                        iw, ih = im.size
+                        target_h = max(48, int(round(ih * (target_w / float(iw)))))
+                        resample = Image.Resampling.LANCZOS if hasattr(Image, "Resampling") else Image.LANCZOS
+                        im = im.resize((target_w, target_h), resample)
+                        photo = ImageTk.PhotoImage(im, master=self.sidebar_header)
+                        self._sidebar_logo_cache = (target_w, photo, target_h)
+                    except Exception:
+                        try:
+                            raw = tk.PhotoImage(file=logo_path, master=self.sidebar_header)
+                            sub = max(1, raw.width() // target_w)
+                            photo = raw.subsample(sub, sub) if sub > 1 else raw
+                            self._sidebar_logo_cache = (target_w, photo, photo.height())
+                        except Exception:
+                            photo = None
+
+                if photo is not None:
+                    h = photo.height() + 4
+                    if int(self.sidebar_header.cget("height")) != h:
+                        self.sidebar_header.configure(height=h)
+                    self._sidebar_logo_img = photo
+                    self.sidebar_header.create_image(w / 2.0, h / 2.0, image=photo, anchor="center")
+                    return
+
+            # Text fallback if logo asset could not be loaded
+            if int(self.sidebar_header.cget("height")) != 40:
+                self.sidebar_header.configure(height=40)
+            self.sidebar_header.configure(bg=self._palette["bg_sidebar_header"])
+            fg_col = self._palette.get("fg_sidebar_header", "#1a1c23")
+            ui_font = app_theme.DEFAULT_FONT_FAMILY
+            title_font = (ui_font, 14, "bold")
+            base_id = self.sidebar_header.create_text(
+                0, 20, text=getattr(self, "header_text_base", "Auto"), font=title_font, fill=fg_col, anchor="w"
+            )
             x_offset = self.sidebar_header.bbox(base_id)[2]
-            
-            # The image colors for C, h, e, m, y
-            colors = [fg_col, fg_col, fg_col, fg_col, fg_col]
+            colors = ["#ef4444", "#f97316", "#eab308", "#22c55e", "#0b5cab"]
             chars = ["C", "h", "e", "m", "y"]
             ids = [base_id]
-            
             for ch, col in zip(chars, colors):
-                tid = self.sidebar_header.create_text(x_offset, 18, text=ch,  fill=col, anchor="w")
+                tid = self.sidebar_header.create_text(x_offset, 20, text=ch, font=title_font, fill=col, anchor="w")
                 x_offset = self.sidebar_header.bbox(tid)[2]
                 ids.append(tid)
-                
-            required_width = x_offset + 20
-            if required_width > 220:
-                self.sidebar.config(width=required_width)
-                w = required_width
-            else:
-                w = max(220, self.sidebar_header.winfo_width())
-
-            shift = (w - x_offset) / 2
-            if shift < 0:
-                shift = 0
+            shift = max(0.0, (w - x_offset) / 2.0)
             for tid in ids:
                 self.sidebar_header.move(tid, shift, 0)
         except Exception:
