@@ -126,7 +126,11 @@ class ORCASoftwareSuite:
         self.root = root
         root._orca_app = self
         self.root.title("AutoChemy")
-        self.root.geometry("1680x960")
+        sw = max(900, self.root.winfo_screenwidth())
+        sh = max(500, self.root.winfo_screenheight())
+        w = min(1680, max(900, sw - 40))
+        h = min(960, max(500, sh - 80))
+        self.root.geometry(f"{w}x{h}")
         self.root.minsize(900, 500)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -558,7 +562,14 @@ class ORCASoftwareSuite:
             skipped_modules.append(msg)
             module_classes.append((PeriodicPlaceholderModule, "Periodic"))
 
-        module_classes.append((JobManagerPlaceholderModule, "Job Manager"))
+        try:
+            from modules.job_manager import JobManagerModule
+            module_classes.append((JobManagerModule, "Job Manager"))
+        except Exception as exc:
+            msg = f"Skipping module Job Manager: {exc}"
+            print(msg)
+            skipped_modules.append(msg)
+            module_classes.append((JobManagerPlaceholderModule, "Job Manager"))
 
         for module_class, module_name in module_classes:
             try:
@@ -569,20 +580,26 @@ class ORCASoftwareSuite:
                 print(f"Error loading module {module_name}: {e}")
 
         self._build_sidebar_navigation()
+        self._skipped_modules = list(skipped_modules)
 
-        if skipped_modules:
-            try:
-                from tkinter import messagebox
-                details = "\n".join(skipped_modules[:6])
-                if len(skipped_modules) > 6:
-                    details += f"\n... and {len(skipped_modules) - 6} more"
-                messagebox.showwarning(
-                    "Some modules were not loaded",
-                    "AutoChemy started, but a few modules could not be loaded.\n\n"
-                    f"{details}"
-                )
-            except Exception:
-                pass
+    def show_startup_warnings(self):
+        skipped = getattr(self, "_skipped_modules", None) or []
+        if not skipped:
+            return
+        self._skipped_modules = []
+        try:
+            from tkinter import messagebox
+            details = "\n".join(skipped[:6])
+            if len(skipped) > 6:
+                details += f"\n... and {len(skipped) - 6} more"
+            messagebox.showwarning(
+                "Some modules were not loaded",
+                "AutoChemy started, but a few modules could not be loaded.\n\n"
+                f"{details}",
+                parent=self.root,
+            )
+        except Exception:
+            pass
 
     def _switch_module(self, module_name):
         if module_name not in self.modules:
@@ -663,7 +680,13 @@ class ORCASoftwareSuite:
     def _restore_window_state(self, geometry, window_state):
         try:
             if isinstance(window_state, str) and window_state == "zoomed":
-                self.root.state("zoomed")
+                try:
+                    self.root.state("zoomed")
+                except tk.TclError:
+                    try:
+                        self.root.attributes("-zoomed", True)
+                    except tk.TclError:
+                        pass
                 return
             if isinstance(geometry, str) and geometry:
                 self.root.geometry(geometry)
@@ -700,6 +723,13 @@ class ORCASoftwareSuite:
                 pass
             self._session_autosave_job = None
         self._save_session_file()
+        job_manager = self.modules.get("Job Manager") if hasattr(self, "modules") else None
+        pool = getattr(job_manager, "pool", None)
+        if pool is not None:
+            try:
+                pool.close_all()
+            except Exception:
+                pass
         self.root.destroy()
 
     def _forget_last_session(self):
@@ -765,6 +795,12 @@ class ORCASoftwareSuite:
             window_state = self.root.state()
         except tk.TclError:
             window_state = "normal"
+        if window_state == "normal":
+            try:
+                if self.root.attributes("-zoomed"):
+                    window_state = "zoomed"
+            except tk.TclError:
+                pass
         if window_state == "iconic":
             window_state = "normal"
 
@@ -1112,11 +1148,13 @@ class SplashScreen(tk.Toplevel):
         self.on_finish = on_finish
         
         self.overrideredirect(True)
-        self.config(bg="#010101")
+        splash_bg = "#010101"
+        self.config(bg=splash_bg)
         try:
             self.attributes("-transparentcolor", "#010101")
         except Exception:
-            pass
+            splash_bg = "#f8fafc"
+            self.config(bg=splash_bg)
             
         self._splash_logo_img = None
         self.frames = []
@@ -1157,7 +1195,7 @@ class SplashScreen(tk.Toplevel):
         y = (sh // 2) - (height // 2)
         self.geometry(f"{width}x{height}+{x}+{y}")
         
-        self.label = tk.Label(self, bg="#010101")
+        self.label = tk.Label(self, bg=splash_bg)
         self.label.pack(fill=tk.BOTH, expand=True)
 
         if logo_loaded and self._splash_logo_img is not None:
@@ -1289,14 +1327,18 @@ def main():
     root = tk.Tk()
     root.withdraw()
 
+    app_holder = [None]
+
     def do_load():
-        ORCASoftwareSuite(root)
+        app_holder[0] = ORCASoftwareSuite(root)
 
     def do_finish():
         try:
             root.deiconify()
             root.lift()
             root.focus_force()
+            if app_holder[0] is not None:
+                root.after(150, app_holder[0].show_startup_warnings)
         except Exception:
             pass
 

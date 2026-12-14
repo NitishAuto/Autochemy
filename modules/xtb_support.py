@@ -12,6 +12,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -57,23 +58,78 @@ def _suite_root() -> str:
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def _posix_extra_bins() -> list[str]:
+    return [
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+        os.path.expanduser("~/.local/bin"),
+        os.path.expanduser("~/miniforge3/bin"),
+        os.path.expanduser("~/mambaforge/bin"),
+        os.path.expanduser("~/miniconda3/bin"),
+        os.path.expanduser("~/anaconda3/bin"),
+        "/opt/conda/bin",
+    ]
+
+
+def _which_or_common(names: tuple[str, ...]) -> str | None:
+    for name in names:
+        hit = shutil.which(name)
+        if hit:
+            return hit
+    if os.name != "nt":
+        for d in _posix_extra_bins():
+            if not os.path.isdir(d):
+                continue
+            for name in names:
+                cand = os.path.join(d, name)
+                if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                    return cand
+    return None
+
+
 def bundled_xtb_versions(base_dir: str | None = None) -> dict[str, str]:
     """Known project-local xTB executables, ordered by preference."""
     root = base_dir or _suite_root()
     xtb_root = os.path.join(root, "external_modules", "xtb")
-    gxtb_exe = os.path.join(
-        xtb_root,
-        "g-xtb",
-        "g-xtb-main",
-        "binaries",
-        "xtb-6.7.1-gxtb-210426-windows-x86_64",
-        "xtb-6.7.1-gxtb-210426-windows-x86_64",
-        "bin",
-        "xtb.exe",
-    )
+    if os.name == "nt":
+        gxtb_exe = os.path.join(
+            xtb_root,
+            "g-xtb",
+            "g-xtb-main",
+            "binaries",
+            "xtb-6.7.1-gxtb-210426-windows-x86_64",
+            "xtb-6.7.1-gxtb-210426-windows-x86_64",
+            "bin",
+            "xtb.exe",
+        )
+        return {
+            XTB_G_2026_LABEL: gxtb_exe,
+            XTB_2024_LABEL: gxtb_exe,
+        }
+
+    # On Linux/macOS, look for native bundled xtb binaries (never .exe)
+    native_hit = None
+    if os.path.isdir(xtb_root):
+        plat_tag = "darwin" if sys.platform == "darwin" else "linux"
+        candidates = []
+        for cur, dirs, files in os.walk(xtb_root):
+            dirs[:] = [d for d in dirs if d.lower() not in {"__pycache__", ".git", "node_modules"}]
+            for fn in files:
+                if fn == "xtb":
+                    full = os.path.join(cur, fn)
+                    if os.access(full, os.X_OK):
+                        candidates.append(full)
+        candidates.sort(
+            key=lambda p: (plat_tag in p.lower(), "/bin/" in p.lower(), -len(p)),
+            reverse=True,
+        )
+        if candidates:
+            native_hit = candidates[0]
+    found = native_hit or _which_or_common(("xtb",)) or ""
     return {
-        XTB_G_2026_LABEL: gxtb_exe,
-        XTB_2024_LABEL: gxtb_exe,
+        XTB_G_2026_LABEL: found,
+        XTB_2024_LABEL: found,
     }
 
 
@@ -106,6 +162,16 @@ def windows_to_wsl_path(path: str) -> str:
 
 
 def find_xtb_exe(version_label: str | None = None) -> str | None:
+    env = (os.environ.get("XTB_EXE") or "").strip()
+    if env and os.path.isfile(env) and (os.name == "nt" or os.access(env, os.X_OK)):
+        return env
+    try:
+        from modules.software_manager import SoftwareManager
+        saved = SoftwareManager.get_software_path("xTB")
+        if saved and os.path.isfile(saved) and (os.name == "nt" or os.access(saved, os.X_OK)):
+            return saved
+    except Exception:
+        pass
     base_dir = _suite_root()
     bundled = bundled_xtb_versions(base_dir)
     candidates = [
@@ -113,49 +179,94 @@ def find_xtb_exe(version_label: str | None = None) -> str | None:
         bundled.get(XTB_G_2026_LABEL, ""),
     ]
     for p in candidates:
-        if p and os.path.isfile(p):
+        if p and os.path.isfile(p) and (os.name == "nt" or os.access(p, os.X_OK)):
             return p
-    return None
+    return _which_or_common(("xtb.exe", "xtb") if os.name == "nt" else ("xtb",))
 
 
 def find_crest_exe() -> str | None:
+    env = (os.environ.get("CREST_EXE") or "").strip()
+    if env and os.path.isfile(env) and (os.name == "nt" or os.access(env, os.X_OK)):
+        return env
+    try:
+        from modules.software_manager import SoftwareManager
+        saved = SoftwareManager.get_software_path("CREST")
+        if saved and os.path.isfile(saved) and (os.name == "nt" or os.access(saved, os.X_OK)):
+            return saved
+    except Exception:
+        pass
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if os.name == "nt":
+        candidates = [
+            os.path.join(base_dir, "external_modules", "xtb", "crest.exe"),
+            os.path.join(base_dir, "external_modules", "xtb", "crest-3.0.2", "bin", "crest.exe"),
+            os.path.join(base_dir, "crest", "crest.exe"),
+            os.path.join(base_dir, "xtb", "crest-3.0.2", "bin", "crest.exe"),
+            os.path.join(base_dir, "xtb", "crest-3.0.2", "build", "crest.exe"),
+            os.path.join(base_dir, "crest.exe"),
+            os.path.join(base_dir, "crest", "bin", "crest.exe"),
+            os.path.join(base_dir, "crest-3.0.2", "bin", "crest.exe"),
+            os.path.join(base_dir, "crest-3.0.2", "_build", "crest.exe"),
+            os.path.join(base_dir, "crest-3.0.2", "build", "crest.exe"),
+        ]
+        for p in candidates:
+            if p and os.path.isfile(p):
+                return p
+        found = shutil.which("crest")
+        if found:
+            return found
+        if has_wsl():
+            return "wsl:crest"
+        return None
+
     candidates = [
-        os.path.join(base_dir, "external_modules", "xtb", "crest.exe"),
-        os.path.join(base_dir, "external_modules", "xtb", "crest-3.0.2", "bin", "crest.exe"),
-        os.path.join(base_dir, "crest", "crest.exe"),
-        os.path.join(base_dir, "xtb", "crest-3.0.2", "bin", "crest.exe"),
-        os.path.join(base_dir, "xtb", "crest-3.0.2", "build", "crest.exe"),
-        os.path.join(base_dir, "crest.exe"),
-        os.path.join(base_dir, "crest", "bin", "crest.exe"),
-        os.path.join(base_dir, "crest-3.0.2", "bin", "crest.exe"),
-        os.path.join(base_dir, "crest-3.0.2", "_build", "crest.exe"),
-        os.path.join(base_dir, "crest-3.0.2", "build", "crest.exe"),
-        os.environ.get("CREST_EXE", ""),
+        os.path.join(base_dir, "external_modules", "crest", "crest-3.0.2", "build", "crest"),
+        os.path.join(base_dir, "external_modules", "crest", "crest-3.0.2", "bin", "crest"),
+        os.path.join(base_dir, "external_modules", "xtb", "crest"),
+        os.path.join(base_dir, "external_modules", "xtb", "crest-3.0.2", "bin", "crest"),
+        os.path.join(base_dir, "crest", "crest"),
+        os.path.join(base_dir, "crest", "bin", "crest"),
+        os.path.join(base_dir, "crest-3.0.2", "bin", "crest"),
+        os.path.join(base_dir, "crest-3.0.2", "build", "crest"),
+        os.path.join(base_dir, "crest"),
     ]
     for p in candidates:
-        if p and os.path.isfile(p):
+        if p and os.path.isfile(p) and os.access(p, os.X_OK):
             return p
-    found = shutil.which("crest")
-    if found:
-        return found
-    if has_wsl():
-        return "wsl:crest"
-    return None
+    return _which_or_common(("crest",))
 
 
 def find_chemcraft_exe() -> str | None:
     env = (os.environ.get("CHEMCRAFT_EXE") or "").strip()
-    if env and os.path.isfile(env):
+    if env and os.path.isfile(env) and (os.name == "nt" or os.access(env, os.X_OK)):
         return env
-    candidates = [
-        r"C:\Program Files\Chemcraft\Chemcraft.exe",
-        r"C:\Program Files (x86)\Chemcraft\Chemcraft.exe",
-    ]
-    for p in candidates:
-        if os.path.isfile(p):
-            return p
-    return shutil.which("Chemcraft")
+    try:
+        from modules.software_manager import SoftwareManager
+        saved = SoftwareManager.get_software_path("Chemcraft")
+        if saved and os.path.isfile(saved):
+            return saved
+    except Exception:
+        pass
+    if os.name == "nt":
+        candidates = [
+            r"C:\Program Files\Chemcraft\Chemcraft.exe",
+            r"C:\Program Files (x86)\Chemcraft\Chemcraft.exe",
+        ]
+        for p in candidates:
+            if os.path.isfile(p):
+                return p
+        return shutil.which("Chemcraft")
+    for cand in (
+        "/Applications/Chemcraft.app/Contents/MacOS/Chemcraft",
+        os.path.expanduser("~/Applications/Chemcraft.app/Contents/MacOS/Chemcraft"),
+        os.path.expanduser("~/chemcraft/Chemcraft"),
+        os.path.expanduser("~/Chemcraft/Chemcraft"),
+        "/opt/chemcraft/Chemcraft",
+        "/opt/Chemcraft/Chemcraft",
+    ):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return _which_or_common(("chemcraft", "Chemcraft"))
 
 
 def default_xtb_work_parent() -> str:
@@ -205,7 +316,7 @@ def _detect_unphysical_contacts(atom_lines: list[str], min_dist_ang: float = 0.2
 
     n = len(atoms)
     for i in range(n):
-        si, xi, yi, zi = atoms        
+        si, xi, yi, zi = atoms[i]
         for j in range(i + 1, n):
             sj, xj, yj, zj = atoms[j]
             dx = xi - xj
@@ -1043,18 +1154,18 @@ def dedupe_xyz_file_to_ensemble(
     e_min = min(finite) if finite else None
     use_ewin = e_min is not None
 
-    order = sorted(range(n), key=lambda i: energies if energies == energies else float("inf"))
+    order = sorted(range(n), key=lambda i: energies[i] if energies[i] == energies[i] else float("inf"))
 
     kept_sym: list[list[str]] = []
     kept_coords: list = []
     kept_order: list[int] = []
 
     for i in order:
-        e = energies        
+        e = energies[i]
         if use_ewin and e == e:
             if (e - e_min) * 627.509 > ewin_kcal:
                 continue
-        comment, atom_lines = frames        
+        comment, atom_lines = frames[i]
         parsed = _frame_to_coords(atom_lines)
         if parsed is None:
             continue
@@ -1088,7 +1199,7 @@ def dedupe_xyz_file_to_ensemble(
     try:
         with open(out_ensemble_path, "w", encoding="utf-8", newline="\n") as fh:
             for i in write_sequence:
-                comment, atom_lines = frames                
+                comment, atom_lines = frames[i]
                 fh.write(f"{len(atom_lines)}\n{comment}\n")
                 fh.write("\n".join(atom_lines) + "\n")
     except OSError as exc:
@@ -1181,8 +1292,8 @@ def embed_crest_energy_bar_chart(master, energies: list[float]) -> str:
         n_tbl = min(14, n)
         rows = []
         for i in range(n_tbl):
-            p = pairs            
-            rows.append([str(i + 1), str(p[0]), f"{p[1]:.3f}", f"{pcts:.2f}"])
+            p = pairs[i]
+            rows.append([str(i + 1), str(p[0]), f"{p[1]:.3f}", f"{pcts[i]:.2f}"])
         tbl = ax_tbl.table(
             cellText=rows,
             colLabels=["Rank", "CREST#", "ΔE", "%298K"],

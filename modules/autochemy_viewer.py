@@ -115,10 +115,16 @@ class AutoChemyViewer:
         self.canvas.bind("<ButtonPress-3>", self._on_press)
         self.canvas.bind("<B3-Motion>", self._on_drag)
         self.canvas.bind("<ButtonRelease-3>", self._on_release)
+        # macOS Control-click / two-button mice often arrive as Button-2.
+        self.canvas.bind("<ButtonPress-2>", self._on_press)
+        self.canvas.bind("<B2-Motion>", self._on_drag)
+        self.canvas.bind("<ButtonRelease-2>", self._on_release)
         self.canvas.bind("<ButtonPress-1>", self._on_press, add="+")
         self.canvas.bind("<B1-Motion>", self._on_drag)
         self.canvas.bind("<ButtonRelease-1>", self._on_release, add="+")
         self.canvas.bind("<MouseWheel>", self._on_wheel)
+        self.canvas.bind("<Button-4>", self._on_wheel)
+        self.canvas.bind("<Button-5>", self._on_wheel)
         self.canvas.bind("<Configure>", lambda _e: self.request_draw(force=True))
         self.canvas.bind("<Visibility>", lambda _e: self.request_draw(force=True))
         self.canvas.bind("<Expose>", lambda _e: self.request_draw(force=True))
@@ -225,7 +231,14 @@ class AutoChemyViewer:
         self.view["last"] = None
 
     def _on_wheel(self, ev):
-        step = 1.12 if ev.delta > 0 else 0.89
+        num = getattr(ev, "num", None)
+        if num == 4:
+            zoom_in = True
+        elif num == 5:
+            zoom_in = False
+        else:
+            zoom_in = (getattr(ev, "delta", 0) or 0) > 0
+        step = 1.12 if zoom_in else 0.89
         self.view["zoom"] = max(0.35, min(4.0, self.view["zoom"] * step))
         self.request_draw(force=True)
 

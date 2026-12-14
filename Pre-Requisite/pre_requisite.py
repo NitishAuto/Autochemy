@@ -25,6 +25,7 @@ PYTHON_REQUIREMENTS = {
     "numpy": "numpy",
     "matplotlib": "matplotlib",
     "pillow": "PIL",
+    "ase": "ase",
 }
 
 # Optional executables used by full workflows.
@@ -47,7 +48,7 @@ class PrerequisiteApp:
         self.root.minsize(760, 500)
 
         self.missing_python_packages: list[str] = []
-        self.project_root = os.path.dirname(os.path.abspath(__file__))
+        self.project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self._build_ui()
         self._write_greeting()
         self.run_checks()
@@ -186,20 +187,19 @@ class PrerequisiteApp:
             return None
 
         candidates = []
-        # Include common names used in distributions.
-        if tool == "xtb":
-            names = {"xtb.exe", "xtb"}
-        elif tool == "crest":
-            names = {"crest.exe", "crest"}
-        else:
+        if os.name == "nt":
             names = {f"{tool}.exe", tool}
+        else:
+            names = {tool}
 
         try:
             for cur, dirs, files in os.walk(ext_root):
                 dirs[:] = [d for d in dirs if d.lower() not in {"__pycache__", ".git", "node_modules"}]
                 for fn in files:
                     if fn.lower() in names:
-                        candidates.append(os.path.join(cur, fn))
+                        full_path = os.path.join(cur, fn)
+                        if os.name == "nt" or os.access(full_path, os.X_OK):
+                            candidates.append(full_path)
         except (OSError, PermissionError):
             return None
 
@@ -211,6 +211,18 @@ class PrerequisiteApp:
         return candidates[0]
 
     def _find_chemcraft_all_drives(self) -> str | None:
+        if os.name != "nt":
+            for cand in (
+                "/Applications/Chemcraft.app/Contents/MacOS/Chemcraft",
+                os.path.expanduser("~/Applications/Chemcraft.app/Contents/MacOS/Chemcraft"),
+                os.path.expanduser("~/chemcraft/Chemcraft"),
+                os.path.expanduser("~/Chemcraft/Chemcraft"),
+                "/opt/chemcraft/Chemcraft",
+                "/opt/Chemcraft/Chemcraft",
+            ):
+                if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                    return cand
+            return None
         self._append("  Searching all drives for Chemcraft (this may take some time)...")
         common_names = {"chemcraft.exe", "chemcraft64.exe"}
         drive_letters = [f"{chr(c)}:\\" for c in range(ord("A"), ord("Z") + 1)]
@@ -264,6 +276,16 @@ class PrerequisiteApp:
                 check=False,
             )
             output_text = process.stdout.strip()
+            if process.returncode != 0 and "externally-managed-environment" in output_text:
+                cmd = [sys.executable, "-m", "pip", "install", "--user", "--break-system-packages", *to_install]
+                process = subprocess.run(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    check=False,
+                )
+                output_text = process.stdout.strip()
             if output_text:
                 self._append(output_text)
 

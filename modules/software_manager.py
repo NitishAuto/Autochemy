@@ -2,6 +2,7 @@ import os
 import json
 import re
 import shutil
+import sys
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 import webbrowser
@@ -63,8 +64,12 @@ class SoftwareManager:
                 _add(raw + ".exe")
 
         if "avogadro" in base:
-            for value in ("avogadro2.exe", "Avogadro2.exe", "avogadro.exe", "Avogadro.exe"):
-                _add(value)
+            if os.name == "nt":
+                for value in ("avogadro2.exe", "Avogadro2.exe", "avogadro.exe", "Avogadro.exe"):
+                    _add(value)
+            else:
+                for value in ("avogadro2", "Avogadro2", "avogadro", "Avogadro"):
+                    _add(value)
 
         return names
 
@@ -114,14 +119,36 @@ class SoftwareManager:
         return score
 
     @staticmethod
+    def _is_unix_executable(path, requested_name=""):
+        if not os.path.isfile(path) or not os.access(path, os.X_OK):
+            return False
+        low = os.path.basename(path).lower()
+        if low.endswith((
+            ".so", ".dylib", ".dll", ".exe", ".a", ".la", ".o",
+            ".py", ".txt", ".md", ".json", ".png", ".jpg", ".svg",
+            ".css", ".html", ".xml", ".cmake", ".in",
+        )):
+            if requested_name and low.endswith(".sh"):
+                return True
+            return False
+        if ".so." in low or ".dylib." in low:
+            return False
+        return True
+
+    @staticmethod
     def _find_executable_under_folder(path, name=""):
         candidates = []
         try:
             for cur, dirs, files in os.walk(path):
                 dirs[:] = [d for d in dirs if d.lower() not in {"__pycache__", ".git", "node_modules"}]
                 for fn in files:
-                    if fn.lower().endswith(".exe"):
-                        candidates.append(os.path.join(cur, fn))
+                    full_path = os.path.join(cur, fn)
+                    if os.name == "nt":
+                        if fn.lower().endswith(".exe"):
+                            candidates.append(full_path)
+                    else:
+                        if SoftwareManager._is_unix_executable(full_path, name):
+                            candidates.append(full_path)
         except (OSError, PermissionError):
             pass
 
@@ -141,13 +168,19 @@ class SoftwareManager:
             return path
 
         if os.path.isdir(path):
+            # Handle macOS .app bundles directly
+            if sys.platform == "darwin" and path.lower().endswith(".app"):
+                macos_dir = os.path.join(path, "Contents", "MacOS")
+                if os.path.isdir(macos_dir):
+                    path = macos_dir
+
             candidates = []
             for exe_name in SoftwareManager._executable_names_for(name):
                 candidates.append(os.path.join(path, exe_name))
                 candidates.append(os.path.join(path, "bin", exe_name))
 
             for candidate in candidates:
-                if os.path.isfile(candidate):
+                if os.path.isfile(candidate) and (os.name == "nt" or os.access(candidate, os.X_OK)):
                     return candidate
 
             recursive_match = SoftwareManager._find_executable_under_folder(path, name)
@@ -210,33 +243,33 @@ class SoftwareManager:
 
     @staticmethod
     def auto_detect_path(name):
-        # A simple auto-detect looking in PATH and common Windows folders
+        # Auto-detect looking in PATH and common OS-specific directories
         exe_names = SoftwareManager._executable_names_for(name)
         if not exe_names:
             return None
 
-        # Check PATH
+        # Check PATH (plus lowercase variant on case-sensitive filesystems)
+        seen_names = []
         for exe_name in exe_names:
-            path_found = shutil.which(exe_name)
-            if path_found:
-                return path_found
-
-        # Common directories
-        search_dirs = [
-            os.environ.get("ProgramFiles", "C:\\Program Files"),
-            os.environ.get("ProgramFiles(x86)", "C:\\Program Files (x86)"),
-            "C:\\"
-        ]
+            for cand_name in (exe_name, exe_name.lower()):
+                if cand_name not in seen_names:
+                    seen_names.append(cand_name)
+                    path_found = shutil.which(cand_name)
+                    if path_found:
+                        return path_found
 
         # Name hints mapping
         hints = {
-            "avogadro": ["Avogadro2", "Avogadro"],
-            "chemcraft": ["Chemcraft", "chemistry"],
-            "gaussview": ["G16W", "G09W", "GaussView"],
-            "pymol": ["PyMOL"],
-            "vmd": ["VMD"],
+            "avogadro": ["Avogadro2", "Avogadro", "avogadro2", "avogadro"],
+            "chemcraft": ["Chemcraft", "chemistry", "chemcraft"],
+            "gaussview": ["G16W", "G09W", "GaussView", "gv"],
+            "pymol": ["PyMOL", "pymol"],
+            "vmd": ["VMD", "vmd"],
             "chimera": ["Chimera", "ChimeraX"],
-            "jmol": ["jmol"]
+            "jmol": ["jmol", "Jmol"],
+            "orca": ["orca", "ORCA"],
+            "xtb": ["xtb", "xTB"],
+            "crest": ["crest", "CREST"],
         }
 
         possible_folders = []
@@ -244,24 +277,69 @@ class SoftwareManager:
             if key in name.lower():
                 possible_folders.extend(folder_hints)
 
-        for base_dir in search_dirs:
-            if not os.path.exists(base_dir):
+        if os.name == "nt":
+            search_dirs = [
+                os.environ.get("ProgramFiles", "C:\\Program Files"),
+                os.environ.get("ProgramFiles(x86)", "C:\\Program Files (x86)"),
+                "C:\\",
+            ]
+            for base_dir in search_dirs:
+                if not os.path.exists(base_dir):
+                    continue
+                for folder in possible_folders:
+                    for exe_name in exe_names:
+                        for subdir in ("", "bin"):
+                            test_path = os.path.join(base_dir, folder, subdir, exe_name)
+                            if os.path.isfile(test_path):
+                                return test_path
+                    for exe_name in exe_names:
+                        for subdir in ("", "bin"):
+                            test_root_path = os.path.join("C:\\", folder, subdir, exe_name)
+                            if os.path.isfile(test_root_path):
+                                return test_root_path
+            return None
+
+        # POSIX (Linux / macOS) standard install directories & GUI-omitted PATH bins
+        posix_bins = [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/usr/bin",
+            os.path.expanduser("~/.local/bin"),
+            os.path.expanduser("~/miniforge3/bin"),
+            os.path.expanduser("~/mambaforge/bin"),
+            os.path.expanduser("~/miniconda3/bin"),
+            os.path.expanduser("~/anaconda3/bin"),
+            "/opt/conda/bin",
+        ]
+        for bdir in posix_bins:
+            if not os.path.isdir(bdir):
                 continue
-            
-            # Check direct hits in possible folders
+            for exe_name in seen_names:
+                cand = os.path.join(bdir, exe_name)
+                if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                    return cand
+
+        if sys.platform == "darwin":
+            for app_dir in ("/Applications", os.path.expanduser("~/Applications")):
+                if not os.path.isdir(app_dir):
+                    continue
+                for folder in possible_folders:
+                    for app_name in (f"{folder}.app", folder):
+                        app_path = os.path.join(app_dir, app_name)
+                        if os.path.isdir(app_path):
+                            resolved = SoftwareManager.resolve_executable_path(app_path, name)
+                            if resolved:
+                                return resolved
+
+        for base_dir in ("/opt", "/usr/local", os.path.expanduser("~")):
+            if not os.path.isdir(base_dir):
+                continue
             for folder in possible_folders:
-                for exe_name in exe_names:
+                for exe_name in seen_names:
                     for subdir in ("", "bin"):
-                        test_path = os.path.join(base_dir, folder, subdir, exe_name)
-                        if os.path.isfile(test_path):
-                            return test_path
-                    
-                # Check root of drive for C:\Chemcraft etc.
-                for exe_name in exe_names:
-                    for subdir in ("", "bin"):
-                        test_root_path = os.path.join("C:\\", folder, subdir, exe_name)
-                        if os.path.isfile(test_root_path):
-                            return test_root_path
+                        cand = os.path.join(base_dir, folder, subdir, exe_name)
+                        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                            return cand
 
         return None
 
@@ -384,7 +462,11 @@ class AddEditSoftwareDialog(tk.Toplevel):
         ttk.Button(btn_frame, text="Cancel", command=self.destroy).pack(side=tk.LEFT, padx=5)
 
     def _browse(self):
-        path = filedialog.askopenfilename(title="Select Executable", filetypes=[("Executable / JAR Files", "*.exe *.bat *.cmd *.sh *.jar"), ("All Files", "*.*")])
+        if os.name == "nt":
+            ftypes = [("Executable / JAR Files", "*.exe *.bat *.cmd *.sh *.jar"), ("All Files", "*.*")]
+        else:
+            ftypes = [("All Files", "*"), ("Scripts / JAR", "*.sh *.jar")]
+        path = filedialog.askopenfilename(title="Select Executable", filetypes=ftypes)
         if path:
             self.path_var.set(path)
 

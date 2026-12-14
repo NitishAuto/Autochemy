@@ -58,11 +58,15 @@ class AboutUsModule(BaseModule):
 
     def activate(self):
         super().activate()
-        self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
+        from modules import ui_kit
+        ui_kit.bind_mousewheel(self.canvas, self._on_mousewheel, bind_all=True)
         
     def _on_mousewheel(self, event):
         if self.is_active:
-            self.canvas.yview_scroll(int(-1*(event.delta/120)), "units")
+            from modules import ui_kit
+            steps = ui_kit.wheel_steps(event)
+            if steps:
+                self.canvas.yview_scroll(steps, "units")
 
     def _rounded(self, x1, y1, x2, y2, r):
         return [
@@ -319,7 +323,8 @@ class AboutUsModule(BaseModule):
 
     def deactivate(self):
         # Unbind scroll wheel when module is deactivated to avoid global event issues
-        self.canvas.unbind_all("<MouseWheel>")
+        from modules import ui_kit
+        ui_kit.unbind_mousewheel(self.canvas, bind_all=True)
         super().deactivate()
 
     def _ensure_logo(self, max_width):
@@ -348,7 +353,10 @@ class AboutUsModule(BaseModule):
                 im = im.resize((max_width, nh), Image.Resampling.LANCZOS)
             self.logo_img = ImageTk.PhotoImage(im)
         except Exception:
-            self.logo_img = None
+            try:
+                self.logo_img = tk.PhotoImage(file=logo_path)
+            except Exception:
+                self.logo_img = None
         return self.logo_img
 
     def _load_team_images(self):

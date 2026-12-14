@@ -5,6 +5,7 @@ import copy
 import math
 import os
 import re
+import sys
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog, colorchooser
 from fractions import Fraction
@@ -16,15 +17,40 @@ from modules.orca_parser import ORCAParser
 
 try:
     import matplotlib
-    matplotlib.use("TkAgg")
+    if os.environ.get("DISPLAY") or sys.platform in ("win32", "darwin"):
+        try:
+            matplotlib.use("TkAgg")
+        except Exception:
+            pass
     from matplotlib.figure import Figure
     from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
     from matplotlib.collections import LineCollection
     from matplotlib.colors import LinearSegmentedColormap
     from matplotlib.offsetbox import OffsetImage, AnnotationBbox
     _HAS_MPL = True
+    try:
+        import matplotlib._mathtext as _mmt
+        _mmt.tex2uni["ddagger"] = 8225
+        _mmt.tex2uni["ddag"] = 8225
+        _mmt.tex2uni["dagger"] = 8224
+        _mmt.tex2uni["dag"] = 8224
+    except Exception:
+        pass
+    try:
+        import matplotlib._mathtext_data as _mtd
+        _mtd.tex2uni["ddagger"] = 8225
+        _mtd.tex2uni["ddag"] = 8225
+        _mtd.tex2uni["dagger"] = 8224
+        _mtd.tex2uni["dag"] = 8224
+    except Exception:
+        pass
 except Exception:
     _HAS_MPL = False
+
+try:
+    import numpy as np
+except Exception:
+    np = None
 
 EH_TO_KCAL = 627.509
 EH_TO_EV = 27.2114
@@ -403,14 +429,14 @@ class OrcaPreviewFileDialog(tk.Toplevel):
         bonds = []
         for i in range(len(norm)):
             for j in range(i + 1, len(norm)):
-                sy1 = norm[0].upper()
+                sy1 = norm[i][0].upper()
                 sy2 = norm[j][0].upper()
                 r1 = rad_map.get(sy1, 0.7)
                 r2 = rad_map.get(sy2, 0.7)
                 thresh = (r1 + r2) * 1.3
-                dx = norm[1] - norm[j][1]
-                dy = norm[2] - norm[j][2]
-                dz = norm[3] - norm[j][3]
+                dx = norm[i][1] - norm[j][1]
+                dy = norm[i][2] - norm[j][2]
+                dz = norm[i][3] - norm[j][3]
                 if (dx*dx + dy*dy + dz*dz)**0.5 < thresh:
                     bonds.append((i, j))
                     
@@ -447,6 +473,10 @@ def _sanitize_math_text(text):
     if not text:
         return text
     text = str(text)
+    if r"\ddagger" in text:
+        text = text.replace(r"\ddagger", "‡")
+    if r"\ddag" in text:
+        text = text.replace(r"\ddag", "‡")
     if "$" in text or "\\" in text:
         try:
             import matplotlib.mathtext as mt
@@ -1650,9 +1680,10 @@ class PESPlotModule(BaseModule):
         ref_row = ttk.Frame(self.main_frame)
         ref_row.pack(fill=tk.X, pady=(0, 8))
         ttk.Label(ref_row, text="Reference intermediate:").pack(side=tk.LEFT)
-        self.ref_cb = ttk.Combobox(ref_row, textvariable=self._ref_name, state="readonly", width=24, values=[])
+        self.ref_cb = ttk.Combobox(ref_row, textvariable=self._ref_name, state="readonly", width=28, values=[])
         self.ref_cb.pack(side=tk.LEFT, padx=(6, 0))
-        self.ref_cb.bind("<<ComboboxSelected>>", lambda _e: self._recompute())
+        self.ref_cb.bind("<<ComboboxSelected>>", self._on_ref_selected)
+        self._refresh_ref_values()
         ttk.Label(ref_row, text="Unit:").pack(side=tk.LEFT, padx=(12, 4))
         cb_unit = ttk.Combobox(ref_row, textvariable=self._energy_unit, values=["kcal/mol", "eV", "kJ/mol", "Hartree"], state="readonly", width=8)
         cb_unit.pack(side=tk.LEFT)
@@ -1984,25 +2015,44 @@ class PESPlotModule(BaseModule):
         )
 
     def _paste_clipboard_image_via_powershell(self, out_path: str) -> bool:
-        try:
-            safe_out = out_path.replace("'", "''")
-            ps = (
-                "Add-Type -AssemblyName System.Windows.Forms;"
-                "Add-Type -AssemblyName System.Drawing;"
-                "$img=[System.Windows.Forms.Clipboard]::GetImage();"
-                "if($img -eq $null){exit 2};"
-                f"$img.Save('{safe_out}', [System.Drawing.Imaging.ImageFormat]::Png);"
-                "exit 0"
-            )
-            res = subprocess.run(
-                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps],
-                capture_output=True,
-                text=True,
-                timeout=8,
-            )
-            return res.returncode == 0 and os.path.isfile(out_path)
-        except Exception:
+        if os.name == "nt":
+            try:
+                safe_out = out_path.replace("'", "''")
+                ps = (
+                    "Add-Type -AssemblyName System.Windows.Forms;"
+                    "Add-Type -AssemblyName System.Drawing;"
+                    "$img=[System.Windows.Forms.Clipboard]::GetImage();"
+                    "if($img -eq $null){exit 2};"
+                    f"$img.Save('{safe_out}', [System.Drawing.Imaging.ImageFormat]::Png);"
+                    "exit 0"
+                )
+                res = subprocess.run(
+                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps],
+                    capture_output=True,
+                    text=True,
+                    timeout=8,
+                )
+                return res.returncode == 0 and os.path.isfile(out_path)
+            except Exception:
+                return False
+        import sys
+        import shutil
+        if sys.platform == "darwin":
+            if shutil.which("pngpaste"):
+                res = subprocess.run(["pngpaste", out_path], capture_output=True, timeout=8)
+                return res.returncode == 0 and os.path.isfile(out_path)
             return False
+        if shutil.which("wl-paste"):
+            with open(out_path, "wb") as fh:
+                res = subprocess.run(["wl-paste", "--type", "image/png"], stdout=fh, stderr=subprocess.DEVNULL, timeout=8)
+            if res.returncode == 0 and os.path.getsize(out_path) > 0:
+                return True
+        if shutil.which("xclip"):
+            with open(out_path, "wb") as fh:
+                res = subprocess.run(["xclip", "-selection", "clipboard", "-t", "image/png", "-o"], stdout=fh, stderr=subprocess.DEVNULL, timeout=8)
+            if res.returncode == 0 and os.path.getsize(out_path) > 0:
+                return True
+        return False
 
     def _insert_plot_image_from_clipboard(self, x: float, y: float):
         out_dir = os.path.join(self.app_dir, "pes_clipboard_images")
@@ -2617,13 +2667,67 @@ class PESPlotModule(BaseModule):
         self._refresh_ref_values()
         self._recompute()
 
+    def _intermediate_ref_names(self):
+        names = []
+        seen = set()
+        for sp in self.species:
+            if str(sp.get("kind", "")).strip().lower() != "intermediate":
+                continue
+            name = str(sp.get("name", "")).strip()
+            if name and name not in seen:
+                seen.add(name)
+                names.append(name)
+        return names
+
+    def _style_ref_popdown(self):
+        cb = getattr(self, "ref_cb", None)
+        if cb is None:
+            return
+        try:
+            popdown = cb.tk.call("ttk::combobox::PopdownWindow", cb)
+            listbox = f"{popdown}.f.l"
+            cb.tk.call(
+                listbox,
+                "configure",
+                "-background", "white",
+                "-foreground", "black",
+                "-selectbackground", "#3478F6",
+                "-selectforeground", "white",
+            )
+        except tk.TclError:
+            pass
+
+    def _on_ref_selected(self, event=None):
+        self._recompute()
+        win = getattr(self, "_plot_window", None)
+        if win is None:
+            return
+        try:
+            if win.winfo_exists():
+                self._render_plot()
+        except tk.TclError:
+            pass
+
     def _refresh_ref_values(self):
-        vals = [sp["name"] for sp in self.species if sp.get("kind", "").strip().lower() == "intermediate" and str(sp.get("name", "")).strip()]
-        self.ref_cb.configure(values=vals)
-        if vals and self._ref_name.get() not in vals:
+        cb = getattr(self, "ref_cb", None)
+        if cb is None:
+            return
+        vals = self._intermediate_ref_names()
+        current = (self._ref_name.get() or "").strip()
+        try:
+            cb.configure(values=vals)
+        except tk.TclError:
+            return
+        if vals and current not in vals:
             self._ref_name.set(vals[0])
-        if not vals:
+        elif not vals:
             self._ref_name.set("")
+        else:
+            try:
+                cb.set(current)
+            except tk.TclError:
+                pass
+        self._style_ref_popdown()
 
     def _extract_species_energy(self, sp):
         main_out = (sp.get("main_out") or "").strip()
@@ -2735,6 +2839,7 @@ class PESPlotModule(BaseModule):
         self._ensure_species_ids()
         self.species = [sp for sp in self.species if sp.get("kind") != "Normal"] + [sp for sp in self.species if sp.get("kind") == "Normal"]
         self._prune_edge_links()
+        self._refresh_ref_values()
         for iid in self.tree.get_children():
             self.tree.delete(iid)
         if not self.species:
@@ -3386,7 +3491,7 @@ class PESPlotModule(BaseModule):
                         nh = max(8, int(pil.height * zoom * z))
                         pil = pil.resize((nw, nh))
                         img = ImageTk.PhotoImage(pil)
-                    self._flow_overlay_tkimgs= img
+                    self._flow_overlay_tkimgs[i] = img
                     c.create_image(ox, oy, image=img, anchor="nw", tags=(tag, "flow_overlay"))
                 except Exception:
                     c.create_text(ox, oy, text="[image error]",  fill="#991b1b", anchor="nw", tags=(tag, "flow_overlay"))
@@ -3520,9 +3625,9 @@ class PESPlotModule(BaseModule):
             i = 0
             n = len(src)
             while i < n:
-                if src== marker:
+                if src[i] == marker:
                     i += 1
-                    if i < n and src== "{":
+                    if i < n and src[i] == "{":
                         j = src.find("}", i + 1)
                         if j == -1:
                             token = src[i + 1 :]
@@ -3538,7 +3643,7 @@ class PESPlotModule(BaseModule):
                         i = j
                     out.append(token.translate(table))
                 else:
-                    out.append(src)
+                    out.append(src[i])
                     i += 1
             return "".join(out)
 
@@ -4128,7 +4233,7 @@ class PESPlotModule(BaseModule):
             # Match intro splash gradient family (green -> yellow -> orange/red).
             palette = ["#16a34a", "#84cc16", "#eab308", "#f59e0b", "#ef4444", "#f59e0b", "#eab308", "#84cc16"]
             i = int(getattr(self, "_plot_anim_phase", 0)) % len(palette)
-            holder.configure(bg=palette)
+            holder.configure(bg=palette[i])
             self._plot_anim_phase = i + 1
             holder.after(140, self._animate_plot_button_border)
         except Exception:
@@ -4358,6 +4463,7 @@ class PESPlotModule(BaseModule):
         self._flow_overlays = []
         self._diff_bar_label_xy = None
         self.pt_offsets = {}
+        self._label_offsets = {}  # {species_id: {"energy": (dx, dy), "name": (dx, dy)}}
         self._ref_name.set("")
         self.project_combo_var.set(self._project_combo_placeholder)
         if hasattr(self, "subproject_combo_var"):
@@ -4606,6 +4712,7 @@ class PESPlotModule(BaseModule):
         # Determine highest species ID to avoid collisions later
         self._next_species_id = max([s.get("id", 0) for s in self.species] + [0]) + 1
         self._refresh_color_controls()
+        self._refresh_ref_values()
         self._recompute()
 
     def _import_project_json(self):
@@ -5356,7 +5463,7 @@ class PESPlotModule(BaseModule):
             sel = lb.curselection()
             if not sel: return
             i = sel[0]
-            real_idx = normals_info[0]
+            real_idx = normals_info[i][0]
             row = self._species_dialog(self.species[real_idx])
             if row:
                 self.species[real_idx].update(row)
@@ -5371,7 +5478,7 @@ class PESPlotModule(BaseModule):
             if not messagebox.askyesno("Confirm", "Delete this normal molecule completely from the project?"):
                 return
             i = sel[0]
-            real_idx = normals_info[0]
+            real_idx = normals_info[i][0]
             del self.species[real_idx]
             self._refresh_ref_values()
             self._recompute()
@@ -5386,8 +5493,8 @@ class PESPlotModule(BaseModule):
             for i in lb.curselection():
                 if not (0 <= i < len(normal_ids)):
                     continue
-                sid = normal_ids                
-                nm = normals_info[1].get("name", f"ID {sid}")
+                sid = normal_ids[i]
+                nm = normals_info[i][1].get("name", f"ID {sid}")
                 prev = self.edge_links.get(edge_key, {}).get("add" if mode == "add" else "remove", {}).get(sid, 1.0)
                 coeff = simpledialog.askfloat(
                     "Stoichiometry",
@@ -5683,19 +5790,13 @@ class PESPlotModule(BaseModule):
             e.pack(side=tk.LEFT, padx=5)
             
             def open_loc(p=path):
-                import os, subprocess
+                from modules import ui_kit
                 if p.lower().endswith(".out"):
                     p_base = p[:-4]
                     if os.path.exists(p_base) and os.path.isdir(p_base):
-                        os.startfile(p_base)
+                        ui_kit.open_path_in_os(p_base)
                         return
-                
-                if os.path.exists(p):
-                    subprocess.run(["explorer", "/select,", os.path.normpath(p)])
-                else:
-                    d = os.path.dirname(p)
-                    if os.path.exists(d):
-                        os.startfile(d)
+                ui_kit.reveal_file_in_os(p)
                         
             ttk.Button(row, text="Open", command=open_loc, width=8).pack(side=tk.LEFT)
             
@@ -5973,7 +6074,7 @@ class PESPlotModule(BaseModule):
                             else:
                                 assigned.append("#f59e0b")  # orange-ish
                 for i, (_mE, p) in enumerate(path_max_energies):
-                    c = assigned                    
+                    c = assigned[i]
                     for k in range(len(p) - 1):
                         path_colors_map[f"{p[k]}_{p[k+1]}"] = c
             elif color_mode == "Black":
@@ -6027,6 +6128,7 @@ class PESPlotModule(BaseModule):
                     
         # Offset mappings for Matplotlib internal visual dragging
         if not hasattr(self, "pt_offsets"): self.pt_offsets = {}
+        if not hasattr(self, "_label_offsets"): self._label_offsets = {}
         px = {sp["id"]: depth[sp["id"]] + self.pt_offsets.get(sp.get("_orig_id", sp["id"]), (0.0, 0.0))[0] for sp in valid}
         self._plot_px_cache = px
         py = {sp["id"]: (sp.get(rel_key, 0.0) or 0.0) + self.pt_offsets.get(sp.get("_orig_id", sp["id"]), (0.0, 0.0))[1] for sp in valid}
@@ -6181,7 +6283,8 @@ class PESPlotModule(BaseModule):
                 segments = [[(lx[k], ly[k]), (lx[k + 1], ly[k + 1])] for k in range(len(lx) - 1)]
                 lc = LineCollection(segments, linewidths=linewidth, cmap=g_cmap, zorder=1, linestyles=ls)
                 nseg = len(segments)
-                lc.set_array([ (ly[k] + ly[k+1])/2.0 for k in range(nseg) ])
+                vals = [(ly[k] + ly[k+1])/2.0 for k in range(nseg)]
+                lc.set_array(np.asarray(vals, dtype=float) if np is not None else vals)
                 lc.set_norm(g_norm)
                 lc.set_capstyle("round")
                 lc.set_picker(5)
@@ -6333,11 +6436,13 @@ class PESPlotModule(BaseModule):
                 val_txt = val_txt.replace("-", "- ")
                 
                 txt_color = _label_color(color)
+                sid = sp.get("id")
                 if not self._label_hide_energies.get():
+                    _ev_off = self._label_offsets.get(sid, {}).get("energy", (0.0, 0.0))
                     ann_v = ax.annotate(
                         val_txt,
                         xy=(xi, yi),
-                        xytext=(xi, yi + label_off * 0.95),
+                        xytext=(xi + _ev_off[0], yi + label_off * 0.95 + _ev_off[1]),
                         ha="center",
                         va="bottom",
                         fontsize=fs,
@@ -6349,15 +6454,36 @@ class PESPlotModule(BaseModule):
                         zorder=4,
                     )
                     plot_annotations.append(ann_v)
+                    ann_v._pes_draggable_label = True
+                    ann_v._pes_label_kind = "energy"
+                    ann_v._pes_label_sid = sid
+                    ann_v._pes_label_base = (xi, yi + label_off * 0.95)
+                    if _ev_off != (0.0, 0.0):
+                        ann_v._pes_user_moved = True
                     try:
-                        ann_v.draggable(True)
-                    except:
+                        drag_v = ann_v.draggable(True)
+                        if drag_v is not None and hasattr(drag_v, "finalize_offset"):
+                            _orig_fin_v = drag_v.finalize_offset
+                            _sid_v = sid
+                            _base_v = (xi, yi + label_off * 0.95)
+                            def _wrap_fin_v(_of=_orig_fin_v, _s=_sid_v, _b=_base_v, _a=ann_v):
+                                _of()
+                                try:
+                                    tx, ty = _a.get_position()
+                                    dx, dy = tx - _b[0], ty - _b[1]
+                                    lo = self._label_offsets.setdefault(_s, {})
+                                    lo["energy"] = (dx, dy)
+                                except Exception:
+                                    pass
+                            drag_v.finalize_offset = _wrap_fin_v
+                    except Exception:
                         pass
                 if not self._label_hide_names.get():
+                    _nm_off = self._label_offsets.get(sid, {}).get("name", (0.0, 0.0))
                     ann_n = ax.annotate(
                         nm,
                         xy=(xi, yi),
-                        xytext=(xi, yi - label_off * 0.95),
+                        xytext=(xi + _nm_off[0], yi - label_off * 0.95 + _nm_off[1]),
                         ha="center",
                         va="top",
                         fontsize=fs,
@@ -6368,9 +6494,29 @@ class PESPlotModule(BaseModule):
                     plot_annotations.append(ann_n)
                     ann_n.set_picker(5)
                     ann_n._pes_species_idx = sp.get("id")
+                    ann_n._pes_draggable_label = True
+                    ann_n._pes_label_kind = "name"
+                    ann_n._pes_label_sid = sid
+                    ann_n._pes_label_base = (xi, yi - label_off * 0.95)
+                    if _nm_off != (0.0, 0.0):
+                        ann_n._pes_user_moved = True
                     try:
-                        ann_n.draggable(True)
-                    except:
+                        drag_n = ann_n.draggable(True)
+                        if drag_n is not None and hasattr(drag_n, "finalize_offset"):
+                            _orig_fin_n = drag_n.finalize_offset
+                            _sid_n = sid
+                            _base_n = (xi, yi - label_off * 0.95)
+                            def _wrap_fin_n(_of=_orig_fin_n, _s=_sid_n, _b=_base_n, _a=ann_n):
+                                _of()
+                                try:
+                                    tx, ty = _a.get_position()
+                                    dx, dy = tx - _b[0], ty - _b[1]
+                                    lo = self._label_offsets.setdefault(_s, {})
+                                    lo["name"] = (dx, dy)
+                                except Exception:
+                                    pass
+                            drag_n.finalize_offset = _wrap_fin_n
+                    except Exception:
                         pass
 
         # User-inserted overlay assets (right-click menu in plot)
@@ -6413,7 +6559,7 @@ class PESPlotModule(BaseModule):
                     zorder=5.2,
                 )
                 ax.add_artist(ab)
-                asset_artists= ab
+                asset_artists[i] = ab
             except Exception:
                 continue
 
@@ -6427,13 +6573,13 @@ class PESPlotModule(BaseModule):
             depth_avg = {d: (sum(vs) / len(vs)) for d, vs in depth_to_vals.items()}
             i = 0
             while i < len(depth_keys) - 1:
-                d0 = depth_keys                
+                d0 = depth_keys[i]
                 d1 = depth_keys[i + 1]
                 if abs(depth_avg[d1] - depth_avg[d0]) <= tol:
                     j = i + 1
                     while j < len(depth_keys) - 1 and abs(depth_avg[depth_keys[j + 1]] - depth_avg[depth_keys[j]]) <= tol:
                         j += 1
-                    d_start, d_end = depth_keys, depth_keys[j]
+                    d_start, d_end = depth_keys[i], depth_keys[j]
                     y_pl = sum(depth_avg[depth_keys[k]] for k in range(i, j + 1)) / (j - i + 1)
                     ax.plot([d_start, d_end], [y_pl, y_pl], color="#0f766e", lw=6.5, alpha=0.25, solid_capstyle="round", zorder=2.1)
                     ax.plot([d_start, d_end], [y_pl, y_pl], color="#0f766e", lw=1.7, alpha=0.95, solid_capstyle="round", zorder=2.2)
@@ -6610,8 +6756,8 @@ class PESPlotModule(BaseModule):
                     segs = []
                     segcols = []
                     for i in range(nseg - 1):
-                        segs.append([(axis_data_x, ys), (axis_data_x, ys[i + 1])])
-                        u = ((ys+ ys[i + 1]) * 0.5 - y0) / denom
+                        segs.append([(axis_data_x, ys[i]), (axis_data_x, ys[i + 1])])
+                        u = ((ys[i] + ys[i + 1]) * 0.5 - y0) / denom
                         segcols.append(cmap_ax(u))
                         
                     lc_axis = LineCollection(
@@ -6917,9 +7063,9 @@ class PESPlotModule(BaseModule):
                 sub_label = "fwd" if direction == "Forward" else "bwd"
                 if cust_val:
                     cust_val = _sanitize_math_text(cust_val)
-                    lbl = r"$\Delta " + delta_sym + r"^{\ddagger}_{" + sub_label + r"} = " + str(cust_val) + r"$" + f" {u}"
+                    lbl = _sanitize_math_text(r"$\Delta " + delta_sym + r"^{‡}_{" + sub_label + r"} = " + str(cust_val) + r"$") + f" {u}"
                 else:
-                    lbl = r"$\Delta " + delta_sym + r"^{\ddagger}_{" + sub_label + r"} = " + f"{dG:.1f}" + r"$" + f" {u}"
+                    lbl = _sanitize_math_text(r"$\Delta " + delta_sym + r"^{‡}_{" + sub_label + r"} = " + f"{dG:.1f}" + r"$") + f" {u}"
                 ann_d = ax.annotate(
                     lbl,
                     xy=(tx, ty),
@@ -6932,6 +7078,10 @@ class PESPlotModule(BaseModule):
                     **_ccc_font_kw,
                 )
                 ann_d._pes_diff_bar_label = True
+                ann_d._pes_draggable_label = True
+                ann_d._pes_label_kind = "diff_bar"
+                if getattr(self, "_diff_bar_label_xy", None) is not None:
+                    ann_d._pes_user_moved = True
                 ann_d.set_picker(5)
                 plot_annotations.append(ann_d)
                 try:
@@ -7464,19 +7614,69 @@ class PESPlotModule(BaseModule):
                 self._asset_click_candidate = True
                 return
 
-            # Click outside any image - deselect
-            if self._selected_asset_idx is not None:
-                self._selected_asset_idx = None
-                self._render_plot()
+            # Check draggable labels (species name, energy value, barrier height)
+            hit_ann = None
+            try:
+                for art in reversed(plot_annotations):
+                    if not getattr(art, "get_visible", lambda: True)():
+                        continue
+                    if getattr(art, "_pes_draggable_label", False) or getattr(art, "_pes_diff_bar_label", False):
+                        hit = False
+                        try:
+                            cont, _ = art.contains(event)
+                            if cont:
+                                hit = True
+                        except Exception:
+                            pass
+                        if not hit and hasattr(fig.canvas, "get_renderer"):
+                            try:
+                                bbox = art.get_window_extent(fig.canvas.get_renderer())
+                                if (bbox.x0 - 6 <= event.x <= bbox.x1 + 6) and (bbox.y0 - 6 <= event.y <= bbox.y1 + 6):
+                                    hit = True
+                            except Exception:
+                                pass
+                        if hit:
+                            hit_ann = art
+                            break
+            except Exception:
+                pass
+
+            if hit_ann is not None:
+                self._drag_ann = hit_ann
+                self._drag_ann_start = (event.xdata, event.ydata)
+                self._drag_ann_base = hit_ann.get_position()
                 return
 
+            # Check species / intermediate node hit (in display/pixel coordinates across OS & DPI)
             min_dist = float('inf')
             closest = None
+            ev_x, ev_y = event.x, event.y
+            y_span_hit = max(1.0, max(y_all) - min(y_all)) if y_all else 1.0
             for sp in valid:
-                dist = (event.xdata - px[sp["id"]])**2 + (event.ydata - py[sp["id"]])**2
-                if dist < 0.2 and dist < min_dist:
-                    min_dist = dist
-                    closest = sp["id"]
+                sid = sp["id"]
+                xi, yi = px[sid], py[sid]
+                try:
+                    pix_x, pix_y = ax.transData.transform((xi, yi))
+                    if is_classic or is_aks:
+                        pix_x0, _ = ax.transData.transform((xi - bar_w, yi))
+                        half_w = max(abs(pix_x - pix_x0), 16.0)
+                        in_x = abs(ev_x - pix_x) <= (half_w + 8.0)
+                        in_y = abs(ev_y - pix_y) <= max(bar_lw * 0.75 + 10.0, 16.0)
+                        if in_x and in_y:
+                            d_pix = abs(ev_x - pix_x) + abs(ev_y - pix_y)
+                            if d_pix < min_dist:
+                                min_dist = d_pix
+                                closest = sid
+                    else:
+                        d_pix = ((ev_x - pix_x) ** 2 + (ev_y - pix_y) ** 2) ** 0.5
+                        if d_pix <= 22.0 and d_pix < min_dist:
+                            min_dist = d_pix
+                            closest = sid
+                except Exception:
+                    dist = (event.xdata - xi) ** 2 + ((event.ydata - yi) / y_span_hit) ** 2
+                    if dist < 0.05 and dist < min_dist:
+                        min_dist = dist
+                        closest = sid
             if closest is not None:
                 self._drag_node = closest
                 self._drag_start = (event.xdata, event.ydata)
@@ -7488,13 +7688,30 @@ class PESPlotModule(BaseModule):
                 kd = next((s.get("kind", "Intermediate") for s in valid if s["id"] == closest), "Intermediate")
                 marker = "o"
                 
-                if is_classic:
+                if is_classic or is_aks:
                     self._ghost_artist, = ax.plot([xi - bar_w, xi + bar_w], [yi, yi], color='#9ca3af', lw=bar_lw, alpha=0.6, zorder=10)
                 else:
                     self._ghost_artist, = ax.plot([xi], [yi], marker=marker, markersize=12, color='#9ca3af', alpha=0.6, zorder=10)
                 fig.canvas.draw_idle()
+                return
+
+            # Click outside any image, label, or node - deselect
+            if self._selected_asset_idx is not None:
+                self._selected_asset_idx = None
+                self._render_plot()
+                return
                 
         def on_motion(event):
+            if getattr(self, "_drag_ann", None) is not None and getattr(event, "inaxes", None):
+                dx = event.xdata - self._drag_ann_start[0]
+                dy = event.ydata - self._drag_ann_start[1]
+                new_x = self._drag_ann_base[0] + dx
+                new_y = self._drag_ann_base[1] + dy
+                self._drag_ann.set_position((new_x, new_y))
+                if getattr(self._drag_ann, "_pes_diff_bar_label", False):
+                    self._drag_ann.xy = (new_x, new_y)
+                fig.canvas.draw_idle()
+                return
             if getattr(self, "_drag_step_text_idx", None) is not None and event.inaxes:
                 dx = event.xdata - self._drag_step_text_x0
                 dy = event.ydata - self._drag_step_text_y0
@@ -7597,7 +7814,7 @@ class PESPlotModule(BaseModule):
             dx = event.xdata - self._drag_start[0]
             new_x = px[self._drag_node] + dx
             
-            if is_classic:
+            if is_classic or is_aks:
                 self._ghost_artist.set_xdata([new_x - bar_w, new_x + bar_w])
             else:
                 self._ghost_artist.set_xdata([new_x])
@@ -7628,6 +7845,26 @@ class PESPlotModule(BaseModule):
                     return
             
         def on_release(event):
+            if getattr(self, "_drag_ann", None) is not None:
+                ann = self._drag_ann
+                self._drag_ann = None
+                if getattr(event, "inaxes", None):
+                    dx = event.xdata - self._drag_ann_start[0]
+                    dy = event.ydata - self._drag_ann_start[1]
+                    new_x = self._drag_ann_base[0] + dx
+                    new_y = self._drag_ann_base[1] + dy
+                    if getattr(ann, "_pes_diff_bar_label", False):
+                        self._diff_bar_label_xy = (new_x, new_y)
+                    else:
+                        sid = getattr(ann, "_pes_label_sid", None)
+                        lkind = getattr(ann, "_pes_label_kind", None)
+                        if sid is not None and lkind is not None:
+                            lo = self._label_offsets.setdefault(sid, {})
+                            curr_off = lo.get(lkind, (0.0, 0.0))
+                            lo[lkind] = (curr_off[0] + dx, curr_off[1] + dy)
+                fig.canvas.draw_idle()
+                return
+
             if getattr(event, "inaxes", None):
                 import json
                 needs_save = False
@@ -7797,6 +8034,9 @@ class PESPlotModule(BaseModule):
                 dx = event.xdata - self._drag_start[0]
                 bx, by = self._drag_base
                 # Lock Y coordinate (by) strictly from moving so the numbers never erroneously mutate!
+                sp_obj = next((s for s in valid if s["id"] == self._drag_node), None)
+                key = sp_obj.get("_orig_id", self._drag_node) if sp_obj else self._drag_node
+                self.pt_offsets[key] = (bx + dx, by)
                 self.pt_offsets[self._drag_node] = (bx + dx, by)
                 self._drag_node = None
                 self._render_plot() # Execute topology recalculation exactly once upon drop
@@ -8606,21 +8846,44 @@ class PESPlotModule(BaseModule):
                 pad_inches=0.02,
                 facecolor="white",
             )
-            safe = tmp_path.replace("'", "''")
-            ps = (
-                "Add-Type -AssemblyName System.Windows.Forms;"
-                "Add-Type -AssemblyName System.Drawing;"
-                f"[System.Windows.Forms.Clipboard]::SetImage("
-                f"[System.Drawing.Image]::FromFile('{safe}'));"
-            )
-            r = subprocess.run(
-                ["powershell", "-NoProfile", "-Sta", "-Command", ps],
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-            if r.returncode != 0:
-                raise RuntimeError(r.stderr or r.stdout or "clipboard failed")
+            import shutil, sys
+            if os.name == "nt":
+                safe = tmp_path.replace("'", "''")
+                ps = (
+                    "Add-Type -AssemblyName System.Windows.Forms;"
+                    "Add-Type -AssemblyName System.Drawing;"
+                    f"[System.Windows.Forms.Clipboard]::SetImage("
+                    f"[System.Drawing.Image]::FromFile('{safe}'));"
+                )
+                r = subprocess.run(
+                    ["powershell", "-NoProfile", "-Sta", "-Command", ps],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                if r.returncode != 0:
+                    raise RuntimeError(r.stderr or r.stdout or "clipboard failed")
+            elif sys.platform == "darwin":
+                safe = tmp_path.replace('"', '\\"')
+                r = subprocess.run(
+                    ["osascript", "-e", f'set the clipboard to (read (POSIX file "{safe}") as «class PNGf»)'],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                if r.returncode != 0:
+                    raise RuntimeError(r.stderr or r.stdout or "osascript clipboard failed")
+            elif shutil.which("wl-copy"):
+                with open(tmp_path, "rb") as fh:
+                    r = subprocess.run(["wl-copy", "--type", "image/png"], stdin=fh, capture_output=True, timeout=15)
+                if r.returncode != 0:
+                    raise RuntimeError("wl-copy failed")
+            elif shutil.which("xclip"):
+                r = subprocess.run(["xclip", "-selection", "clipboard", "-t", "image/png", "-i", tmp_path], capture_output=True, text=True, timeout=15)
+                if r.returncode != 0:
+                    raise RuntimeError(r.stderr or "xclip failed")
+            else:
+                raise RuntimeError("Install xclip or wl-copy to copy images to clipboard on Linux.")
             messagebox.showinfo("PES Plot", "Plot copied to clipboard — paste in PowerPoint with Ctrl+V.", parent=self._plot_window if self._plot_window and self._plot_window.winfo_exists() else None)
         except Exception as e:
             messagebox.showerror("PES Plot", f"Could not copy to clipboard.\n{e}\nYou can use Export → PNG and insert the file manually.", parent=self._plot_window if self._plot_window and self._plot_window.winfo_exists() else None)
@@ -8772,7 +9035,7 @@ class PESPlotModule(BaseModule):
             proj = []
             s = min(w, h) * 0.34 * zoom["z"]
             for i,(sym,_,_,_) in enumerate(atoms):
-                x,y,z = _rot(norm)
+                x,y,z = _rot(norm[i])
                 px = w*0.5 + x*s
                 py = h*0.5 - y*s
                 depth = z
@@ -8839,7 +9102,14 @@ class PESPlotModule(BaseModule):
             _draw()
         def _release(_e): drag["on"] = False
         def _wheel(e):
-            zoom["z"] = max(0.35, min(3.0, zoom["z"]*(1.1 if e.delta>0 else 0.9)))
+            num = getattr(e, "num", None)
+            if num == 4:
+                zoom_in = True
+            elif num == 5:
+                zoom_in = False
+            else:
+                zoom_in = (getattr(e, "delta", 0) or 0) > 0
+            zoom["z"] = max(0.35, min(3.0, zoom["z"]*(1.1 if zoom_in else 0.9)))
             _draw()
 
         def _select_all():
@@ -8915,7 +9185,7 @@ class PESPlotModule(BaseModule):
                 # Rotated 3D positions in Å (same matrix as live viewer)
                 pos3 = []
                 for i in range(len(atoms)):
-                    x, y, z = _rot(norm)
+                    x, y, z = _rot(norm[i])
                     pos3.append((x * max_r, y * max_r, z * max_r))
                 xs = [p[0] for p in pos3]
                 ys = [p[1] for p in pos3]
@@ -8944,7 +9214,7 @@ class PESPlotModule(BaseModule):
 
                 # Bonds behind atoms (draw outline stroke + colored stroke for "cylinder" look)
                 for i, j in sorted(bonds):
-                    pi, pj = pos3, pos3[j]
+                    pi, pj = pos3[i], pos3[j]
                     is_ts = tuple(sorted((i, j))) in ts_bonds
                     faded = (i in fogged) or (j in fogged)
                     if is_ts:
@@ -9036,7 +9306,7 @@ class PESPlotModule(BaseModule):
                 proj = []
                 s = min(w, h) * 0.34 * zoom["z"]
                 for i, (sym, _, _, _) in enumerate(atoms):
-                    x, y, z = _rot(norm)
+                    x, y, z = _rot(norm[i])
                     sx = w * 0.5 + x * s
                     sy = h * 0.5 - y * s
                     proj.append((i, sym, sx, sy, z))
@@ -9154,6 +9424,8 @@ class PESPlotModule(BaseModule):
         canvas.bind("<B3-Motion>", _drag)
         canvas.bind("<ButtonRelease-3>", _release)
         canvas.bind("<MouseWheel>", _wheel)
+        canvas.bind("<Button-4>", _wheel)
+        canvas.bind("<Button-5>", _wheel)
         canvas.bind("<Configure>", lambda _e: _draw())
         _draw()
 
@@ -9169,8 +9441,8 @@ class PESPlotModule(BaseModule):
             return x_vals[:], y_vals[:]
         cx, cy = [], []
         for i in range(n - 1):
-            x0, x1 = x_vals, x_vals[i + 1]
-            y0, y1 = y_vals, y_vals[i + 1]
+            x0, x1 = x_vals[i], x_vals[i + 1]
+            y0, y1 = y_vals[i], y_vals[i + 1]
             if x1 == x0:
                 continue
             for k in range(points_per_seg):
@@ -9190,8 +9462,8 @@ class PESPlotModule(BaseModule):
             return x_vals[:], y_vals[:]
         cx, cy = [], []
         for i in range(n - 1):
-            x0, x1 = x_vals, x_vals[i + 1]
-            y0, y1 = y_vals, y_vals[i + 1]
+            x0, x1 = x_vals[i], x_vals[i + 1]
+            y0, y1 = y_vals[i], y_vals[i + 1]
             for k in range(points_per_seg):
                 t = k / float(points_per_seg)
                 cx.append(x0 + (x1 - x0) * t)
@@ -9289,7 +9561,7 @@ class PESPlotModule(BaseModule):
             moved_any = False
             bbs = [_bbox(a) for a in artists]
             for i in range(len(artists)):
-                bi = bbs                
+                bi = bbs[i]
                 if bi is None:
                     continue
                 for j in range(i + 1, len(artists)):
@@ -9297,6 +9569,8 @@ class PESPlotModule(BaseModule):
                     if bj is None or not bi.overlaps(bj):
                         continue
                     a = artists[j]
+                    if getattr(a, "_pes_user_moved", False):
+                        continue
                     try:
                         cx_i, cy_i = bi.x0 + 0.5 * bi.width, bi.y0 + 0.5 * bi.height
                         cx_j, cy_j = bj.x0 + 0.5 * bj.width, bj.y0 + 0.5 * bj.height
@@ -9386,7 +9660,7 @@ class PESPlotModule(BaseModule):
             any_ov = False
             shrunk = False
             for i in range(len(artists)):
-                bi = bbs2                
+                bi = bbs2[i]
                 if bi is None:
                     continue
                 for j in range(i + 1, len(artists)):
@@ -9394,9 +9668,9 @@ class PESPlotModule(BaseModule):
                     if bj is None or not bi.overlaps(bj):
                         continue
                     any_ov = True
-                    fi, fj = _font_size_of(artists), _font_size_of(artists[j])
+                    fi, fj = _font_size_of(artists[i]), _font_size_of(artists[j])
                     if fi is not None and (fj is None or fi >= fj):
-                        shrunk = _shrink_font(artists) or shrunk
+                        shrunk = _shrink_font(artists[i]) or shrunk
                     elif fj is not None:
                         shrunk = _shrink_font(artists[j]) or shrunk
             if not any_ov:
@@ -9606,15 +9880,15 @@ class PESPlotModule(BaseModule):
                 
                 if is_classic:
                     marker = "o" if "Classic 1" in style else "s"
-                    ax.plot([center_x], [energies], marker=marker, markersize=10, color="#2563eb", zorder=3)
-                    ax.text(center_x, energies+ y_offset, f"{energies:.2f}", ha="center", va="bottom", fontsize=14, fontweight="bold", color="#111827")
+                    ax.plot([center_x], [energies[i]], marker=marker, markersize=10, color="#2563eb", zorder=3)
+                    ax.text(center_x, energies[i] + y_offset, f"{energies[i]:.2f}", ha="center", va="bottom", fontsize=14, fontweight="bold", color="#111827")
                 elif is_aks:
-                    ax.plot([center_x - 0.15, center_x + 0.15], [energies, energies], color="#9fc88a", linewidth=9, zorder=3)
-                    ax.text(center_x, energies+ y_offset, f"{energies:.2f}", ha="center", va="bottom", fontsize=14, fontweight="bold", color="#111827")
+                    ax.plot([center_x - 0.15, center_x + 0.15], [energies[i], energies[i]], color="#9fc88a", linewidth=9, zorder=3)
+                    ax.text(center_x, energies[i] + y_offset, f"{energies[i]:.2f}", ha="center", va="bottom", fontsize=14, fontweight="bold", color="#111827")
                 else:
                     # CCC plateaus
-                    ax.plot([center_x - 0.3, center_x + 0.3], [energies, energies], color="#111827", linewidth=7, zorder=3)
-                    ax.text(center_x, energies+ y_offset, f"{energies:.2f}", ha="center", va="bottom", fontsize=14, fontweight="bold", color="#111827")
+                    ax.plot([center_x - 0.3, center_x + 0.3], [energies[i], energies[i]], color="#111827", linewidth=7, zorder=3)
+                    ax.text(center_x, energies[i] + y_offset, f"{energies[i]:.2f}", ha="center", va="bottom", fontsize=14, fontweight="bold", color="#111827")
                 
                 labels_x.append(center_x)
                 
@@ -9623,24 +9897,25 @@ class PESPlotModule(BaseModule):
                     
                     if is_aks:
                         lx = [prev_center + 0.15, center_x - 0.15]
-                        ly = [energies[i-1], energies]
+                        ly = [energies[i-1], energies[i]]
                         ax.plot(lx, ly, color="#9fc88a", linestyle="-", linewidth=1.8, zorder=1)
                     elif is_classic:
                         ls = ":" if "Classic 1" in style else "-"
                         lw = 3.5 if "Classic 1" in style else 1.0
-                        ax.plot([prev_center, center_x], [energies[i-1], energies], color="#111827", linestyle=ls, linewidth=lw, zorder=1)
+                        ax.plot([prev_center, center_x], [energies[i-1], energies[i]], color="#111827", linestyle=ls, linewidth=lw, zorder=1)
                     else:
                         # CCC gradient connections
                         if "Curved" in style:
-                            lx, ly = PESPlotModule._build_smooth_curve([prev_center + 0.3, center_x - 0.3], [energies[i-1], energies], points_per_seg=36)
+                            lx, ly = PESPlotModule._build_smooth_curve([prev_center + 0.3, center_x - 0.3], [energies[i-1], energies[i]], points_per_seg=36)
                         else:
-                            lx, ly = [prev_center + 0.3, center_x - 0.3], [energies[i-1], energies]
+                            lx, ly = [prev_center + 0.3, center_x - 0.3], [energies[i-1], energies[i]]
                             
                         segments = [[(lx[k], ly[k]), (lx[k + 1], ly[k + 1])] for k in range(len(lx) - 1)]
                         cmap = LinearSegmentedColormap.from_list("peakmap", [(0.00, "#16a34a"), (0.55, "#fde047"), (1.00, "#ef4444")])
                         import matplotlib.colors as mcolors
                         lc = LineCollection(segments, linewidths=2.8, cmap=cmap, zorder=1, linestyles="-")
-                        lc.set_array([(ly[k] + ly[k+1])/2.0 for k in range(len(segments))])
+                        vals = [(ly[k] + ly[k+1])/2.0 for k in range(len(segments))]
+                        lc.set_array(np.asarray(vals, dtype=float) if np is not None else vals)
                         lc.set_norm(mcolors.Normalize(vmin=y_min, vmax=y_max))
                         ax.add_collection(lc)
                 
@@ -9694,12 +9969,14 @@ class PESPlotModule(BaseModule):
                 if shutil.which("acyviewer"):
                     subprocess.Popen(["acyviewer", path])
                 else:
-                    os.startfile(path)
+                    from modules import ui_kit
+                    ui_kit.open_path_in_os(path)
         
         def open_folder():
             path = sp.get("main_out", "")
             if path and os.path.isfile(path):
-                os.startfile(os.path.dirname(path))
+                from modules import ui_kit
+                ui_kit.open_path_in_os(os.path.dirname(path))
 
         def edit_temp():
             new_name = _ask_rich_text("Edit Name (Plot Only)", "Enter temporary name for plot\\n(Supports basic math, e.g. $\\Delta G^\\ddagger$):", initialvalue=sp.get("plot_name_override", sp.get("name", "")), parent=self._plot_window)
@@ -9722,6 +9999,11 @@ class PESPlotModule(BaseModule):
                 self._render_plot()
                 if hasattr(self, "_refresh_list"):
                     self._refresh_list()
+
+        def reset_label_pos():
+            if hasattr(self, "_label_offsets") and sp_id in self._label_offsets:
+                self._label_offsets.pop(sp_id, None)
+                self._render_plot()
                 
         has_out = bool(sp.get("main_out") and os.path.isfile(sp.get("main_out")))
         
@@ -9736,6 +10018,7 @@ class PESPlotModule(BaseModule):
         menu.add_command(label="Edit Name (Plot Only) / LaTeX...", command=edit_temp)
         menu.add_command(label="Change Text Color...", command=change_color)
         menu.add_command(label="Edit Name (Permanent)", command=edit_perm)
+        menu.add_command(label="Reset Label Position", command=reset_label_pos)
         
         menu.tk_popup(x_root, y_root)
 

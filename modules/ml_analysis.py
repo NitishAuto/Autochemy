@@ -270,8 +270,9 @@ class MLAnalysisModule(BaseModule):
         canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         sb.pack(side=tk.RIGHT, fill=tk.Y)
         self._settings_canvas = canvas
-        canvas.bind("<Enter>", lambda _e: canvas.bind_all("<MouseWheel>", self._on_wheel))
-        canvas.bind("<Leave>", lambda _e: canvas.unbind_all("<MouseWheel>"))
+        from modules import ui_kit
+        canvas.bind("<Enter>", lambda _e: ui_kit.bind_mousewheel(canvas, self._on_wheel, bind_all=True))
+        canvas.bind("<Leave>", lambda _e: ui_kit.unbind_mousewheel(canvas, bind_all=True))
 
         self._build_dataset_box(left)
         self._build_selection_box(left)
@@ -310,7 +311,10 @@ class MLAnalysisModule(BaseModule):
         self._draw_diag()
 
     def _on_wheel(self, e):
-        self._settings_canvas.yview_scroll(int(-e.delta / 120), "units")
+        from modules import ui_kit
+        steps = ui_kit.wheel_steps(e)
+        if steps:
+            self._settings_canvas.yview_scroll(steps, "units")
 
     # ---------------- settings boxes ----------------
     def _build_dataset_box(self, parent):

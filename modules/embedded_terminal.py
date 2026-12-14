@@ -13,6 +13,7 @@ import shutil
 import signal
 import struct
 import subprocess
+import sys
 import threading
 import time
 import tkinter as tk
@@ -21,6 +22,8 @@ from tkinter import ttk
 
 
 def default_shell() -> str:
+    if os.name == "nt":
+        return shutil.which("pwsh") or shutil.which("powershell") or os.environ.get("COMSPEC", "cmd.exe")
     shell = os.environ.get("SHELL") or ""
     if shell and os.path.isfile(shell) and os.access(shell, os.X_OK):
         return shell
@@ -291,6 +294,22 @@ class TerminalSession:
         self._stop = threading.Event()
 
     def start(self) -> None:
+        if os.name == "nt":
+            env = os.environ.copy()
+            popen_kw = {
+                "stdin": subprocess.PIPE,
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.STDOUT,
+                "env": env,
+            }
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            popen_kw["startupinfo"] = startupinfo
+            self.proc = subprocess.Popen(self.command, **popen_kw)
+            self.thread = threading.Thread(target=self._pipe_reader, name="embedded-terminal", daemon=True)
+            self.thread.start()
+            return
+
         import pty
 
         master, slave = pty.openpty()
@@ -317,17 +336,23 @@ class TerminalSession:
         self.thread.start()
 
     def write(self, data: bytes) -> None:
-        if self.master_fd is None:
+        if self.master_fd is not None:
+            try:
+                os.write(self.master_fd, data)
+            except OSError:
+                pass
             return
-        try:
-            os.write(self.master_fd, data)
-        except OSError:
-            pass
+        if self.proc is not None and self.proc.stdin is not None:
+            try:
+                self.proc.stdin.write(data)
+                self.proc.stdin.flush()
+            except OSError:
+                pass
 
     def resize(self, rows: int, cols: int) -> None:
         self.rows = rows
         self.cols = cols
-        if self.master_fd is None or self.proc is None or self.proc.poll() is not None:
+        if os.name == "nt" or self.master_fd is None or self.proc is None or self.proc.poll() is not None:
             return
         try:
             set_winsize(self.master_fd, rows, cols)
@@ -339,13 +364,19 @@ class TerminalSession:
         self._stop.set()
         proc = self.proc
         if proc is not None and proc.poll() is None:
-            try:
-                os.killpg(proc.pid, signal.SIGHUP)
-            except OSError:
+            if os.name == "nt":
                 try:
                     proc.terminate()
                 except OSError:
                     pass
+            else:
+                try:
+                    os.killpg(proc.pid, signal.SIGHUP)
+                except OSError:
+                    try:
+                        proc.terminate()
+                    except OSError:
+                        pass
         fd = self.master_fd
         self.master_fd = None
         if fd is not None:
@@ -359,10 +390,31 @@ class TerminalSession:
             try:
                 proc.wait(timeout=1.0)
             except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except OSError:
-                    pass
+                if os.name == "nt":
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                else:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+
+    def _pipe_reader(self) -> None:
+        proc = self.proc
+        out = proc.stdout if proc is not None else None
+        while out is not None and not self._stop.is_set():
+            try:
+                data = out.read(1)
+            except OSError:
+                break
+            if not data:
+                break
+            self.queue.put(data)
+        self.exited = True
+        if proc is not None:
+            self.returncode = proc.poll()
 
     def _reader(self) -> None:
         fd = self.master_fd
@@ -608,7 +660,12 @@ class EmbeddedTerminal(ttk.Frame):
         self.placeholder = placeholder or (
             "Click Connect to open a shell in this pane.\n"
         )
-        family = "Menlo" if os.path.exists("/System/Library/Fonts/Menlo.ttc") else "Consolas"
+        if sys.platform == "darwin":
+            family = "Menlo"
+        elif os.name == "nt":
+            family = "Consolas"
+        else:
+            family = "DejaVu Sans Mono"
         self.font = tkfont.Font(family=family, size=12)
 
         self.text = tk.Text(
@@ -665,7 +722,7 @@ class EmbeddedTerminal(ttk.Frame):
         self.close(show_placeholder=False)
         self._reset_screen()
         rows, cols = self._pixel_size()
-        cmd = command or [default_shell(), "-i"]
+        cmd = command or ([default_shell()] if os.name == "nt" else [default_shell(), "-i"])
         self.session = TerminalSession(cmd, rows=rows, cols=cols)
         try:
             self.session.start()
@@ -697,7 +754,7 @@ class EmbeddedTerminal(ttk.Frame):
         # in the terminal itself. Paramiko is only a fallback when ssh is missing
         # or the caller explicitly disables the system client.
         ssh_bin = shutil.which("ssh")
-        use_system = prefer_system_ssh or not password
+        use_system = (os.name != "nt") and (prefer_system_ssh or not password)
         if use_system and ssh_bin:
             # accept-new = auto-answer the first-time "Are you sure... yes/no?"
             # host-key prompt (no typing "yes"). Changed keys are repaired by

@@ -589,8 +589,5 @@ class OrbitalCreatorModule:
 
     def _open_out_dir(self):
         if self.out_dir and os.path.isdir(self.out_dir):
-            if os.name == "nt":
-                os.startfile(self.out_dir)
-            else:
-                import subprocess
-                subprocess.Popen(["xdg-open", self.out_dir])
+            from modules import ui_kit
+            ui_kit.open_path_in_os(self.out_dir)

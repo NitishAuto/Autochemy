@@ -594,16 +594,29 @@ def _parse_tkdnd_file_list(data) -> list[str]:
     def _one(p: str) -> str:
         p = (p or "").strip().strip('"').strip("'")
         if p.lower().startswith("file:"):
-            path = urlparse(p).path
-            p = unquote(path or "")
+            parsed = urlparse(p)
+            path = parsed.path or ""
+            if parsed.netloc and parsed.netloc.lower() not in ("", "localhost", "127.0.0.1"):
+                path = f"/{parsed.netloc}{path}" if path.startswith("/") else f"{parsed.netloc}/{path}"
+            p = unquote(path)
             if os.name == "nt" and len(p) >= 3 and p[0] == "/" and p[2] == ":":
                 p = p[1:]
         return p
+
+    whole = _one(s)
+    if whole and os.path.exists(whole):
+        return [whole]
 
     if "{" in s:
         chunks = re.findall(r"\{([^}]*)\}", s)
         if chunks:
             return [_one(c) for c in chunks if c.strip()]
+
+    if "\n" in s or "\r" in s:
+        parts = [_one(part) for part in re.split(r"[\r\n]+", s) if part.strip()]
+        if parts:
+            return parts
+
     return [_one(part) for part in re.split(r"\s+", s) if part.strip()]
 
 
@@ -800,14 +813,20 @@ class FunctionalSelectorPopup(tk.Toplevel):
         self.v_scrollbar.pack(side="right", fill="y")
         self.canvas.pack(side="left", fill="both", expand=True, padx=5, pady=5)
         
-        self.bind("<MouseWheel>", lambda e: self.canvas.yview_scroll(int(-1*(e.delta/120)), "units"))
-        self.bind("<Shift-MouseWheel>", lambda e: self.canvas.xview_scroll(int(-1*(e.delta/120)), "units"))
+        from modules import ui_kit
+        ui_kit.bind_mousewheel(self, lambda e: self.canvas.yview_scroll(ui_kit.wheel_steps(e), "units"))
+        self.bind("<Shift-MouseWheel>", lambda e: self.canvas.xview_scroll(ui_kit.wheel_steps(e), "units"))
+        self.bind("<Shift-Button-4>", lambda e: self.canvas.xview_scroll(-1, "units"))
+        self.bind("<Shift-Button-5>", lambda e: self.canvas.xview_scroll(1, "units"))
         self.bind("<Control-MouseWheel>", self.do_zoom)
+        self.bind("<Control-Button-4>", self.do_zoom)
+        self.bind("<Control-Button-5>", self.do_zoom)
         
         self.build_grid()
         
     def do_zoom(self, event):
-        if event.delta > 0:
+        zoom_in = (getattr(event, "num", None) == 4) or ((getattr(event, "delta", 0) or 0) > 0)
+        if zoom_in:
             self.scale_factor += 0.1
         else:
             self.scale_factor -= 0.1
@@ -1057,14 +1076,20 @@ class BasisSelectorPopup(tk.Toplevel):
         self.v_scrollbar.pack(side="right", fill="y")
         self.canvas.pack(side="left", fill="both", expand=True, padx=5, pady=5)
         
-        self.bind("<MouseWheel>", lambda e: self.canvas.yview_scroll(int(-1*(e.delta/120)), "units"))
-        self.bind("<Shift-MouseWheel>", lambda e: self.canvas.xview_scroll(int(-1*(e.delta/120)), "units"))
+        from modules import ui_kit
+        ui_kit.bind_mousewheel(self, lambda e: self.canvas.yview_scroll(ui_kit.wheel_steps(e), "units"))
+        self.bind("<Shift-MouseWheel>", lambda e: self.canvas.xview_scroll(ui_kit.wheel_steps(e), "units"))
+        self.bind("<Shift-Button-4>", lambda e: self.canvas.xview_scroll(-1, "units"))
+        self.bind("<Shift-Button-5>", lambda e: self.canvas.xview_scroll(1, "units"))
         self.bind("<Control-MouseWheel>", self.do_zoom)
+        self.bind("<Control-Button-4>", self.do_zoom)
+        self.bind("<Control-Button-5>", self.do_zoom)
         
         self.build_grid()
         
     def do_zoom(self, event):
-        if event.delta > 0:
+        zoom_in = (getattr(event, "num", None) == 4) or ((getattr(event, "delta", 0) or 0) > 0)
+        if zoom_in:
             self.scale_factor += 0.1
         else:
             self.scale_factor -= 0.1
@@ -1346,14 +1371,20 @@ class SolventSelectorPopup(tk.Toplevel):
         self.v_scrollbar.pack(side="right", fill="y")
         self.canvas.pack(side="left", fill="both", expand=True, padx=5, pady=5)
         
-        self.bind("<MouseWheel>", lambda e: self.canvas.yview_scroll(int(-1*(e.delta/120)), "units"))
-        self.bind("<Shift-MouseWheel>", lambda e: self.canvas.xview_scroll(int(-1*(e.delta/120)), "units"))
+        from modules import ui_kit
+        ui_kit.bind_mousewheel(self, lambda e: self.canvas.yview_scroll(ui_kit.wheel_steps(e), "units"))
+        self.bind("<Shift-MouseWheel>", lambda e: self.canvas.xview_scroll(ui_kit.wheel_steps(e), "units"))
+        self.bind("<Shift-Button-4>", lambda e: self.canvas.xview_scroll(-1, "units"))
+        self.bind("<Shift-Button-5>", lambda e: self.canvas.xview_scroll(1, "units"))
         self.bind("<Control-MouseWheel>", self.do_zoom)
+        self.bind("<Control-Button-4>", self.do_zoom)
+        self.bind("<Control-Button-5>", self.do_zoom)
         
         self.build_grid()
 
     def do_zoom(self, event):
-        if event.delta > 0:
+        zoom_in = (getattr(event, "num", None) == 4) or ((getattr(event, "delta", 0) or 0) > 0)
+        if zoom_in:
             self.scale_factor += 0.1
         else:
             self.scale_factor -= 0.1
@@ -1891,6 +1922,124 @@ class InputCreatorModule5:
             self._update_saved_machine_list()
             self.saved_machine_var.set("None")
 
+    # ---------------- HPC Job Manager hand-off ----------------
+
+    def _job_manager_and_app(self):
+        top = self.parent.winfo_toplevel()
+        app = getattr(top, "_orca_app", None)
+        modules = getattr(app, "modules", {}) if app else {}
+        jm = modules.get("Job Manager")
+        if jm is None or not hasattr(jm, "open_submit_dialog"):
+            messagebox.showerror(
+                "Job Manager",
+                "The Job Manager module is not available.\n"
+                "Install paramiko (python -m pip install paramiko) and restart AutoChemy.",
+                parent=self.parent,
+            )
+            return None, None
+        return jm, app
+
+    def _open_hpc_job_manager(self):
+        jm, app = self._job_manager_and_app()
+        if jm is not None:
+            app._show_job_manager_sidebar()
+
+    def _hpc_ssh_prefill(self):
+        """Host/user/key typed in the SSH terminal box, to pre-fill a new cluster."""
+        try:
+            port = int((self.ssh_port.get() or "22").strip() or "22")
+        except ValueError:
+            port = 22
+        qsys = (self.hpc_queue_system.get() or "").upper()
+        sched = "PBS" if "PBS" in qsys else "SLURM"
+        return {
+            "host": (self.ssh_host.get() or "").strip(),
+            "username": (self.ssh_user.get() or "").strip(),
+            "port": port,
+            "key_path": (self.ssh_key.get() or "").strip(),
+            "scheduler": sched,
+        }
+
+    def _submit_to_hpc_job_manager(self):
+        """Stage the generated input + batch script and open the submit dialog."""
+        from modules import hpc_backend
+
+        if self.exec_mode.get() != "HPC":
+            if not messagebox.askyesno(
+                "Submit to HPC",
+                "Execution mode is not set to HPC, so the script may not be a cluster batch script.\n\n"
+                "Continue anyway?",
+                parent=self.parent,
+            ):
+                return
+        jm, app = self._job_manager_and_app()
+        if jm is None:
+            return
+        try:
+            self.generate()
+        except Exception as exc:
+            messagebox.showerror("Submit to HPC", f"Could not generate the input:\n{exc}", parent=self.parent)
+            return
+
+        name = hpc_backend.safe_name(self.filename.get(), "orca_job")
+        inp_text = self.txt_inp.get("1.0", tk.END).strip()
+        sh_text = self.txt_sh.get("1.0", tk.END).strip()
+        if not inp_text:
+            messagebox.showwarning("Submit to HPC", "The input is empty - generate it first.", parent=self.parent)
+            return
+        if not sh_text:
+            messagebox.showwarning(
+                "Submit to HPC",
+                "There is no batch script. Choose HPC mode and a queue system (or a saved machine) "
+                "so a script is generated.",
+                parent=self.parent,
+            )
+            return
+
+        ext = ".inp"
+        if self.task.get() == "Custom":
+            job_data = getattr(self, "custom_jobs", {}).get(self.subtask.get(), {})
+            if job_data.get("gaussian_format", False):
+                ext = ".gjf"
+        contents = {
+            f"{name}{ext}": (inp_text + "\n").encode("utf-8"),
+            f"{name}.sh": (sh_text + "\n").encode("utf-8"),
+        }
+
+        extra = []
+        if "xtb" not in self.task.get().lower():
+            for attr in ("moinp_file", "qro_file", "hess_file"):
+                var = getattr(self, attr, None)
+                path = (var.get().strip() if var is not None else "")
+                if path and os.path.isfile(path):
+                    extra.append(path)
+
+        if self.task.get() == "Transition State (TS)" and self.subtask.get() == "NEB-TS":
+            prod_disk = (self.neb_product_path.get() or "").strip()
+            inline = (getattr(self, "_neb_product_coords_text", "") or "").strip()
+            if prod_disk and os.path.isfile(prod_disk):
+                with open(prod_disk, "rb") as fh:
+                    contents["neb_product.xyz"] = fh.read()
+            elif inline:
+                rows = _normalize_to_xyz_rows(inline)
+                if rows:
+                    lines = [f"{len(rows)}", "NEB product (AutoChemy)"] + [f"{s} {x} {y} {z}" for s, x, y, z in rows]
+                    contents["neb_product.xyz"] = ("\n".join(lines) + "\n").encode("utf-8")
+            else:
+                messagebox.showwarning("Submit to HPC",
+                                       "NEB-TS needs a product structure; neb_product.xyz was not added.",
+                                       parent=self.parent)
+
+        try:
+            files = hpc_backend.stage_files(name, contents, extra)
+        except OSError as exc:
+            messagebox.showerror("Submit to HPC", f"Could not prepare the files:\n{exc}", parent=self.parent)
+            return
+
+        app._show_job_manager_sidebar()
+        jm.open_submit_dialog(files=files, script=f"{name}.sh", job_name=name,
+                              ssh_prefill=self._hpc_ssh_prefill())
+
     def _set_hpc_ssh_visible(self, visible):
         frame = getattr(self, "hpc_ssh_frame", None)
         if frame is None:
@@ -2278,7 +2427,7 @@ class InputCreatorModule5:
         self.xtb_energy_unit = tk.StringVar(value="kcal/mol")
         self.xtb_solvation_model = tk.StringVar(value="gbe")
         self.xtb_exe_path = tk.StringVar(
-            value=xtb_support.bundled_xtb_versions().get(xtb_support.default_xtb_version_label(), "")
+            value=xtb_support.find_xtb_exe(xtb_support.default_xtb_version_label()) or ""
         )
         self._last_xtb_scan_meta = None
         self._last_xtb_geom_text = ""
@@ -2361,15 +2510,20 @@ class InputCreatorModule5:
             
             def _on_wheel(e):
                 if canvas.winfo_containing(e.x_root, e.y_root):
-                    # Check if Shift is held down (state bit 0) for horizontal scroll
+                    from modules import ui_kit
+                    steps = ui_kit.wheel_steps(e)
+                    if not steps:
+                        return
                     if e.state & 0x0001:
-                        canvas.xview_scroll(int(-1*(e.delta/120)), "units")
+                        canvas.xview_scroll(steps, "units")
                     else:
-                        canvas.yview_scroll(int(-1*(e.delta/120)), "units")
-                        
+                        canvas.yview_scroll(steps, "units")
+
             try:
-                self.parent.winfo_toplevel().bind("<MouseWheel>", _on_wheel, add='+')
-            except: pass
+                from modules import ui_kit
+                ui_kit.bind_mousewheel(self.parent.winfo_toplevel(), _on_wheel, add='+')
+            except Exception:
+                pass
             
             v_scroll.pack(side=tk.RIGHT, fill=tk.Y)
             h_scroll.pack(side=tk.BOTTOM, fill=tk.X)
@@ -3707,6 +3861,18 @@ class InputCreatorModule5:
         ttk.Button(ssh_btn, text="Clear", command=self._clear_hpc_ssh).pack(side=tk.LEFT, padx=(6, 0))
         ttk.Label(ssh_btn, textvariable=self.ssh_status, font=("Segoe UI", 9, "italic")).pack(side=tk.LEFT, padx=(12, 0))
 
+        hpc_submit_row = ttk.Frame(self.hpc_ssh_frame)
+        hpc_submit_row.pack(side=tk.TOP, fill=tk.X, pady=(0, 6))
+        ttk.Button(hpc_submit_row, text="🚀 Submit to HPC",
+                   command=self._submit_to_hpc_job_manager).pack(side=tk.LEFT)
+        ttk.Button(hpc_submit_row, text="📋 Job Manager",
+                   command=self._open_hpc_job_manager).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Label(
+            hpc_submit_row,
+            text="Uploads the generated input + script, submits it and tracks the job.",
+            font=("Segoe UI", 8, "italic"),
+        ).pack(side=tk.LEFT, padx=(10, 0))
+
         self.hpc_terminal = EmbeddedTerminal(
             self.hpc_ssh_frame,
             height=12,
@@ -4330,10 +4496,11 @@ class InputCreatorModule5:
         exe_entry.grid(row=5, column=1, columnspan=2, sticky="ew", pady=4, padx=(0, 4))
 
         def _browse_xtb_exe():
+            ftypes = [("Executable", "*.exe"), ("All files", "*.*")] if os.name == "nt" else [("All files", "*")]
             p = filedialog.askopenfilename(
                 parent=win,
                 title="Select xtb executable",
-                filetypes=[("Executable", "*.exe"), ("All files", "*.*")],
+                filetypes=ftypes,
             )
             if p:
                 self.xtb_exe_path.set(p)
@@ -5368,6 +5535,9 @@ class InputCreatorModule5:
                 ms.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
                 if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
                     mem_mb = int(ms.ullTotalPhys / (1024 * 1024))
+            elif sys.platform == "darwin":
+                out = subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=3)
+                mem_mb = int(int(out.strip()) / (1024 * 1024))
             elif os.path.isfile("/proc/meminfo"):
                 with open("/proc/meminfo", "r", encoding="utf-8", errors="ignore") as f:
                     txt = f.read()
@@ -5430,8 +5600,21 @@ class InputCreatorModule5:
         if os.name != "nt":
             c = shutil.which("orca")
             if c:
-                return [c]
-            return []
+                hits.append(c)
+                seen.add(c)
+            for base in ("/opt", "/usr/local", os.path.expanduser("~"), os.path.expanduser("~/Programs"), "/Applications"):
+                if not os.path.isdir(base):
+                    continue
+                try:
+                    for entry in os.listdir(base):
+                        if "orca" in entry.lower():
+                            cand = os.path.join(base, entry, "orca")
+                            if os.path.isfile(cand) and os.access(cand, os.X_OK) and cand not in seen:
+                                seen.add(cand)
+                                hits.append(cand)
+                except OSError:
+                    pass
+            return hits
 
         drive_roots = self._windows_drive_roots()
         preferred_subdirs = [
@@ -5680,6 +5863,8 @@ class InputCreatorModule5:
         if os.path.isdir(orca_root):
             exe_name = "orca.exe" if os.name == "nt" else "orca"
             exe = os.path.join(orca_root, exe_name)
+            if not os.path.exists(exe):
+                exe = os.path.join(orca_root, "bin", exe_name)
         else:
             exe = orca_root
 
@@ -7076,14 +7261,26 @@ class InputCreatorModule5:
             p = shutil.which(name)
             if p and os.path.isfile(p):
                 return p
-        for p in (
-            r"C:\Program Files\Chemcraft\Chemcraft.exe",
-            r"C:\Program Files\Chemcraft\chemistry.exe",
-            r"C:\Program Files (x86)\Chemcraft\Chemcraft.exe",
-            r"C:\Chemcraft\Chemcraft.exe",
-        ):
-            if os.path.isfile(p):
-                return p
+        if os.name == "nt":
+            for p in (
+                r"C:\Program Files\Chemcraft\Chemcraft.exe",
+                r"C:\Program Files\Chemcraft\chemistry.exe",
+                r"C:\Program Files (x86)\Chemcraft\Chemcraft.exe",
+                r"C:\Chemcraft\Chemcraft.exe",
+            ):
+                if os.path.isfile(p):
+                    return p
+        else:
+            for p in (
+                "/Applications/Chemcraft.app/Contents/MacOS/Chemcraft",
+                os.path.expanduser("~/Applications/Chemcraft.app/Contents/MacOS/Chemcraft"),
+                os.path.expanduser("~/chemcraft/Chemcraft"),
+                os.path.expanduser("~/Chemcraft/Chemcraft"),
+                "/opt/chemcraft/Chemcraft",
+                "/opt/Chemcraft/Chemcraft",
+            ):
+                if os.path.isfile(p) and os.access(p, os.X_OK):
+                    return p
         return None
 
     @staticmethod
@@ -7118,7 +7315,15 @@ class InputCreatorModule5:
 
     @staticmethod
     def _popen_viewer_exe(exe, target):
-        cwd = os.path.dirname(exe) if exe and os.path.isfile(exe) else None
+        exe = os.path.expanduser(os.path.expandvars((exe or "").strip()))
+        if not exe:
+            raise FileNotFoundError("Viewer path is empty")
+        if sys.platform == "darwin" and exe.endswith(".app"):
+            cmd = ["open", "-n", "-a", exe]
+            if target:
+                cmd.extend(["--args", target])
+            return subprocess.Popen(cmd)
+        cwd = os.path.dirname(exe) if os.path.isfile(exe) else None
         cmd = [exe, target] if target else [exe]
         try:
             return subprocess.Popen(cmd, cwd=cwd or None)
@@ -7244,9 +7449,6 @@ class InputCreatorModule5:
             messagebox.showerror("Error", f"Failed to launch {viewer}:\n{str(e)}")
 
     def _embed_viewer(self, blank=False):
-        if os.name != "nt":
-            return
-
         viewer = self.embed_viewer_choice.get()
         viewer_norm = str(viewer or "").strip().lower()
         if viewer in ("Lightweight", "ACV ( AutoChemyViewer )"):
@@ -7258,6 +7460,8 @@ class InputCreatorModule5:
             self.struct_outer.config(text="Structure visualization")
             self._show_autochemy_structure(rows)
             self._update_embed_detach_button_state()
+            return
+        if os.name != "nt" and blank:
             return
         struct_path = None
 
@@ -7328,6 +7532,16 @@ class InputCreatorModule5:
         else:
             return
 
+        if os.name != "nt":
+            self.struct_outer.config(text=f"Structure visualization - {viewer} (External)")
+            for w in self.embed_host.winfo_children():
+                w.destroy()
+            tk.Label(
+                self.embed_host,
+                text=f"{viewer} opened externally.",
+                bg="#2b2b2b", fg="#0b5cab", font=("Segoe UI", 14, "bold"), justify="center"
+            ).place(relx=0.5, rely=0.5, anchor="center")
+            return
         delay = {"GaussView": 700, "Chemcraft": 1400, "Jmol": 220, "Avogadro": 1200}.get(viewer, 1200 if viewer_norm.startswith("avogadro") else 260)
         self.frame.after(delay, lambda: self._wait_and_reparent(self.embed_subprocess.pid, 0, viewer))
 
@@ -9956,6 +10170,16 @@ class InputCreatorModule5:
         else:
             return
 
+        if os.name != "nt":
+            self.struct_outer.config(text=f"Structure visualization — xTB result ({viewer}, External)")
+            for w in self.embed_host.winfo_children():
+                w.destroy()
+            tk.Label(
+                self.embed_host,
+                text=f"{viewer} opened externally.",
+                bg="#2b2b2b", fg="#0b5cab", font=("Segoe UI", 14, "bold"), justify="center"
+            ).place(relx=0.5, rely=0.5, anchor="center")
+            return
         delay = {"GaussView": 500, "Chemcraft": 500, "Jmol": 100, "Avogadro": 900}.get(viewer, 900 if viewer_norm.startswith("avogadro") else 200)
         self.frame.after(delay, lambda: self._wait_and_reparent(self.embed_subprocess.pid, 0, viewer))
 
@@ -9981,21 +10205,27 @@ class InputCreatorModule5:
             return
             
         viewer_norm = viewer.lower()
-        if viewer_norm.startswith("avogadro"):
-            exe = self._find_avogadro_exe()
-        elif viewer == "Chemcraft":
-            exe = self._find_chemcraft_exe()
-        elif viewer == "Jmol":
-            exe = self._find_jmol_exe()
-        elif viewer == "GaussView":
-            exe = self._find_gaussview_exe()
-        else:
+        if viewer == "Jmol":
+            cmd = self._find_jmol_command(target_path)
+            if not cmd:
+                show_software_not_found_dialog(viewer, self.parent)
+                return
             exe = None
-            
-        if not exe:
-            show_software_not_found_dialog(viewer, self.parent)
-            return
-            
+        else:
+            cmd = None
+            if viewer_norm.startswith("avogadro"):
+                exe = self._find_avogadro_exe()
+            elif viewer == "Chemcraft":
+                exe = self._find_chemcraft_exe()
+            elif viewer == "GaussView":
+                exe = self._find_gaussview_exe()
+            else:
+                exe = None
+
+            if not exe:
+                show_software_not_found_dialog(viewer, self.parent)
+                return
+
         for w in self.xtb_viewer_host.winfo_children():
             w.destroy()
         tk.Label(
@@ -10004,11 +10234,23 @@ class InputCreatorModule5:
             bg="#2b2b2b", fg="#FFD700", font=("Segoe UI", 16, "bold"), justify="center",
         ).place(relx=0.5, rely=0.5, anchor="center")
         self.frame.update_idletasks()
-        
+
         if getattr(self, "xtb_embed_subprocess", None) and self.xtb_embed_subprocess.poll() is None:
             self.xtb_embed_subprocess.terminate()
-            
-        self.xtb_embed_subprocess = self._popen_viewer_exe(exe, target_path)
+
+        if cmd:
+            self.xtb_embed_subprocess = subprocess.Popen(cmd)
+        else:
+            self.xtb_embed_subprocess = self._popen_viewer_exe(exe, target_path)
+        if os.name != "nt":
+            for w in self.xtb_viewer_host.winfo_children():
+                w.destroy()
+            tk.Label(
+                self.xtb_viewer_host,
+                text=f"{viewer} opened externally.",
+                bg="#2b2b2b", fg="#0b5cab", font=("Segoe UI", 14, "bold"), justify="center"
+            ).place(relx=0.5, rely=0.5, anchor="center")
+            return
         delay = {"GaussView": 500, "Chemcraft": 500, "Jmol": 100, "Avogadro": 900}.get(viewer, 900 if viewer_norm.startswith("avogadro") else 200)
         self.frame.after(delay, lambda: self._wait_and_reparent_xtb(self.xtb_embed_subprocess.pid, 0, viewer))
 

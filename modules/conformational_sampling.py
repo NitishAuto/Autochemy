@@ -125,12 +125,14 @@ class ConformationalSamplingModule(BaseModule):
         left_canvas.bind("<Configure>", _sync_left_width)
         left.bind("<Configure>", _sync_left_scroll)
 
-        def _on_mousewheel(event):
-            delta = -1 * int(event.delta / 120) if event.delta else 0
-            if delta:
-                left_canvas.yview_scroll(delta, "units")
+        from modules import ui_kit
 
-        left_canvas.bind_all("<MouseWheel>", _on_mousewheel)
+        def _on_mousewheel(event):
+            steps = ui_kit.wheel_steps(event)
+            if steps:
+                left_canvas.yview_scroll(steps, "units")
+
+        ui_kit.bind_mousewheel(left_canvas, _on_mousewheel, bind_all=True)
 
         gf = ttk.LabelFrame(left, text="Geometry (XYZ - atom lines or full XYZ)")
         gf.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
@@ -688,22 +690,22 @@ class ConformationalSamplingModule(BaseModule):
         i = 0
         replaced = False
         while i < len(lines):
-            stripped = lines.strip()
+            stripped = lines[i].strip()
             low = stripped.lower()
             if low.startswith("* xyz") or low.startswith("*xyz"):
                 replaced = True
                 out.append(f"* xyz {ch} {mult}")
                 i += 1
-                while i < len(lines) and lines.strip() != "*":
+                while i < len(lines) and lines[i].strip() != "*":
                     i += 1
                 out.extend(atom_lines)
                 out.append("*")
-                while i < len(lines) and lines.strip() != "*":
+                while i < len(lines) and lines[i].strip() != "*":
                     i += 1
-                if i < len(lines) and lines.strip() == "*":
+                if i < len(lines) and lines[i].strip() == "*":
                     i += 1
                 continue
-            out.append(lines)
+            out.append(lines[i])
             i += 1
         if not replaced:
             body = "\n".join(out).rstrip()
@@ -810,7 +812,7 @@ class ConformationalSamplingModule(BaseModule):
         ]
         start_idx = -1
         for i in range(len(lines) - 1, -1, -1):
-            if any(p.lower() in lines.lower() for p in patterns):
+            if any(p.lower() in lines[i].lower() for p in patterns):
                 start_idx = i
                 break
         if start_idx < 0:
@@ -858,7 +860,7 @@ class ConformationalSamplingModule(BaseModule):
 
         def find_last_orientation(tag: str):
             for i in range(len(lines) - 1, -1, -1):
-                if tag in lines:
+                if tag in lines[i]:
                     return i
             return -1
 
@@ -941,8 +943,8 @@ class ConformationalSamplingModule(BaseModule):
             messagebox.showerror(
                 "CREST not found",
                 "Could not locate a compiled crest executable.\n\n"
-                "I found the CREST source folder in this project, but not crest.exe.\n"
-                "Build/install CREST first, then set CREST_EXE, add it to PATH, or place crest.exe in the project root.",
+            "I found the CREST source folder in this project, but no CREST executable.\n"
+            "Build/install CREST first, then set CREST_EXE, add it to PATH, or place it in the project root.",
             )
             return
 
@@ -1368,11 +1370,11 @@ class ConformationalSamplingModule(BaseModule):
         out_dir = os.path.join(folder, "conformers_xyz")
         os.makedirs(out_dir, exist_ok=True)
         if energies:
-            order = sorted(indices, key=lambda i: energies)
+            order = sorted(indices, key=lambda i: energies[i])
         else:
             order = indices
         for rank, i in enumerate(order, start=1):
-            comment, atoms = confs            
+            comment, atoms = confs[i]
             name = f"{rank}_conformer_lowest.xyz" if rank == 1 else f"{rank}_conformer.xyz"
             path = os.path.join(out_dir, name)
             with open(path, "w", encoding="utf-8", newline="\n") as f:
@@ -1384,12 +1386,12 @@ class ConformationalSamplingModule(BaseModule):
         out_dir = os.path.join(folder, "orca_inputs")
         os.makedirs(out_dir, exist_ok=True)
         if energies:
-            order = sorted(indices, key=lambda i: energies)
+            order = sorted(indices, key=lambda i: energies[i])
         else:
             order = indices
         template = getattr(self, "_orca_inp_template", None)
         for rank, i in enumerate(order, start=1):
-            _, atoms = confs            
+            _, atoms = confs[i]
             name = f"{rank}_conformer.inp"
             path = os.path.join(out_dir, name)
             atom_lines = list(atoms)
@@ -1542,7 +1544,7 @@ class ConformationalSamplingModule(BaseModule):
                 if exe:
                     subprocess.Popen([exe, path])
                 else:
-                    messagebox.showwarning("Chemcraft", "Chemcraft.exe not found.")
+                    messagebox.showwarning("Chemcraft", "Chemcraft not found.")
                 return
             if choice == "Jmol":
                 base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

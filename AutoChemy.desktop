@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=AutoChemy
+Comment=Launch AutoChemy Computational Chemistry Suite
+Exec=sh -c 'cd "$(dirname "%k")" && exec ./Start_AutoChemy.sh'
+Terminal=true
+Categories=Science;Chemistry;Education;
+StartupNotify=true

@@ -6,12 +6,87 @@ status pills and a log console, all driven by the palettes in app_theme.
 """
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import ttk
 from typing import Dict, Optional
 
 from modules import app_theme
+
+
+def open_path_in_os(path: str) -> None:
+    """Open a file or folder with the OS default handler (Windows/macOS/Linux)."""
+    if not path:
+        return
+    if os.name == "nt":
+        os.startfile(path)  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", path])
+    else:
+        subprocess.Popen(["xdg-open", path])
+
+
+def reveal_file_in_os(path: str) -> None:
+    """Reveal a file in the OS file manager, or open its parent directory."""
+    if not path:
+        return
+    if os.name == "nt":
+        if os.path.exists(path):
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+        else:
+            d = os.path.dirname(path)
+            if os.path.exists(d):
+                os.startfile(d)  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        if os.path.exists(path):
+            subprocess.Popen(["open", "-R", path])
+        else:
+            d = os.path.dirname(path)
+            if os.path.exists(d):
+                subprocess.Popen(["open", d])
+    else:
+        target = path if os.path.isdir(path) else os.path.dirname(path)
+        if target and os.path.exists(target):
+            subprocess.Popen(["xdg-open", target])
+
+
+def wheel_steps(event) -> int:
+    """Return signed scroll unit steps (-1 up, +1 down) across Windows/macOS/Linux X11."""
+    num = getattr(event, "num", None)
+    if num == 4:
+        return -1
+    if num == 5:
+        return 1
+    delta = getattr(event, "delta", 0) or 0
+    if delta == 0:
+        return 0
+    if sys.platform == "darwin":
+        return -1 if delta > 0 else 1
+    steps = int(-delta / 120)
+    if steps == 0:
+        return -1 if delta > 0 else 1
+    return steps
+
+
+def bind_mousewheel(widget, callback, *, bind_all: bool = False, add: str | bool = False) -> None:
+    """Bind MouseWheel + Linux X11 Button-4/Button-5 events to callback."""
+    fn = widget.bind_all if bind_all else widget.bind
+    kw = {"add": "+" if add is True else add} if add else {}
+    fn("<MouseWheel>", callback, **kw)
+    fn("<Button-4>", callback, **kw)
+    fn("<Button-5>", callback, **kw)
+
+
+def unbind_mousewheel(widget, *, bind_all: bool = False) -> None:
+    fn = widget.unbind_all if bind_all else widget.unbind
+    for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+        try:
+            fn(seq)
+        except tk.TclError:
+            pass
 
 # Semantic colours that read well on both the light and the dark palette.
 SEMANTIC = {
@@ -139,8 +214,8 @@ class ScrollablePage(ttk.Frame):
         self._win = self.canvas.create_window((0, 0), window=self.body, anchor="nw")
         self.body.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
         self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._win, width=e.width))
-        self.canvas.bind("<Enter>", lambda e: self.canvas.bind_all("<MouseWheel>", self._wheel))
-        self.canvas.bind("<Leave>", lambda e: self.canvas.unbind_all("<MouseWheel>"))
+        self.canvas.bind("<Enter>", lambda e: bind_mousewheel(self.canvas, self._wheel, bind_all=True))
+        self.canvas.bind("<Leave>", lambda e: unbind_mousewheel(self.canvas, bind_all=True))
 
     def _wheel(self, event):
         # Let text widgets and plots keep their own scrolling.
@@ -148,7 +223,9 @@ class ScrollablePage(ttk.Frame):
         if isinstance(w, (tk.Text, tk.Listbox)) or w.winfo_class() in ("Treeview", "Text"):
             return
         if self.body.winfo_height() > self.canvas.winfo_height():
-            self.canvas.yview_scroll(int(-event.delta / 120), "units")
+            steps = wheel_steps(event)
+            if steps:
+                self.canvas.yview_scroll(steps, "units")
 
     def recolor(self, bg: str):
         self.canvas.configure(background=bg)

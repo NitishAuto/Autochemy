@@ -1041,7 +1041,7 @@ class XTBModule(BaseModule):
                 if exe:
                     subprocess.Popen([exe, path])
                 else:
-                    messagebox.showwarning("Chemcraft", "Chemcraft.exe not found.")
+                    messagebox.showwarning("Chemcraft", "Chemcraft not found.")
                 return
             if choice == "Jmol":
                 base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1245,7 +1245,7 @@ class XTBModule(BaseModule):
                 else:
                     subprocess.Popen(["xdg-open", folder])
             else:
-                __import__('tkinter.messagebox').showinfo("History", "Folder not found.")
+                messagebox.showinfo("History", "Folder not found.")
 
         btn = ttk.Button(win, text="Open Folder", command=_open_folder)
         btn.pack(pady=10)
