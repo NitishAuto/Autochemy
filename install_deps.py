@@ -77,8 +77,15 @@ def main():
     root = tk.Tk()
     root.title("AutoChemy Setup")
 
+    try:
+        from modules import app_theme
+        app_theme.configure_default_fonts(root)
+        ui_font = app_theme.DEFAULT_FONT_FAMILY
+    except Exception:
+        ui_font = "TkDefaultFont"
+
     # Calculate screen center for window
-    w, h = 450, 200
+    w, h = 480, 220
     ws = root.winfo_screenwidth()
     hs = root.winfo_screenheight()
     x = int((ws / 2) - (w / 2))
@@ -99,7 +106,7 @@ def main():
     content = tk.Frame(frame, bg="#ffffff")
     content.pack(expand=True, fill=tk.BOTH, padx=30, pady=25)
 
-    lbl_title = tk.Label(content, text="AutoChemy Setup", fg="#0b5cab", bg="#ffffff")
+    lbl_title = tk.Label(content, text="AutoChemy Setup", fg="#0b5cab", bg="#ffffff", font=(ui_font, 14, "bold"))
     lbl_title.pack(pady=(0, 10))
 
     lbl_desc = tk.Label(
@@ -108,6 +115,7 @@ def main():
              "This may take a few minutes depending on your internet speed.",
         bg="#ffffff",
         fg="#555555",
+        font=(ui_font, 10),
         justify=tk.CENTER,
     )
     lbl_desc.pack(pady=(0, 15))
@@ -119,7 +127,7 @@ def main():
         "Synthesizing packages ...",
         "Synthesizing packages  . ",
     ]
-    lbl_anim = tk.Label(content, text=frames[0], bg="#ffffff", fg="#e67e22")
+    lbl_anim = tk.Label(content, text=frames[0], bg="#ffffff", fg="#e67e22", font=(ui_font, 10, "bold"))
     lbl_anim.pack(pady=(0, 15))
 
     def update_anim(index):

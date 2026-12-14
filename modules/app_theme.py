@@ -3,14 +3,42 @@ Shared appearance: high-contrast light/dark themes and editor styling for ORCA S
 """
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import ttk
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 
 DEFAULT_FONT_FAMILY = "Noto Sans"
-DEFAULT_FONT_SIZE = 11
+DEFAULT_MONO_FAMILY = "DejaVu Sans Mono"
+DEFAULT_FONT_SIZE = 10
 HEADING_FONT_SIZE = 12
+
+_FONT_MAPPER_INSTALLED = False
+_DETECTED_UI_FONT = DEFAULT_FONT_FAMILY
+_DETECTED_MONO_FONT = DEFAULT_MONO_FAMILY
+
+_UI_REMAP_FAMILIES = {
+    "segoe ui",
+    "segoe ui semibold",
+    "segoe ui light",
+    "calibri",
+    "tahoma",
+    "microsoft sans serif",
+    "arial",
+    "helvetica",
+    "sans-serif",
+}
+_MONO_REMAP_FAMILIES = {
+    "consolas",
+    "cascadia mono",
+    "lucida console",
+    "courier new",
+    "courier",
+    "monospace",
+}
 
 
 PALETTES: Dict[str, Dict[str, str]] = {
@@ -75,33 +103,242 @@ PALETTES: Dict[str, Dict[str, str]] = {
 }
 
 
-def configure_default_fonts(root: tk.Misc) -> None:
+def _pick_first_available(candidates: Tuple[str, ...], avail_map: Dict[str, str], fallback: str) -> str:
+    for cand in candidates:
+        found = avail_map.get(cand.lower())
+        if found:
+            return found
+    return fallback
+
+
+def detect_platform_fonts(root: tk.Misc) -> Tuple[str, str]:
+    """Detect crisp native UI and monospace fonts available on the current OS."""
+    global DEFAULT_FONT_FAMILY, DEFAULT_MONO_FAMILY, _DETECTED_UI_FONT, _DETECTED_MONO_FONT
     try:
-        available_families = set(tkfont.families(root))
+        available = list(tkfont.families(root))
     except tk.TclError:
+        return DEFAULT_FONT_FAMILY, DEFAULT_MONO_FAMILY
+
+    avail_map = {fam.lower(): fam for fam in available if fam}
+
+    try:
+        tk_def_family = str(tkfont.nametofont("TkDefaultFont").actual("family") or DEFAULT_FONT_FAMILY)
+    except tk.TclError:
+        tk_def_family = DEFAULT_FONT_FAMILY
+    try:
+        tk_fix_family = str(tkfont.nametofont("TkFixedFont").actual("family") or DEFAULT_MONO_FAMILY)
+    except tk.TclError:
+        tk_fix_family = DEFAULT_MONO_FAMILY
+
+    if sys.platform.startswith("linux"):
+        ui_candidates = (
+            "Ubuntu",
+            "Cantarell",
+            "Noto Sans",
+            "DejaVu Sans",
+            "Liberation Sans",
+            "Nimbus Sans",
+            "FreeSans",
+        )
+        mono_candidates = (
+            "Ubuntu Mono",
+            "JetBrains Mono",
+            "Fira Code",
+            "DejaVu Sans Mono",
+            "Noto Sans Mono",
+            "Liberation Mono",
+        )
+    elif sys.platform == "darwin":
+        ui_candidates = (
+            ".AppleSystemUIFont",
+            "SF Pro Text",
+            "Helvetica Neue",
+            "Helvetica",
+        )
+        mono_candidates = (
+            "SF Mono",
+            "Menlo",
+            "Monaco",
+            "Courier New",
+        )
+    else:
+        ui_candidates = (
+            "Segoe UI",
+            "Calibri",
+            "Arial",
+        )
+        mono_candidates = (
+            "Consolas",
+            "Cascadia Mono",
+            "Courier New",
+        )
+
+    ui_font = _pick_first_available(ui_candidates, avail_map, tk_def_family)
+    mono_font = _pick_first_available(mono_candidates, avail_map, tk_fix_family)
+
+    DEFAULT_FONT_FAMILY = ui_font
+    DEFAULT_MONO_FAMILY = mono_font
+    _DETECTED_UI_FONT = ui_font
+    _DETECTED_MONO_FONT = mono_font
+    return ui_font, mono_font
+
+
+def _calibrate_linux_dpi(root: tk.Misc) -> None:
+    """Calibrate Tk X11 scaling on Linux so fonts are neither tiny (72 DPI) nor clipped."""
+    if not sys.platform.startswith("linux"):
         return
+    try:
+        cur_scale = float(root.tk.call("tk", "scaling"))
+    except Exception:
+        cur_scale = 1.0
+
+    dpi = None
+    try:
+        out = subprocess.check_output(
+            ["xrdb", "-query"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=0.5,
+        )
+        for line in out.splitlines():
+            if line.lower().startswith("xft.dpi:"):
+                val = line.split(":", 1)[1].strip()
+                parsed = float(val)
+                if 72.0 <= parsed <= 300.0:
+                    dpi = parsed
+                break
+    except Exception:
+        pass
+
+    if dpi is not None:
+        target = dpi / 72.0
+    else:
+        # Many X11 setups leave Tk at 72 DPI (scaling ~1.0), making point fonts 25% too small.
+        target = max(cur_scale, 96.0 / 72.0)
+
+    target = max(1.0, min(2.5, target))
+    if abs(target - cur_scale) > 0.08:
+        try:
+            root.tk.call("tk", "scaling", target)
+        except Exception:
+            pass
+
+
+def _remap_font_value(value: Any, ui_font: str, mono_font: str) -> Any:
+    if value is None or isinstance(value, tkfont.Font):
+        return value
+    if isinstance(value, (tuple, list)) and value:
+        fam = value[0]
+        if isinstance(fam, str):
+            low = fam.strip().lower()
+            # Keep Tk logical font names intact (they are already configured natively).
+            if low.startswith("tk"):
+                return value
+            new_fam = fam
+            if low in _MONO_REMAP_FAMILIES:
+                new_fam = mono_font
+            elif low in _UI_REMAP_FAMILIES:
+                new_fam = ui_font
+            if new_fam != fam:
+                if isinstance(value, tuple):
+                    return (new_fam,) + value[1:]
+                return [new_fam] + list(value[1:])
+        return value
+    if isinstance(value, str):
+        stripped = value.strip()
+        low = stripped.lower()
+        for src in _MONO_REMAP_FAMILIES:
+            if low == src or low.startswith(src + " "):
+                rest = stripped[len(src):]
+                return ("{" + mono_font + "}" + rest) if " " in mono_font else (mono_font + rest)
+        for src in _UI_REMAP_FAMILIES:
+            if low == src or low.startswith(src + " "):
+                rest = stripped[len(src):]
+                return ("{" + ui_font + "}" + rest) if " " in ui_font else (ui_font + rest)
+    return value
+
+
+def install_font_mapper(ui_font: str, mono_font: str) -> None:
+    """Remap legacy Windows/macOS hardcoded widget fonts cleanly on non-Windows platforms."""
+    global _FONT_MAPPER_INSTALLED
+    if _FONT_MAPPER_INSTALLED or os.name == "nt":
+        return
+    _FONT_MAPPER_INSTALLED = True
+
+    orig_options = tk.Misc._options
+    orig_font_init = tkfont.Font.__init__
+    orig_style_configure = ttk.Style.configure
+
+    def _mapped_options(self, cnf, kw=None):
+        try:
+            if kw and "font" in kw:
+                kw = dict(kw)
+                kw["font"] = _remap_font_value(kw["font"], _DETECTED_UI_FONT, _DETECTED_MONO_FONT)
+            elif isinstance(cnf, dict) and "font" in cnf:
+                cnf = dict(cnf)
+                cnf["font"] = _remap_font_value(cnf["font"], _DETECTED_UI_FONT, _DETECTED_MONO_FONT)
+        except Exception:
+            pass
+        return orig_options(self, cnf, kw)
+
+    def _mapped_font_init(self, root=None, font=None, name=None, exists=False, **options):
+        try:
+            if "family" in options and isinstance(options["family"], str):
+                remapped = _remap_font_value((options["family"],), _DETECTED_UI_FONT, _DETECTED_MONO_FONT)
+                if isinstance(remapped, tuple) and remapped:
+                    options["family"] = remapped[0]
+            if font is not None:
+                font = _remap_font_value(font, _DETECTED_UI_FONT, _DETECTED_MONO_FONT)
+        except Exception:
+            pass
+        return orig_font_init(self, root=root, font=font, name=name, exists=exists, **options)
+
+    def _mapped_style_configure(self, style, query_opt=None, **kw):
+        try:
+            if "font" in kw:
+                kw["font"] = _remap_font_value(kw["font"], _DETECTED_UI_FONT, _DETECTED_MONO_FONT)
+        except Exception:
+            pass
+        return orig_style_configure(self, style, query_opt=query_opt, **kw)
+
+    tk.Misc._options = _mapped_options  # type: ignore[method-assign]
+    tkfont.Font.__init__ = _mapped_font_init  # type: ignore[method-assign]
+    ttk.Style.configure = _mapped_style_configure  # type: ignore[method-assign]
+
+
+def configure_default_fonts(root: tk.Misc) -> None:
+    _calibrate_linux_dpi(root)
+    ui_font, mono_font = detect_platform_fonts(root)
+    install_font_mapper(ui_font, mono_font)
+
+    base_size = 10 if sys.platform.startswith("linux") else DEFAULT_FONT_SIZE
+    head_size = 11 if sys.platform.startswith("linux") else HEADING_FONT_SIZE
 
     font_sizes = {
-        "TkDefaultFont": DEFAULT_FONT_SIZE,
-        "TkMenuFont": DEFAULT_FONT_SIZE,
-        "TkTextFont": DEFAULT_FONT_SIZE,
-        "TkHeadingFont": HEADING_FONT_SIZE,
-        "TkCaptionFont": DEFAULT_FONT_SIZE,
-        "TkSmallCaptionFont": 10,
-        "TkIconFont": DEFAULT_FONT_SIZE,
-        "TkTooltipFont": 10,
+        "TkDefaultFont": base_size,
+        "TkMenuFont": base_size,
+        "TkTextFont": base_size,
+        "TkHeadingFont": head_size,
+        "TkCaptionFont": base_size,
+        "TkSmallCaptionFont": max(9, base_size - 1),
+        "TkIconFont": base_size,
+        "TkTooltipFont": max(9, base_size - 1),
     }
     for font_name, size in font_sizes.items():
         try:
             named_font = tkfont.nametofont(font_name)
-            options = {"size": size}
-            if DEFAULT_FONT_FAMILY in available_families:
-                options["family"] = DEFAULT_FONT_FAMILY
+            options: Dict[str, Any] = {"size": size, "family": ui_font}
             if font_name == "TkHeadingFont":
                 options["weight"] = "bold"
             named_font.configure(**options)
         except tk.TclError:
             pass
+
+    try:
+        fixed_font = tkfont.nametofont("TkFixedFont")
+        fixed_font.configure(family=mono_font, size=base_size)
+    except tk.TclError:
+        pass
 
 
 def build_context(mode: str, font_pt: int = 12) -> Dict[str, Any]:
@@ -149,11 +386,13 @@ def configure_ttk_style(style: ttk.Style, mode: str) -> Dict[str, str]:
 
     bg = p["bg_main"]
     fg = p["fg"]
-    style.configure(".", background=bg, foreground=fg, fieldbackground=p["entry_bg"])
+    ui_font = _DETECTED_UI_FONT or DEFAULT_FONT_FAMILY
+    base_pt = 10 if sys.platform.startswith("linux") else DEFAULT_FONT_SIZE
+    style.configure(".", background=bg, foreground=fg, fieldbackground=p["entry_bg"], font=(ui_font, base_pt))
     style.configure("TFrame", background=bg)
     style.configure("TPanedwindow", background=bg)
-    style.configure("TLabel", background=bg, foreground=fg)
-    style.configure("TButton", background=p["button_bg"], foreground=p["button_fg"], padding=(10, 6))
+    style.configure("TLabel", background=bg, foreground=fg, font=(ui_font, base_pt))
+    style.configure("TButton", background=p["button_bg"], foreground=p["button_fg"], padding=(10, 6), font=(ui_font, base_pt))
     style.map(
         "TButton",
         background=[("active", p["border"]), ("pressed", p["border"])],
@@ -189,10 +428,17 @@ def configure_ttk_style(style: ttk.Style, mode: str) -> Dict[str, str]:
     )
 
     style.configure("TLabelframe", background=bg, foreground=fg, bordercolor=p["border"])
-    style.configure("TLabelframe.Label", background=bg, foreground=p["accent"])
+    style.configure("TLabelframe.Label", background=bg, foreground=p["accent"], font=(ui_font, base_pt, "bold"))
 
-    style.configure("Treeview", background=p["tree_bg"], foreground=p["tree_fg"], fieldbackground=p["tree_bg"], rowheight=26)
-    style.configure("Treeview.Heading", background=p["tab_unselected"], foreground=fg)
+    style.configure(
+        "Treeview",
+        background=p["tree_bg"],
+        foreground=p["tree_fg"],
+        fieldbackground=p["tree_bg"],
+        rowheight=max(26, int(base_pt * 2.5)),
+        font=(ui_font, base_pt),
+    )
+    style.configure("Treeview.Heading", background=p["tab_unselected"], foreground=fg, font=(ui_font, base_pt, "bold"))
     style.map(
         "Treeview",
         background=[("selected", p["tree_sel_bg"])],

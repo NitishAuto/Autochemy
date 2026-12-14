@@ -1,4 +1,5 @@
 """Potential Energy Surface (PES) Plot module."""
+from __future__ import annotations
 
 import csv
 import copy
