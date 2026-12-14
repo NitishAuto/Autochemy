@@ -8,6 +8,10 @@ from tkinter import ttk
 import os
 
 from modules.base_module import BaseModule
+try:
+    from modules import ui_icons
+except ImportError:
+    ui_icons = None  # type: ignore
 
 
 class AboutUsModule(BaseModule):
@@ -105,13 +109,18 @@ class AboutUsModule(BaseModule):
             )
             y_cursor += logo_img.height() + 24
         else:
-            self.canvas.create_text(
-                cx, y_cursor,
-                text="◈",
-                font=("Segoe UI", 48),
-                justify=tk.CENTER,
-                anchor=tk.N
-            )
+            shield_ico = ui_icons.get_icon("shield", self.canvas, 48) if ui_icons is not None else None
+            if shield_ico is not None:
+                self.canvas._shield_icon = shield_ico  # type: ignore[attr-defined]
+                self.canvas.create_image(cx, y_cursor, image=shield_ico, anchor=tk.N)
+            else:
+                self.canvas.create_text(
+                    cx, y_cursor,
+                    text="◈",
+                    font=("Segoe UI", 48),
+                    justify=tk.CENTER,
+                    anchor=tk.N
+                )
             y_cursor += 80
         
         if not hasattr(self, "team_images"):

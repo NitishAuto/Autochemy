@@ -6,6 +6,11 @@ orbitals, population analysis, thermochemistry, diagnostics and batch tables.
 """
 
 import tkinter as tk
+try:
+    from modules import ui_icons
+except ImportError:
+    ui_icons = None  # type: ignore
+
 from tkinter import ttk, filedialog, messagebox
 import os
 import glob
@@ -309,7 +314,10 @@ class OutputViewerModule(BaseModule):
 
         ttk.Label(header, text="ORCA Output Analyzer", font=("Segoe UI", 16, "bold")).pack(side=tk.LEFT)
 
-        ttk.Button(header, text="Open .out", command=self.open_file).pack(side=tk.LEFT, padx=(15, 4))
+        btn_open_out = ttk.Button(header, text="Open .out", command=self.open_file)
+        btn_open_out.pack(side=tk.LEFT, padx=(15, 4))
+        if ui_icons is not None:
+            ui_icons.attach_icon(btn_open_out, "folder", 15)
         self.recent_btn = ttk.Menubutton(header, text="Recent ▾")
         self.recent_menu = tk.Menu(self.recent_btn, tearoff=0)
         self.recent_btn["menu"] = self.recent_menu
@@ -731,7 +739,10 @@ class OutputViewerModule(BaseModule):
         bar = ttk.Frame(self.batch_frame)
         bar.pack(fill=tk.X, pady=(0, 6))
         ttk.Button(bar, text="Batch Process…", command=self.open_batch_dialog).pack(side=tk.LEFT, padx=(0, 4))
-        ttk.Label(bar, text="Filter:").pack(side=tk.LEFT, padx=(10, 4))
+        lbl_filter = ttk.Label(bar, text="Filter:")
+        lbl_filter.pack(side=tk.LEFT, padx=(10, 4))
+        if ui_icons is not None:
+            ui_icons.attach_icon(lbl_filter, "search", 14)
         self.batch_filter = tk.StringVar()
         self.batch_filter.trace_add("write", lambda *_: self._update_batch_results())
         ttk.Entry(bar, textvariable=self.batch_filter, width=24).pack(side=tk.LEFT)
@@ -769,7 +780,10 @@ class OutputViewerModule(BaseModule):
     def _create_raw_tab(self):
         bar = ttk.Frame(self.raw_frame)
         bar.pack(fill=tk.X, pady=(0, 6))
-        ttk.Label(bar, text="Find:").pack(side=tk.LEFT)
+        lbl_find = ttk.Label(bar, text="Find:")
+        lbl_find.pack(side=tk.LEFT)
+        if ui_icons is not None:
+            ui_icons.attach_icon(lbl_find, "search", 14)
         self.raw_search_var = tk.StringVar()
         ent = ttk.Entry(bar, textvariable=self.raw_search_var, width=28)
         ent.pack(side=tk.LEFT, padx=4)

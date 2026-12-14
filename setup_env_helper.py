@@ -21,16 +21,18 @@ import tkinter.font as tkfont
 from tkinter import messagebox, ttk
 
 
-REQUIRED_CONDA_PACKAGES = [
-    "python=3.12",
-    "tk",
-    "pandas",
-    "numpy",
-    "matplotlib",
-    "pillow",
-    "ase",
-    "paramiko",
-]
+def _conda_packages():
+    tk_spec = "tk=*=xft_*" if platform.system() == "Linux" else "tk"
+    return [
+        "python=3.12",
+        tk_spec,
+        "pandas",
+        "numpy",
+        "matplotlib",
+        "pillow",
+        "ase",
+        "paramiko",
+    ]
 
 PYTHON_ORG_URL = "https://www.python.org/downloads/"
 APP_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -141,13 +143,25 @@ def _conda_env_python(conda_exe, env_name="autochemy"):
     if os.path.isfile(cand):
         return cand
     home = os.path.expanduser("~")
-    for base in ("miniforge3", "mambaforge", "miniconda3", "anaconda3"):
+    for base in ("miniforge3", "mambaforge", "miniconda3", "anaconda3", ".conda"):
         if os.name == "nt":
             p = os.path.join(home, base, "envs", env_name, "python.exe")
         else:
             p = os.path.join(home, base, "envs", env_name, "bin", "python")
         if os.path.isfile(p):
             return p
+    if conda_exe and os.path.isfile(conda_exe):
+        try:
+            out = subprocess.check_output(
+                [conda_exe, "run", "-n", env_name, "python", "-c", "import sys; print(sys.executable)"],
+                stderr=subprocess.DEVNULL,
+                universal_newlines=True,
+                timeout=15,
+            ).strip().splitlines()
+            if out and os.path.isfile(out[-1].strip()):
+                return out[-1].strip()
+        except Exception:
+            pass
     return None
 
 
@@ -211,7 +225,7 @@ def _is_valid_python310_tk(py_exe, require_xft=True):
             "raise SystemExit(1) if sys.version_info[:2] < (3, 10) else None; "
             "r=tk.Tk(); r.withdraw(); "
             "fs=str(r.tk.call('::tk::pkgconfig', 'get', 'fontsystem') or '').lower(); "
-            "r.destroy(); raise SystemExit(0 if fs == 'xft' else 1)"
+            "r.destroy(); raise SystemExit(1 if fs in ('no-xft', 'x11', 'none', '') else 0)"
         )
     try:
         rc = subprocess.call(
@@ -671,17 +685,18 @@ class SetupAssistantApp(object):
                     except OSError:
                         pass
 
+            pkgs = _conda_packages()
             env_py = _conda_env_python(conda_exe, "autochemy")
             if env_py:
                 self._append_log("Found existing 'autochemy' environment: " + env_py)
                 cmd = [
                     conda_exe, "install", "-n", "autochemy", "--override-channels", "-c", "conda-forge", "-y",
-                ] + REQUIRED_CONDA_PACKAGES
+                ] + pkgs
             else:
                 self._append_log("Creating 'autochemy' conda environment (Python 3.12 + conda-forge Xft Tk)...")
                 cmd = [
                     conda_exe, "create", "-n", "autochemy", "--override-channels", "-c", "conda-forge", "-y",
-                ] + REQUIRED_CONDA_PACKAGES
+                ] + pkgs
 
             rc = self._run_logged(cmd)
             env_py = _conda_env_python(conda_exe, "autochemy")

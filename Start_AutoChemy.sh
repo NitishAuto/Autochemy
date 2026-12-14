@@ -84,7 +84,7 @@ python_has_xft_tk() {
     py="$1"
     python_has_tk "$py" || return 1
     if [ "$OS_NAME" = "Linux" ] && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
-        "$py" -c 'import tkinter as tk; r=tk.Tk(); r.withdraw(); fs=str(r.tk.call("::tk::pkgconfig", "get", "fontsystem") or "").lower(); r.destroy(); raise SystemExit(0 if fs == "xft" else 1)' >/dev/null 2>&1
+        "$py" -c 'import tkinter as tk; r=tk.Tk(); r.withdraw(); fs=str(r.tk.call("::tk::pkgconfig", "get", "fontsystem") or "").lower(); r.destroy(); raise SystemExit(1 if fs in ("no-xft", "x11", "none", "") else 0)' >/dev/null 2>&1
         return $?
     fi
     return 0
@@ -116,6 +116,7 @@ build_candidate_list() {
     add_candidate "$HOME/mambaforge/envs/autochemy/bin/python"
     add_candidate "$HOME/miniconda3/envs/autochemy/bin/python"
     add_candidate "$HOME/anaconda3/envs/autochemy/bin/python"
+    add_candidate "$HOME/.conda/envs/autochemy/bin/python"
     add_candidate "/opt/conda/envs/autochemy/bin/python"
 
     for cmd in python3.14 python3.13 python3.12 python3.11 python3.10 python3 python python3.9 python3.8; do
@@ -147,6 +148,7 @@ build_candidate_list() {
         "$HOME"/mambaforge/envs/*/bin \
         "$HOME"/miniconda3/envs/*/bin \
         "$HOME"/anaconda3/envs/*/bin \
+        "$HOME"/.conda/envs/*/bin \
         /opt/conda/envs/*/bin; do
         [ -d "$dir" ] || continue
         for cmd in python3.14 python3.13 python3.12 python3.11 python3.10 python3 python python3.9 python3.8; do
@@ -466,21 +468,32 @@ install_miniforge_cli() {
 
     CONDA_ROOT="$(cd -- "$(dirname "$CONDA_BIN")/.." 2>/dev/null && pwd)"
     ENV_PY="$CONDA_ROOT/envs/autochemy/bin/python"
-    if [ -x "$ENV_PY" ]; then
-        echo "Updating existing conda environment 'autochemy' (forcing conda-forge Xft Tk)..."
-        "$CONDA_BIN" install -n autochemy python=3.12 tk pandas numpy matplotlib pillow ase paramiko --override-channels -c conda-forge -y || return 1
+    if [ ! -x "$ENV_PY" ] && [ -x "$HOME/.conda/envs/autochemy/bin/python" ]; then
+        ENV_PY="$HOME/.conda/envs/autochemy/bin/python"
+    fi
+    if [ "$OS_NAME" = "Linux" ]; then
+        TK_PKG="tk=*=xft_*"
     else
-        echo "Creating conda environment 'autochemy' (Python 3.12 + conda-forge Xft Tk + libraries)..."
-        "$CONDA_BIN" create -n autochemy python=3.12 tk pandas numpy matplotlib pillow ase paramiko --override-channels -c conda-forge -y || return 1
+        TK_PKG="tk"
+    fi
+    if [ -x "$ENV_PY" ]; then
+        echo "Updating existing conda environment 'autochemy' ($TK_PKG)..."
+        "$CONDA_BIN" install -n autochemy python=3.12 "$TK_PKG" pandas numpy matplotlib pillow ase paramiko --override-channels -c conda-forge -y || return 1
+    else
+        echo "Creating conda environment 'autochemy' (Python 3.12 + $TK_PKG + libraries)..."
+        "$CONDA_BIN" create -n autochemy python=3.12 "$TK_PKG" pandas numpy matplotlib pillow ase paramiko --override-channels -c conda-forge -y || return 1
     fi
 
     if [ ! -x "$ENV_PY" ]; then
-        for base in "$HOME/miniforge3" "$HOME/mambaforge" "$HOME/miniconda3" "$HOME/anaconda3" "/opt/conda"; do
+        for base in "$HOME/miniforge3" "$HOME/mambaforge" "$HOME/miniconda3" "$HOME/anaconda3" "$HOME/.conda" "/opt/conda"; do
             if [ -x "$base/envs/autochemy/bin/python" ]; then
                 ENV_PY="$base/envs/autochemy/bin/python"
                 break
             fi
         done
+    fi
+    if [ ! -x "$ENV_PY" ]; then
+        ENV_PY="$("$CONDA_BIN" run -n autochemy python -c 'import sys; print(sys.executable)' 2>/dev/null || true)"
     fi
 
     if python_has_tk "$ENV_PY"; then
@@ -510,12 +523,20 @@ run_miniforge_setup_with_ui() {
             return 1
         fi
         # Re-resolve PYTHON_CMD from subshell output
-        for base in "$HOME/miniforge3" "$HOME/mambaforge" "$HOME/miniconda3" "$HOME/anaconda3" "/opt/conda"; do
+        for base in "$HOME/miniforge3" "$HOME/mambaforge" "$HOME/miniconda3" "$HOME/anaconda3" "$HOME/.conda" "/opt/conda"; do
             if python_has_tk "$base/envs/autochemy/bin/python"; then
                 PYTHON_CMD="$base/envs/autochemy/bin/python"
                 return 0
             fi
         done
+        CONDA_BIN="$(find_conda_bin || true)"
+        if [ -n "$CONDA_BIN" ]; then
+            ENV_PY="$("$CONDA_BIN" run -n autochemy python -c 'import sys; print(sys.executable)' 2>/dev/null || true)"
+            if python_has_tk "$ENV_PY"; then
+                PYTHON_CMD="$ENV_PY"
+                return 0
+            fi
+        fi
         return 1
     else
         install_miniforge_cli
@@ -541,11 +562,11 @@ try_repair_conda_xft() {
     [ -n "$conda_bin" ] && [ -x "$conda_bin" ] || return 1
     msg="Detected Python ($py_bad) uses legacy X11 bitmap fonts (no Xft antialiasing), which makes text pixelated and emojis break.
 
-Install sharp Xft-enabled Tk from conda-forge into this environment now? (recommended)"
+Install sharp Xft-enabled Tk (tk=*=xft_*) from conda-forge into this environment now? (recommended)"
     if ask_yes_no "$msg"; then
         if [ ! -t 0 ] && command -v zenity >/dev/null 2>&1; then
             (
-                "$conda_bin" install -p "$env_prefix" --override-channels -c conda-forge tk -y > "$USER_DATA/xft_repair.log" 2>&1
+                "$conda_bin" install -p "$env_prefix" --override-channels -c conda-forge "tk=*=xft_*" -y > "$USER_DATA/xft_repair.log" 2>&1
                 echo "$?" > "$USER_DATA/.xft_rc.$$"
             ) | zenity --progress --pulsate --no-cancel --auto-close \
                 --title="AutoChemy - Fixing Linux Font Rendering" \
@@ -557,7 +578,7 @@ Install sharp Xft-enabled Tk from conda-forge into this environment now? (recomm
             fi
             [ "$rc" -eq 0 ] && python_has_xft_tk "$py_bad" && return 0
         else
-            "$conda_bin" install -p "$env_prefix" --override-channels -c conda-forge tk -y && python_has_xft_tk "$py_bad" && return 0
+            "$conda_bin" install -p "$env_prefix" --override-channels -c conda-forge "tk=*=xft_*" -y && python_has_xft_tk "$py_bad" && return 0
         fi
     fi
     return 1
@@ -688,6 +709,13 @@ if [ "$OS_NAME" = "Linux" ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:
     notify_error "No graphical display found (DISPLAY and WAYLAND_DISPLAY are unset).
 If connecting over SSH, reconnect with X11 forwarding (ssh -X)."
     exit 1
+fi
+
+if [ "$OS_NAME" = "Linux" ] && [ -z "${FONTCONFIG_PATH:-}" ] && [ -f "/etc/fonts/fonts.conf" ]; then
+    HAS_OUTLINE_FONT="$("$PYTHON_CMD" -c 'import tkinter as tk, tkinter.font as f; r=tk.Tk(); r.withdraw(); fams={x.lower() for x in f.families(r)}; r.destroy(); print(1 if any(k in fams for k in ("ubuntu","cantarell","noto sans","liberation sans","dejavu sans")) else 0)' 2>/dev/null || echo 1)"
+    if [ "$HAS_OUTLINE_FONT" = "0" ]; then
+        export FONTCONFIG_PATH="/etc/fonts"
+    fi
 fi
 
 printf '%s\n' "$PYTHON_CMD" > "$CFG"

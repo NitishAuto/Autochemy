@@ -183,7 +183,7 @@ def _detect_tk_font_system(root: tk.Misc) -> Tuple[str, bool]:
     except Exception:
         if sys.platform.startswith("linux"):
             allow_non_bmp = False
-    if fontsystem == "x11":
+    if fontsystem in ("no-xft", "x11", "none"):
         allow_non_bmp = False
     return fontsystem, allow_non_bmp
 
@@ -217,7 +217,7 @@ def detect_platform_fonts(root: tk.Misc) -> Tuple[str, str]:
     global DEFAULT_FONT_FAMILY, DEFAULT_MONO_FAMILY, _DETECTED_UI_FONT, _DETECTED_MONO_FONT
     global _FONT_SYSTEM, _ALLOW_NON_BMP, _NON_XFT_SAFE_TEXT
     _FONT_SYSTEM, _ALLOW_NON_BMP = _detect_tk_font_system(root)
-    _NON_XFT_SAFE_TEXT = (sys.platform.startswith("linux") and _FONT_SYSTEM == "x11")
+    _NON_XFT_SAFE_TEXT = (sys.platform.startswith("linux") and _FONT_SYSTEM in ("no-xft", "x11", "none"))
 
     try:
         available = list(tkfont.families(root))
@@ -240,8 +240,8 @@ def detect_platform_fonts(root: tk.Misc) -> Tuple[str, str]:
             "Ubuntu",
             "Cantarell",
             "Noto Sans",
-            "Liberation Sans",
             "DejaVu Sans",
+            "Liberation Sans",
             "FreeSans",
             "Nimbus Sans",
         )

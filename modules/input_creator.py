@@ -20,6 +20,14 @@ try:
     from modules import app_theme
 except ImportError:
     app_theme = None  # type: ignore
+
+try:
+    from modules import ui_icons
+except ImportError:
+    try:
+        import ui_icons  # type: ignore
+    except ImportError:
+        ui_icons = None  # type: ignore
 import re
 import shutil
 import subprocess
@@ -786,10 +794,13 @@ class FunctionalSelectorPopup(tk.Toplevel):
         ttk.Radiobutton(header, text="By Developer", variable=self.sort_mode, value="Developer", command=self.build_grid).pack(side=tk.LEFT, padx=5)
         
         ttk.Separator(header, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=15)
-        ttk.Label(header, text="Search:", font=("Segoe UI", 12, "bold")).pack(side=tk.LEFT, padx=5)
+        lbl_search = ttk.Label(header, text="Search:", font=("Segoe UI", 12, "bold"))
+        lbl_search.pack(side=tk.LEFT, padx=5)
+        if ui_icons is not None:
+            ui_icons.attach_icon(lbl_search, "search", 15)
         search_entry = ttk.Entry(header, textvariable=self.search_var, font=("Segoe UI", 11), width=25)
         search_entry.pack(side=tk.LEFT, padx=5)
-        
+
         ttk.Button(header, text="+ Add New Functional", command=self._add_new_functional).pack(side=tk.RIGHT, padx=5)
         
         self.search_var.trace_add("write", lambda *args: self.build_grid())
@@ -930,9 +941,14 @@ class FunctionalSelectorPopup(tk.Toplevel):
                 lbl.bind("<Button-3>", right_click_handler)
                 
                 info_btn = tk.Label(top_row, text="ⓘ", font=("Segoe UI", fsize_i), fg="#0284c7", bg=bg_color, cursor="question_arrow")
+                if ui_icons is not None:
+                    ico_info = ui_icons.get_icon("info", info_btn, max(12, int(fsize_i * 1.1)))
+                    if ico_info is not None:
+                        info_btn.configure(image=ico_info, text="")
+                        info_btn._ui_icon = ico_info  # type: ignore[attr-defined]
                 info_btn.pack(side=tk.RIGHT, anchor="e", padx=(pad_gap, 0))
                 FloatingTooltip(info_btn, data['desc'])
-                
+
                 hf_text = f"Exact Exchange: {data['hf']}"
                 if data['hf'] == '0%': hf_text = "Pure (0%)"
                 sub = tk.Label(inner, text=hf_text, font=("Segoe UI", fsize_s), bg=bg_color, fg="#475569")
@@ -1049,10 +1065,13 @@ class BasisSelectorPopup(tk.Toplevel):
         ttk.Radiobutton(header, text="By Type", variable=self.sort_mode, value="Type", command=self.build_grid).pack(side=tk.LEFT, padx=5)
         
         ttk.Separator(header, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=15)
-        ttk.Label(header, text="Search:", font=("Segoe UI", 12, "bold")).pack(side=tk.LEFT, padx=5)
+        lbl_search = ttk.Label(header, text="Search:", font=("Segoe UI", 12, "bold"))
+        lbl_search.pack(side=tk.LEFT, padx=5)
+        if ui_icons is not None:
+            ui_icons.attach_icon(lbl_search, "search", 15)
         search_entry = ttk.Entry(header, textvariable=self.search_var, font=("Segoe UI", 11), width=25)
         search_entry.pack(side=tk.LEFT, padx=5)
-        
+
         ttk.Button(header, text="+ Add New Basis Set", command=self._add_new_basis).pack(side=tk.RIGHT, padx=5)
         
         self.search_var.trace_add("write", lambda *args: self.build_grid())
@@ -1193,9 +1212,14 @@ class BasisSelectorPopup(tk.Toplevel):
                 lbl.bind("<Button-3>", right_click_handler)
                 
                 info_btn = tk.Label(top_row, text="ⓘ", font=("Segoe UI", fsize_i), fg="#0284c7", bg=bg_color, cursor="question_arrow")
+                if ui_icons is not None:
+                    ico_info = ui_icons.get_icon("info", info_btn, max(12, int(fsize_i * 1.1)))
+                    if ico_info is not None:
+                        info_btn.configure(image=ico_info, text="")
+                        info_btn._ui_icon = ico_info  # type: ignore[attr-defined]
                 info_btn.pack(side=tk.RIGHT, anchor="e", padx=(pad_gap, 0))
                 FloatingTooltip(info_btn, data['desc'])
-                
+
                 bs_type = data['type']
                 sub = tk.Label(inner, text=bs_type, font=("Segoe UI", fsize_s), bg=bg_color, fg="#475569")
                 sub.pack(anchor="w", side=tk.BOTTOM, pady=(max(1, int(2 * self.scale_factor)), 0))
@@ -1344,10 +1368,13 @@ class SolventSelectorPopup(tk.Toplevel):
         ttk.Radiobutton(header, text="All", variable=self.sort_mode, value="All", command=self.build_grid).pack(side=tk.LEFT, padx=5)
         
         ttk.Separator(header, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=15)
-        ttk.Label(header, text="Search:", font=("Segoe UI", 12, "bold")).pack(side=tk.LEFT, padx=5)
+        lbl_search = ttk.Label(header, text="Search:", font=("Segoe UI", 12, "bold"))
+        lbl_search.pack(side=tk.LEFT, padx=5)
+        if ui_icons is not None:
+            ui_icons.attach_icon(lbl_search, "search", 15)
         search_entry = ttk.Entry(header, textvariable=self.search_var, font=("Segoe UI", 11), width=25)
         search_entry.pack(side=tk.LEFT, padx=5)
-        
+
         ttk.Button(header, text="+ Add New Solvent", command=self._add_new_solvent).pack(side=tk.RIGHT, padx=5)
         
         self.search_var.trace_add("write", lambda *args: self.build_grid())
@@ -2332,7 +2359,10 @@ class InputCreatorModule5:
         switches_f.pack(side=tk.RIGHT)
 
         import webbrowser
-        ttk.Button(switches_f, text="▶ Watch Tutorial", command=lambda: webbrowser.open("https://youtu.be/DGfbHzG0zwc?si=qmIuWWVuD4vQM2-P")).pack(side=tk.RIGHT, padx=5)
+        btn_tut = ttk.Button(switches_f, text="▶ Watch Tutorial", command=lambda: webbrowser.open("https://youtu.be/DGfbHzG0zwc?si=qmIuWWVuD4vQM2-P"))
+        btn_tut.pack(side=tk.RIGHT, padx=5)
+        if ui_icons is not None:
+            ui_icons.attach_icon(btn_tut, "tutorial", 15)
 
         container = ttk.PanedWindow(main, orient=tk.HORIZONTAL)
         container.pack(fill=tk.BOTH, expand=True)
@@ -2572,8 +2602,13 @@ class InputCreatorModule5:
             f.pack(anchor="w", pady=(10, 2))
             ttk.Label(f, text=title, font=("Segoe UI", 10, "bold")).pack(side=tk.LEFT)
             if tooltip:
-                info = tk.Label(f, text=" ⓘ", font=("Segoe UI", 10), fg="#0284c7", cursor="question_arrow")
-                info.pack(side=tk.LEFT)
+                info = ttk.Label(f, text=" ⓘ", font=("Segoe UI", 10), foreground="#0284c7", cursor="question_arrow")
+                if ui_icons is not None:
+                    ico_info = ui_icons.get_icon("info", info, 14)
+                    if ico_info is not None:
+                        info.configure(image=ico_info, text="")
+                        info._ui_icon = ico_info  # type: ignore[attr-defined]
+                info.pack(side=tk.LEFT, padx=(4, 0))
                 FloatingTooltip(info, tooltip)
                 self.beginner_info_icons.append(info)
 
@@ -2581,8 +2616,13 @@ class InputCreatorModule5:
             f = ttk.Frame(parent)
             f.pack(anchor="w", pady=pady)
             ttk.Label(f, text=text).pack(side=tk.LEFT)
-            info = tk.Label(f, text=" ⓘ", font=("Segoe UI", 10), fg="#0284c7", cursor="question_arrow")
-            info.pack(side=tk.LEFT)
+            info = ttk.Label(f, text=" ⓘ", font=("Segoe UI", 10), foreground="#0284c7", cursor="question_arrow")
+            if ui_icons is not None:
+                ico_info = ui_icons.get_icon("info", info, 14)
+                if ico_info is not None:
+                    info.configure(image=ico_info, text="")
+                    info._ui_icon = ico_info  # type: ignore[attr-defined]
+            info.pack(side=tk.LEFT, padx=(4, 0))
             FloatingTooltip(info, tooltip_text)
             self.beginner_info_icons.append(info)
             return f
@@ -2619,7 +2659,10 @@ class InputCreatorModule5:
         ttk.Label(self.spin_frame, text="Spin configuration:", width=18).pack(side=tk.LEFT)
         self.spin_cb = ttk.Combobox(self.spin_frame, textvariable=self.spin_state, state="readonly", width=42)
         self.spin_cb.pack(side=tk.LEFT, expand=False)
-        ttk.Button(self.spin_frame, text="★ Auto-Recommend", command=self._auto_recommend_spin).pack(side=tk.LEFT, padx=(5,0))
+        btn_auto_spin = ttk.Button(self.spin_frame, text="★ Auto-Recommend", command=self._auto_recommend_spin)
+        btn_auto_spin.pack(side=tk.LEFT, padx=(5,0))
+        if ui_icons is not None:
+            ui_icons.attach_icon(btn_auto_spin, "bulb", 15)
         
         def _on_spin_change(*args):
             v = self.spin_state.get().split()[0]
@@ -3556,6 +3599,21 @@ class InputCreatorModule5:
         self.local_orca_status_var = tk.StringVar(value="Select Local mode to auto-check ORCA installation.")
         self.local_orca_light_lbl = ttk.Label(status_row, textvariable=self.local_orca_light_var, font=("Segoe UI", 12, "bold"), foreground="#64748b")
         self.local_orca_light_lbl.pack(side=tk.LEFT, padx=(0, 6))
+        def _set_orca_light(state: str):
+            char_map = {"green": ("●", "#16a34a", "dot_green"), "red": ("●", "#dc2626", "dot_red"), "gray": ("○", "#64748b", "dot_gray")}
+            sym, col, ico_name = char_map.get(state, ("○", "#64748b", "dot_gray"))
+            self.local_orca_light_var.set(sym)
+            lbl = getattr(self, "local_orca_light_lbl", None)
+            if lbl is None:
+                return
+            lbl.configure(foreground=col)
+            if ui_icons is not None:
+                ico = ui_icons.get_icon(ico_name, lbl, 13)
+                if ico is not None:
+                    lbl.configure(image=ico, textvariable="", text="")
+                    lbl._ui_icon = ico  # type: ignore[attr-defined]
+        self._set_orca_light = _set_orca_light
+        self._set_orca_light("gray")
         
         self.local_orca_version_combo = ttk.Combobox(status_row, state="readonly", width=35)
         self.local_orca_version_combo.pack_forget()
@@ -3823,7 +3881,10 @@ class InputCreatorModule5:
         )
         self.btn_local_visualize_out.pack(side=tk.LEFT)
         ttk.Button(local_btn_row_2, text="Clear Log", command=self._clear_local_job_log).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(local_btn_row_2, text="History", command=self._show_job_history_dialog).pack(side=tk.LEFT, padx=(6, 0))
+        btn_hist = ttk.Button(local_btn_row_2, text="History", command=self._show_job_history_dialog)
+        btn_hist.pack(side=tk.LEFT, padx=(6, 0))
+        if ui_icons is not None:
+            ui_icons.attach_icon(btn_hist, "history", 15)
         self.local_job_status_var = tk.StringVar(value="Ready for local submission.")
         ttk.Label(local_btn_row_2, textvariable=self.local_job_status_var, font=("Segoe UI", 9, "italic")).pack(side=tk.RIGHT)
 
@@ -3865,10 +3926,16 @@ class InputCreatorModule5:
 
         hpc_submit_row = ttk.Frame(self.hpc_ssh_frame)
         hpc_submit_row.pack(side=tk.TOP, fill=tk.X, pady=(0, 6))
-        ttk.Button(hpc_submit_row, text="▶ Submit to HPC",
-                   command=self._submit_to_hpc_job_manager).pack(side=tk.LEFT)
-        ttk.Button(hpc_submit_row, text="☰ Job Manager",
-                   command=self._open_hpc_job_manager).pack(side=tk.LEFT, padx=(6, 0))
+        btn_hpc_sub = ttk.Button(hpc_submit_row, text="▶ Submit to HPC",
+                   command=self._submit_to_hpc_job_manager)
+        btn_hpc_sub.pack(side=tk.LEFT)
+        if ui_icons is not None:
+            ui_icons.attach_icon(btn_hpc_sub, "rocket", 15)
+        btn_hpc_mgr = ttk.Button(hpc_submit_row, text="☰ Job Manager",
+                   command=self._open_hpc_job_manager)
+        btn_hpc_mgr.pack(side=tk.LEFT, padx=(6, 0))
+        if ui_icons is not None:
+            ui_icons.attach_icon(btn_hpc_mgr, "list", 15)
         ttk.Label(
             hpc_submit_row,
             text="Uploads the generated input + script, submits it and tracks the job.",
@@ -6132,9 +6199,10 @@ class InputCreatorModule5:
 
         ok, exe, version, detail, all_versions = self._detect_local_orca(quick_scan=False)
         if not ok:
-            self.local_orca_light_var.set("●")
-            if hasattr(self, "local_orca_light_lbl"):
-                self.local_orca_light_lbl.configure(foreground="#dc2626")
+            if hasattr(self, "_set_orca_light"):
+                self._set_orca_light("red")
+            else:
+                self.local_orca_light_var.set("●")
             self.local_orca_status_var.set("paths.txt is broken or ORCA_ROOT is missing.")
             self.local_orca_path_var.set(detail)
             self._prompt_fix_master_paths(detail)
@@ -6405,9 +6473,10 @@ class InputCreatorModule5:
         mode = (self.exec_mode.get() or "").strip()
         if mode != "Local":
             _show_orca_action_buttons()
-            self.local_orca_light_var.set("○")
-            if hasattr(self, "local_orca_light_lbl"):
-                self.local_orca_light_lbl.configure(foreground="#64748b")
+            if hasattr(self, "_set_orca_light"):
+                self._set_orca_light("gray")
+            else:
+                self.local_orca_light_var.set("○")
             self.local_orca_status_var.set("Local ORCA check is paused (switch Execution Environment to Local).")
             self.local_orca_path_var.set("")
             try:
@@ -6438,9 +6507,10 @@ class InputCreatorModule5:
         if ok:
             self._update_orca_combobox_ui(all_versions)
             _hide_orca_action_buttons()
-            self.local_orca_light_var.set("●")
-            if hasattr(self, "local_orca_light_lbl"):
-                self.local_orca_light_lbl.configure(foreground="#16a34a")
+            if hasattr(self, "_set_orca_light"):
+                self._set_orca_light("green")
+            else:
+                self.local_orca_light_var.set("●")
             self.local_orca_status_var.set(f"ORCA installed and ready. Version: {version}")
             self.local_orca_path_var.set("You can run local jobs now.")
             try:
@@ -6454,9 +6524,10 @@ class InputCreatorModule5:
             return
 
         _show_orca_action_buttons()
-        self.local_orca_light_var.set("●")
-        if hasattr(self, "local_orca_light_lbl"):
-            self.local_orca_light_lbl.configure(foreground="#dc2626")
+        if hasattr(self, "_set_orca_light"):
+            self._set_orca_light("red")
+        else:
+            self.local_orca_light_var.set("●")
         self.local_orca_status_var.set("paths.txt is broken or ORCA_ROOT is missing.")
         self.local_orca_path_var.set(detail)
         if prompt:
@@ -6479,9 +6550,10 @@ class InputCreatorModule5:
                     pass
                 self.local_orca_path_var.set(f"Selected Executable: {exe}")
                 self.local_orca_status_var.set(f"ORCA installed and ready. Version: {version.strip()}")
-                self.local_orca_light_var.set("●")
-                if hasattr(self, "local_orca_light_lbl"):
-                    self.local_orca_light_lbl.configure(foreground="#16a34a")
+                if hasattr(self, "_set_orca_light"):
+                    self._set_orca_light("green")
+                else:
+                    self.local_orca_light_var.set("●")
                 try:
                     self.local_orca_help_frame.pack_forget()
                 except Exception:

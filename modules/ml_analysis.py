@@ -7,6 +7,11 @@ new data with a saved model.
 """
 
 import tkinter as tk
+try:
+    from modules import ui_icons
+except ImportError:
+    ui_icons = None  # type: ignore
+
 from tkinter import ttk, filedialog, messagebox
 import os
 import queue
@@ -245,7 +250,10 @@ class MLAnalysisModule(BaseModule):
         header = ttk.Frame(self.main_frame)
         header.pack(fill=tk.X, pady=(0, 8))
         ttk.Label(header, text="Machine Learning Studio", font=("Segoe UI", 16, "bold")).pack(side=tk.LEFT)
-        ttk.Button(header, text="Load CSV", command=self.browse).pack(side=tk.LEFT, padx=(15, 4))
+        btn_csv = ttk.Button(header, text="Load CSV", command=self.browse)
+        btn_csv.pack(side=tk.LEFT, padx=(15, 4))
+        if ui_icons is not None:
+            ui_icons.attach_icon(btn_csv, "folder", 15)
         ttk.Button(header, text="Save model…", command=self.save_model).pack(side=tk.LEFT, padx=4)
         ttk.Button(header, text="Load model…", command=self.load_model).pack(side=tk.LEFT, padx=4)
         ttk.Button(header, text="Export results…", command=self.export_results).pack(side=tk.LEFT, padx=4)
