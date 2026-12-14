@@ -786,7 +786,7 @@ class FunctionalSelectorPopup(tk.Toplevel):
         ttk.Radiobutton(header, text="By Developer", variable=self.sort_mode, value="Developer", command=self.build_grid).pack(side=tk.LEFT, padx=5)
         
         ttk.Separator(header, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=15)
-        ttk.Label(header, text="🔍 Search:", font=("Segoe UI", 12, "bold")).pack(side=tk.LEFT, padx=5)
+        ttk.Label(header, text="Search:", font=("Segoe UI", 12, "bold")).pack(side=tk.LEFT, padx=5)
         search_entry = ttk.Entry(header, textvariable=self.search_var, font=("Segoe UI", 11), width=25)
         search_entry.pack(side=tk.LEFT, padx=5)
         
@@ -1049,7 +1049,7 @@ class BasisSelectorPopup(tk.Toplevel):
         ttk.Radiobutton(header, text="By Type", variable=self.sort_mode, value="Type", command=self.build_grid).pack(side=tk.LEFT, padx=5)
         
         ttk.Separator(header, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=15)
-        ttk.Label(header, text="🔍 Search:", font=("Segoe UI", 12, "bold")).pack(side=tk.LEFT, padx=5)
+        ttk.Label(header, text="Search:", font=("Segoe UI", 12, "bold")).pack(side=tk.LEFT, padx=5)
         search_entry = ttk.Entry(header, textvariable=self.search_var, font=("Segoe UI", 11), width=25)
         search_entry.pack(side=tk.LEFT, padx=5)
         
@@ -1344,7 +1344,7 @@ class SolventSelectorPopup(tk.Toplevel):
         ttk.Radiobutton(header, text="All", variable=self.sort_mode, value="All", command=self.build_grid).pack(side=tk.LEFT, padx=5)
         
         ttk.Separator(header, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=15)
-        ttk.Label(header, text="🔍 Search:", font=("Segoe UI", 12, "bold")).pack(side=tk.LEFT, padx=5)
+        ttk.Label(header, text="Search:", font=("Segoe UI", 12, "bold")).pack(side=tk.LEFT, padx=5)
         search_entry = ttk.Entry(header, textvariable=self.search_var, font=("Segoe UI", 11), width=25)
         search_entry.pack(side=tk.LEFT, padx=5)
         
@@ -2208,7 +2208,7 @@ class InputCreatorModule5:
         return "Input Creator"
 
     def get_icon(self):
-        return "⚙️"
+        return "⚙"
 
     def activate(self):
         self.frame.pack(fill=tk.BOTH, expand=True)
@@ -2332,7 +2332,7 @@ class InputCreatorModule5:
         switches_f.pack(side=tk.RIGHT)
 
         import webbrowser
-        ttk.Button(switches_f, text="📺 Watch Tutorial", command=lambda: webbrowser.open("https://youtu.be/DGfbHzG0zwc?si=qmIuWWVuD4vQM2-P")).pack(side=tk.RIGHT, padx=5)
+        ttk.Button(switches_f, text="▶ Watch Tutorial", command=lambda: webbrowser.open("https://youtu.be/DGfbHzG0zwc?si=qmIuWWVuD4vQM2-P")).pack(side=tk.RIGHT, padx=5)
 
         container = ttk.PanedWindow(main, orient=tk.HORIZONTAL)
         container.pack(fill=tk.BOTH, expand=True)
@@ -2619,7 +2619,7 @@ class InputCreatorModule5:
         ttk.Label(self.spin_frame, text="Spin configuration:", width=18).pack(side=tk.LEFT)
         self.spin_cb = ttk.Combobox(self.spin_frame, textvariable=self.spin_state, state="readonly", width=42)
         self.spin_cb.pack(side=tk.LEFT, expand=False)
-        ttk.Button(self.spin_frame, text="💡 Auto-Recommend", command=self._auto_recommend_spin).pack(side=tk.LEFT, padx=(5,0))
+        ttk.Button(self.spin_frame, text="★ Auto-Recommend", command=self._auto_recommend_spin).pack(side=tk.LEFT, padx=(5,0))
         
         def _on_spin_change(*args):
             v = self.spin_state.get().split()[0]
@@ -3399,28 +3399,28 @@ class InputCreatorModule5:
 
             if ri != "None":
                 if "Hybrid" in func_data and ri == "RI":
-                    w.append("💡 Recommendation: Hybrid functionals strongly prefer RIJCOSX instead of RI")
+                    w.append("★ Recommendation: Hybrid functionals strongly prefer RIJCOSX instead of RI")
                 elif "GGA" in func_data and "Hybrid" not in func_data and ri == "RIJCOSX":
-                    w.append("💡 Recommendation: Standard GGA functionally optimally use RI")
+                    w.append("★ Recommendation: Standard GGA functionally optimally use RI")
             
             if "ma-def2" in bas and ri != "None" and aux != "AutoAux":
-                w.append("💡 Recommendation: ma-def2 diffuse basis requires AutoAux auxiliary basis")
+                w.append("★ Recommendation: ma-def2 diffuse basis requires AutoAux auxiliary basis")
                 
             if "cc-p" in bas and "aug-" not in bas and ri != "None" and aux == "def2/J":
-                w.append("⚠️ Warning: Correlation consistent basis needs /C or /JK aux basis")
+                w.append("⚠ Warning: Correlation consistent basis needs /C or /JK aux basis")
                 
             if is_minnesota:
                 if disp != "None" and "D3" in disp:
-                    w.append("💡 Recommendation: Minnesota functionals intrinsically account for dispersion, D3BJ is generally not required.")
+                    w.append("★ Recommendation: Minnesota functionals intrinsically account for dispersion, D3BJ is generally not required.")
                 if grid not in ["defgrid3"]:
-                    w.append("⚠️ Warning: Minnesota functionals heavily depend on the integration grid. defgrid3 is highly recommended.")
+                    w.append("⚠ Warning: Minnesota functionals heavily depend on the integration grid. defgrid3 is highly recommended.")
             
             if ri != "None" and aux == "None":
-                w.append("⚠️ Missing Auxiliary Basis for RI Approximation!")
+                w.append("⚠ Missing Auxiliary Basis for RI Approximation!")
             elif "def2/J" in aux and "def2" not in bas:
-                w.append("⚠️ def2/J auxiliary basis requires a def2 family main basis.")
+                w.append("⚠ def2/J auxiliary basis requires a def2 family main basis.")
             elif "3c" in func_data and (disp != "None" or ri != "None"):
-                w.append("⚠️ Composite '3c' methods inherently contain dispersion & RI. Turn off.")
+                w.append("⚠ Composite '3c' methods inherently contain dispersion & RI. Turn off.")
                 
             if w:
                 self.approx_warning_var.set("\n".join(w))
@@ -3554,7 +3554,8 @@ class InputCreatorModule5:
         status_row.pack(fill=tk.X)
         self.local_orca_light_var = tk.StringVar(value="○")
         self.local_orca_status_var = tk.StringVar(value="Select Local mode to auto-check ORCA installation.")
-        ttk.Label(status_row, textvariable=self.local_orca_light_var, font=("Segoe UI", 12, "bold")).pack(side=tk.LEFT, padx=(0, 6))
+        self.local_orca_light_lbl = ttk.Label(status_row, textvariable=self.local_orca_light_var, font=("Segoe UI", 12, "bold"), foreground="#64748b")
+        self.local_orca_light_lbl.pack(side=tk.LEFT, padx=(0, 6))
         
         self.local_orca_version_combo = ttk.Combobox(status_row, state="readonly", width=35)
         self.local_orca_version_combo.pack_forget()
@@ -3822,7 +3823,7 @@ class InputCreatorModule5:
         )
         self.btn_local_visualize_out.pack(side=tk.LEFT)
         ttk.Button(local_btn_row_2, text="Clear Log", command=self._clear_local_job_log).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(local_btn_row_2, text="📜 History", command=self._show_job_history_dialog).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(local_btn_row_2, text="History", command=self._show_job_history_dialog).pack(side=tk.LEFT, padx=(6, 0))
         self.local_job_status_var = tk.StringVar(value="Ready for local submission.")
         ttk.Label(local_btn_row_2, textvariable=self.local_job_status_var, font=("Segoe UI", 9, "italic")).pack(side=tk.RIGHT)
 
@@ -3864,9 +3865,9 @@ class InputCreatorModule5:
 
         hpc_submit_row = ttk.Frame(self.hpc_ssh_frame)
         hpc_submit_row.pack(side=tk.TOP, fill=tk.X, pady=(0, 6))
-        ttk.Button(hpc_submit_row, text="🚀 Submit to HPC",
+        ttk.Button(hpc_submit_row, text="▶ Submit to HPC",
                    command=self._submit_to_hpc_job_manager).pack(side=tk.LEFT)
-        ttk.Button(hpc_submit_row, text="📋 Job Manager",
+        ttk.Button(hpc_submit_row, text="☰ Job Manager",
                    command=self._open_hpc_job_manager).pack(side=tk.LEFT, padx=(6, 0))
         ttk.Label(
             hpc_submit_row,
@@ -4132,7 +4133,7 @@ class InputCreatorModule5:
                 c = int(self.charge.get())
                 m = int(self.mult.get())
             except ValueError:
-                self.cm_warning_var.set("⚠️ Charge and Multiplicity must be integers")
+                self.cm_warning_var.set("⚠ Charge and Multiplicity must be integers")
                 self.cm_warn_frame.pack(fill=tk.X)
                 return
                 
@@ -4174,17 +4175,17 @@ class InputCreatorModule5:
                 
             n_e = sum_z - c
             if n_e < 0:
-                self.cm_warning_var.set("⚠️ Charge is too positive for the loaded atoms.")
+                self.cm_warning_var.set("⚠ Charge is too positive for the loaded atoms.")
                 self.cm_warn_frame.pack(fill=tk.X)
                 return
                 
             if m < 1:
-                self.cm_warning_var.set("⚠️ Multiplicity must be ≥ 1")
+                self.cm_warning_var.set("⚠ Multiplicity must be ≥ 1")
                 self.cm_warn_frame.pack(fill=tk.X)
                 return
                 
             if (n_e % 2) != ((m - 1) % 2):
-                self.cm_warning_var.set(f"⚠️ Invalid! {n_e}e⁻ system requires {'ODD' if n_e%2==0 else 'EVEN'} multiplicity.")
+                self.cm_warning_var.set(f"⚠ Invalid! {n_e}e⁻ system requires {'ODD' if n_e%2==0 else 'EVEN'} multiplicity.")
                 self.cm_warn_frame.pack(fill=tk.X)
             else:
                 self.cm_warn_frame.pack_forget()
@@ -5473,10 +5474,10 @@ class InputCreatorModule5:
         msg = f"--- System Analysis ---\nTotal Electrons: {total_electrons}\nCharge: {chg}\nMultiplicity: {mult}\n\n"
         
         if total_electrons % 2 != 0 and mult % 2 != 0:
-            messagebox.showerror("Spin Parity ERROR", msg + "⚠️ An odd number of electrons must have an even multiplicity (Doublet, Quartet, etc.). Please reconsider your input!")
+            messagebox.showerror("Spin Parity ERROR", msg + "⚠ An odd number of electrons must have an even multiplicity (Doublet, Quartet, etc.). Please reconsider your input!")
             return
         if total_electrons % 2 == 0 and mult % 2 == 0:
-            messagebox.showerror("Spin Parity ERROR", msg + "⚠️ An even number of electrons must have an odd multiplicity (Singlet, Triplet, etc.). Please reconsider your input!")
+            messagebox.showerror("Spin Parity ERROR", msg + "⚠ An even number of electrons must have an odd multiplicity (Singlet, Triplet, etc.). Please reconsider your input!")
             return
             
         th = self.method_type.get()
@@ -6131,7 +6132,9 @@ class InputCreatorModule5:
 
         ok, exe, version, detail, all_versions = self._detect_local_orca(quick_scan=False)
         if not ok:
-            self.local_orca_light_var.set("🔴")
+            self.local_orca_light_var.set("●")
+            if hasattr(self, "local_orca_light_lbl"):
+                self.local_orca_light_lbl.configure(foreground="#dc2626")
             self.local_orca_status_var.set("paths.txt is broken or ORCA_ROOT is missing.")
             self.local_orca_path_var.set(detail)
             self._prompt_fix_master_paths(detail)
@@ -6402,7 +6405,9 @@ class InputCreatorModule5:
         mode = (self.exec_mode.get() or "").strip()
         if mode != "Local":
             _show_orca_action_buttons()
-            self.local_orca_light_var.set("⚪")
+            self.local_orca_light_var.set("○")
+            if hasattr(self, "local_orca_light_lbl"):
+                self.local_orca_light_lbl.configure(foreground="#64748b")
             self.local_orca_status_var.set("Local ORCA check is paused (switch Execution Environment to Local).")
             self.local_orca_path_var.set("")
             try:
@@ -6433,7 +6438,9 @@ class InputCreatorModule5:
         if ok:
             self._update_orca_combobox_ui(all_versions)
             _hide_orca_action_buttons()
-            self.local_orca_light_var.set("🟢")
+            self.local_orca_light_var.set("●")
+            if hasattr(self, "local_orca_light_lbl"):
+                self.local_orca_light_lbl.configure(foreground="#16a34a")
             self.local_orca_status_var.set(f"ORCA installed and ready. Version: {version}")
             self.local_orca_path_var.set("You can run local jobs now.")
             try:
@@ -6447,7 +6454,9 @@ class InputCreatorModule5:
             return
 
         _show_orca_action_buttons()
-        self.local_orca_light_var.set("🔴")
+        self.local_orca_light_var.set("●")
+        if hasattr(self, "local_orca_light_lbl"):
+            self.local_orca_light_lbl.configure(foreground="#dc2626")
         self.local_orca_status_var.set("paths.txt is broken or ORCA_ROOT is missing.")
         self.local_orca_path_var.set(detail)
         if prompt:
@@ -6470,7 +6479,9 @@ class InputCreatorModule5:
                     pass
                 self.local_orca_path_var.set(f"Selected Executable: {exe}")
                 self.local_orca_status_var.set(f"ORCA installed and ready. Version: {version.strip()}")
-                self.local_orca_light_var.set("🟢")
+                self.local_orca_light_var.set("●")
+                if hasattr(self, "local_orca_light_lbl"):
+                    self.local_orca_light_lbl.configure(foreground="#16a34a")
                 try:
                     self.local_orca_help_frame.pack_forget()
                 except Exception:

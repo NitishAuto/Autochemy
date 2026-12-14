@@ -309,7 +309,7 @@ class OutputViewerModule(BaseModule):
 
         ttk.Label(header, text="ORCA Output Analyzer", font=("Segoe UI", 16, "bold")).pack(side=tk.LEFT)
 
-        ttk.Button(header, text="📂 Open .out", command=self.open_file).pack(side=tk.LEFT, padx=(15, 4))
+        ttk.Button(header, text="Open .out", command=self.open_file).pack(side=tk.LEFT, padx=(15, 4))
         self.recent_btn = ttk.Menubutton(header, text="Recent ▾")
         self.recent_menu = tk.Menu(self.recent_btn, tearoff=0)
         self.recent_btn["menu"] = self.recent_menu
@@ -731,7 +731,7 @@ class OutputViewerModule(BaseModule):
         bar = ttk.Frame(self.batch_frame)
         bar.pack(fill=tk.X, pady=(0, 6))
         ttk.Button(bar, text="Batch Process…", command=self.open_batch_dialog).pack(side=tk.LEFT, padx=(0, 4))
-        ttk.Label(bar, text="🔍 Filter:").pack(side=tk.LEFT, padx=(10, 4))
+        ttk.Label(bar, text="Filter:").pack(side=tk.LEFT, padx=(10, 4))
         self.batch_filter = tk.StringVar()
         self.batch_filter.trace_add("write", lambda *_: self._update_batch_results())
         ttk.Entry(bar, textvariable=self.batch_filter, width=24).pack(side=tk.LEFT)
@@ -769,7 +769,7 @@ class OutputViewerModule(BaseModule):
     def _create_raw_tab(self):
         bar = ttk.Frame(self.raw_frame)
         bar.pack(fill=tk.X, pady=(0, 6))
-        ttk.Label(bar, text="🔍 Find:").pack(side=tk.LEFT)
+        ttk.Label(bar, text="Find:").pack(side=tk.LEFT)
         self.raw_search_var = tk.StringVar()
         ent = ttk.Entry(bar, textvariable=self.raw_search_var, width=28)
         ent.pack(side=tk.LEFT, padx=4)
@@ -958,7 +958,7 @@ class OutputViewerModule(BaseModule):
         if remember:
             self._push_recent(filepath)
         size_mb = os.path.getsize(filepath) / 1e6 if os.path.exists(filepath) else 0
-        self.file_label.config(text=f"📄 {filepath}    ({size_mb:.2f} MB, {len(self.parser.lines):,} lines, "
+        self.file_label.config(text=f"{filepath}    ({size_mb:.2f} MB, {len(self.parser.lines):,} lines, "
                                     f"parsed {time.strftime('%H:%M:%S')})")
         self.parse_and_display()
         if not keep_tab:

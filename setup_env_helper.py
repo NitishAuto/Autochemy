@@ -201,12 +201,21 @@ def _sudo_instructions():
     )
 
 
-def _is_valid_python310_tk(py_exe):
+def _is_valid_python310_tk(py_exe, require_xft=True):
     if not py_exe or not os.path.isfile(py_exe):
         return False
+    check_code = "import sys, tkinter; raise SystemExit(0 if sys.version_info[:2] >= (3, 10) else 1)"
+    if require_xft and platform.system() == "Linux" and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        check_code = (
+            "import sys, tkinter as tk; "
+            "raise SystemExit(1) if sys.version_info[:2] < (3, 10) else None; "
+            "r=tk.Tk(); r.withdraw(); "
+            "fs=str(r.tk.call('::tk::pkgconfig', 'get', 'fontsystem') or '').lower(); "
+            "r.destroy(); raise SystemExit(0 if fs == 'xft' else 1)"
+        )
     try:
         rc = subprocess.call(
-            [py_exe, "-c", "import sys, tkinter; raise SystemExit(0 if sys.version_info[:2] >= (3, 10) else 1)"],
+            [py_exe, "-c", check_code],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -666,12 +675,12 @@ class SetupAssistantApp(object):
             if env_py:
                 self._append_log("Found existing 'autochemy' environment: " + env_py)
                 cmd = [
-                    conda_exe, "install", "-n", "autochemy", "-c", "conda-forge", "-y",
+                    conda_exe, "install", "-n", "autochemy", "--override-channels", "-c", "conda-forge", "-y",
                 ] + REQUIRED_CONDA_PACKAGES
             else:
-                self._append_log("Creating 'autochemy' conda environment (Python 3.12 + libraries)...")
+                self._append_log("Creating 'autochemy' conda environment (Python 3.12 + conda-forge Xft Tk)...")
                 cmd = [
-                    conda_exe, "create", "-n", "autochemy", "-c", "conda-forge", "-y",
+                    conda_exe, "create", "-n", "autochemy", "--override-channels", "-c", "conda-forge", "-y",
                 ] + REQUIRED_CONDA_PACKAGES
 
             rc = self._run_logged(cmd)

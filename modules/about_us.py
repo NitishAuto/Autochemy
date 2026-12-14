@@ -107,7 +107,7 @@ class AboutUsModule(BaseModule):
         else:
             self.canvas.create_text(
                 cx, y_cursor,
-                text="🛡️",
+                text="◈",
                 font=("Segoe UI", 48),
                 justify=tk.CENTER,
                 anchor=tk.N

@@ -274,13 +274,13 @@ class OrcaPreviewFileDialog(tk.Toplevel):
             elif i.lower().endswith(".out") or i.lower().endswith(".log"): files.append((i, fp))
             
         for name, fp in sorted(folders, key=lambda x: x[0].casefold()):
-            self.tree.insert("", "end", values=(f"📁 {name}", "", "Folder"), tags=("folder", name))
+            self.tree.insert("", "end", values=(f"▸ {name}", "", "Folder"), tags=("folder", name))
         for name, fp in sorted(files, key=lambda x: x[0].casefold()):
             try:
                 sz = f"{os.path.getsize(fp) // 1024} KB"
             except:
                 sz = ""
-            self.tree.insert("", "end", values=(f"📄 {name}", sz, "ORCA Output"), tags=("file", name))
+            self.tree.insert("", "end", values=(f"• {name}", sz, "ORCA Output"), tags=("file", name))
         
         self.entry_file.delete(0, tk.END)
         self.canvas.delete("all")

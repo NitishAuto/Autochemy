@@ -19,6 +19,62 @@ HEADING_FONT_SIZE = 12
 _FONT_MAPPER_INSTALLED = False
 _DETECTED_UI_FONT = DEFAULT_FONT_FAMILY
 _DETECTED_MONO_FONT = DEFAULT_MONO_FAMILY
+_FONT_SYSTEM = "unknown"
+_ALLOW_NON_BMP = True
+_NON_XFT_SAFE_TEXT = False
+
+_NON_BMP_FALLBACKS = {
+    "🔍": "",
+    "📺": "▶",
+    "💡": "★",
+    "📜": "",
+    "🚀": "▶",
+    "📋": "☰",
+    "🔴": "●",
+    "🟢": "●",
+    "⚪": "○",
+    "📂": "",
+    "📁": "▸",
+    "📄": "•",
+    "🔹": "•",
+    "🛡": "◈",
+    "🛡️": "◈",
+    "⚙": "Settings",
+    "⚙️": "Settings",
+    "🔬": "",
+    "📊": "",
+    "⚠": "!",
+    "⚠️": "!",
+}
+
+_NON_XFT_ASCII_MAP = {
+    "ⓘ": "[i]",
+    "▶": ">",
+    "▸": ">",
+    "▾": "v",
+    "◀": "<",
+    "★": "*",
+    "●": "*",
+    "○": "o",
+    "•": "-",
+    "◦": "-",
+    "◈": "*",
+    "☰": "=",
+    "⟳": "R",
+    "↺": "<-",
+    "…": "...",
+    "—": "--",
+    "–": "-",
+    "→": "->",
+    "←": "<-",
+    "↔": "<->",
+    "×": "x",
+    "⚠": "!",
+    "✓": "OK",
+    "✔": "OK",
+    "✘": "X",
+    "Δ": "d",
+}
 
 _UI_REMAP_FAMILIES = {
     "segoe ui",
@@ -111,9 +167,58 @@ def _pick_first_available(candidates: Tuple[str, ...], avail_map: Dict[str, str]
     return fallback
 
 
+def _detect_tk_font_system(root: tk.Misc) -> Tuple[str, bool]:
+    """Return Tk fontsystem ('xft', 'x11', 'cocoa', 'win32') and whether Tcl supports non-BMP."""
+    fontsystem = "unknown"
+    try:
+        fontsystem = str(root.tk.call("::tk::pkgconfig", "get", "fontsystem") or "unknown").lower()
+    except Exception:
+        pass
+    allow_non_bmp = True
+    try:
+        patch = str(root.tk.eval("info patchlevel") or "")
+        major = int(patch.split(".")[0]) if patch else 8
+        if sys.platform.startswith("linux") and major < 9:
+            allow_non_bmp = False
+    except Exception:
+        if sys.platform.startswith("linux"):
+            allow_non_bmp = False
+    if fontsystem == "x11":
+        allow_non_bmp = False
+    return fontsystem, allow_non_bmp
+
+
+def sanitize_ui_text(text: Any) -> Any:
+    """Replace emojis/symbols that fail under Linux Tcl 8.6 or non-Xft X11 builds."""
+    if not isinstance(text, str) or text.isascii():
+        return text
+    out = text
+    if not _ALLOW_NON_BMP or _NON_XFT_SAFE_TEXT:
+        for src, dst in _NON_BMP_FALLBACKS.items():
+            if src in out:
+                out = out.replace(src, dst)
+        # Strip any remaining non-BMP characters (> U+FFFF) or variation selectors (FE0F)
+        out = "".join(
+            ch for ch in out
+            if ord(ch) <= 0xFFFF and ord(ch) != 0xFE0F
+        )
+        out = out.replace("  ", " ").lstrip() if text != out and out.startswith(" ") and not text.startswith(" ") else out
+    if _NON_XFT_SAFE_TEXT:
+        for src, dst in _NON_XFT_ASCII_MAP.items():
+            if src in out:
+                out = out.replace(src, dst)
+        # Prevent Tk core X11 from printing literal \uXXXX escapes for unmapped >0xFF glyphs
+        out = "".join(ch if ord(ch) <= 0xFF else "?" for ch in out)
+    return out
+
+
 def detect_platform_fonts(root: tk.Misc) -> Tuple[str, str]:
     """Detect crisp native UI and monospace fonts available on the current OS."""
     global DEFAULT_FONT_FAMILY, DEFAULT_MONO_FAMILY, _DETECTED_UI_FONT, _DETECTED_MONO_FONT
+    global _FONT_SYSTEM, _ALLOW_NON_BMP, _NON_XFT_SAFE_TEXT
+    _FONT_SYSTEM, _ALLOW_NON_BMP = _detect_tk_font_system(root)
+    _NON_XFT_SAFE_TEXT = (sys.platform.startswith("linux") and _FONT_SYSTEM == "x11")
+
     try:
         available = list(tkfont.families(root))
     except tk.TclError:
@@ -135,10 +240,10 @@ def detect_platform_fonts(root: tk.Misc) -> Tuple[str, str]:
             "Ubuntu",
             "Cantarell",
             "Noto Sans",
-            "DejaVu Sans",
             "Liberation Sans",
-            "Nimbus Sans",
+            "DejaVu Sans",
             "FreeSans",
+            "Nimbus Sans",
         )
         mono_candidates = (
             "Ubuntu Mono",
@@ -271,12 +376,22 @@ def install_font_mapper(ui_font: str, mono_font: str) -> None:
 
     def _mapped_options(self, cnf, kw=None):
         try:
-            if kw and "font" in kw:
+            if kw and ("font" in kw or "text" in kw or "label" in kw):
                 kw = dict(kw)
-                kw["font"] = _remap_font_value(kw["font"], _DETECTED_UI_FONT, _DETECTED_MONO_FONT)
-            elif isinstance(cnf, dict) and "font" in cnf:
+                if "font" in kw:
+                    kw["font"] = _remap_font_value(kw["font"], _DETECTED_UI_FONT, _DETECTED_MONO_FONT)
+                if "text" in kw:
+                    kw["text"] = sanitize_ui_text(kw["text"])
+                if "label" in kw:
+                    kw["label"] = sanitize_ui_text(kw["label"])
+            elif isinstance(cnf, dict) and ("font" in cnf or "text" in cnf or "label" in cnf):
                 cnf = dict(cnf)
-                cnf["font"] = _remap_font_value(cnf["font"], _DETECTED_UI_FONT, _DETECTED_MONO_FONT)
+                if "font" in cnf:
+                    cnf["font"] = _remap_font_value(cnf["font"], _DETECTED_UI_FONT, _DETECTED_MONO_FONT)
+                if "text" in cnf:
+                    cnf["text"] = sanitize_ui_text(cnf["text"])
+                if "label" in cnf:
+                    cnf["label"] = sanitize_ui_text(cnf["label"])
         except Exception:
             pass
         return orig_options(self, cnf, kw)
@@ -293,6 +408,10 @@ def install_font_mapper(ui_font: str, mono_font: str) -> None:
             pass
         return orig_font_init(self, root=root, font=font, name=name, exists=exists, **options)
 
+    orig_var_set = tk.Variable.set
+    orig_tree_insert = ttk.Treeview.insert
+    orig_text_insert = tk.Text.insert
+
     def _mapped_style_configure(self, style, query_opt=None, **kw):
         try:
             if "font" in kw:
@@ -301,9 +420,38 @@ def install_font_mapper(ui_font: str, mono_font: str) -> None:
             pass
         return orig_style_configure(self, style, query_opt=query_opt, **kw)
 
+    def _mapped_var_set(self, value):
+        try:
+            if isinstance(value, str):
+                value = sanitize_ui_text(value)
+        except Exception:
+            pass
+        return orig_var_set(self, value)
+
+    def _mapped_tree_insert(self, parent, index, iid=None, **kw):
+        try:
+            if "text" in kw:
+                kw["text"] = sanitize_ui_text(kw["text"])
+            if "values" in kw and isinstance(kw["values"], (tuple, list)):
+                kw["values"] = tuple(sanitize_ui_text(v) if isinstance(v, str) else v for v in kw["values"])
+        except Exception:
+            pass
+        return orig_tree_insert(self, parent, index, iid=iid, **kw)
+
+    def _mapped_text_insert(self, index, chars, *args):
+        try:
+            if isinstance(chars, str):
+                chars = sanitize_ui_text(chars)
+        except Exception:
+            pass
+        return orig_text_insert(self, index, chars, *args)
+
     tk.Misc._options = _mapped_options  # type: ignore[method-assign]
     tkfont.Font.__init__ = _mapped_font_init  # type: ignore[method-assign]
     ttk.Style.configure = _mapped_style_configure  # type: ignore[method-assign]
+    tk.Variable.set = _mapped_var_set  # type: ignore[method-assign]
+    ttk.Treeview.insert = _mapped_tree_insert  # type: ignore[method-assign]
+    tk.Text.insert = _mapped_text_insert  # type: ignore[method-assign]
 
 
 def configure_default_fonts(root: tk.Misc) -> None:

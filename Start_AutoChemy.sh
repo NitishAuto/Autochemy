@@ -80,6 +80,16 @@ python_has_tk() {
     "$py" -c 'import tkinter' >/dev/null 2>&1
 }
 
+python_has_xft_tk() {
+    py="$1"
+    python_has_tk "$py" || return 1
+    if [ "$OS_NAME" = "Linux" ] && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
+        "$py" -c 'import tkinter as tk; r=tk.Tk(); r.withdraw(); fs=str(r.tk.call("::tk::pkgconfig", "get", "fontsystem") or "").lower(); r.destroy(); raise SystemExit(0 if fs == "xft" else 1)' >/dev/null 2>&1
+        return $?
+    fi
+    return 0
+}
+
 python_has_deps() {
     py="$1"
     "$py" -c 'import tkinter, pandas, numpy, matplotlib, PIL, ase' >/dev/null 2>&1
@@ -147,32 +157,36 @@ build_candidate_list() {
 
 PYTHON_CMD=""
 PYTHON_NO_TK=""
+PYTHON_NO_XFT=""
 PYTHON_ANY_TK=""
 PYTHON_ANY_VER=""
 
 find_python() {
     build_candidate_list
 
-    # 1) Prefer Python >= 3.10 with tkinter and all required dependencies already installed.
+    # 1) Prefer Python >= 3.10 with Xft-enabled tkinter and all required dependencies already installed.
     while IFS= read -r line; do
-        if python_ok_basic "$line" && python_has_deps "$line"; then
+        if python_ok_basic "$line" && python_has_xft_tk "$line" && python_has_deps "$line"; then
             PYTHON_CMD="$line"
             rm -f "$CAND_FILE"
             return 0
         fi
     done < "$CAND_FILE"
 
-    # 2) Otherwise pick the first Python >= 3.10 with tkinter.
+    # 2) Otherwise pick the first Python >= 3.10 with Xft-enabled tkinter.
     while IFS= read -r line; do
-        if python_has_tk "$line"; then
+        if python_has_xft_tk "$line"; then
             PYTHON_CMD="$line"
             rm -f "$CAND_FILE"
             return 0
         fi
     done < "$CAND_FILE"
 
-    # 3) Record diagnostics for setup helper / user guidance.
+    # 3) Record diagnostics (non-Xft Tk, missing Tk, or older Python).
     while IFS= read -r line; do
+        if [ -z "$PYTHON_NO_XFT" ] && python_has_tk "$line"; then
+            PYTHON_NO_XFT="$line"
+        fi
         if [ -z "$PYTHON_NO_TK" ] && python_ok_basic "$line"; then
             PYTHON_NO_TK="$line"
         fi
@@ -453,11 +467,11 @@ install_miniforge_cli() {
     CONDA_ROOT="$(cd -- "$(dirname "$CONDA_BIN")/.." 2>/dev/null && pwd)"
     ENV_PY="$CONDA_ROOT/envs/autochemy/bin/python"
     if [ -x "$ENV_PY" ]; then
-        echo "Updating existing conda environment 'autochemy'..."
-        "$CONDA_BIN" install -n autochemy python=3.12 tk pandas numpy matplotlib pillow ase paramiko -c conda-forge -y || return 1
+        echo "Updating existing conda environment 'autochemy' (forcing conda-forge Xft Tk)..."
+        "$CONDA_BIN" install -n autochemy python=3.12 tk pandas numpy matplotlib pillow ase paramiko --override-channels -c conda-forge -y || return 1
     else
-        echo "Creating conda environment 'autochemy' (Python 3.12 + dependencies)..."
-        "$CONDA_BIN" create -n autochemy python=3.12 tk pandas numpy matplotlib pillow ase paramiko -c conda-forge -y || return 1
+        echo "Creating conda environment 'autochemy' (Python 3.12 + conda-forge Xft Tk + libraries)..."
+        "$CONDA_BIN" create -n autochemy python=3.12 tk pandas numpy matplotlib pillow ase paramiko --override-channels -c conda-forge -y || return 1
     fi
 
     if [ ! -x "$ENV_PY" ]; then
@@ -509,18 +523,58 @@ run_miniforge_setup_with_ui() {
     fi
 }
 
-# Reuse the interpreter selected during an earlier setup if still valid.
+# Reuse the interpreter selected during an earlier setup if still valid (and Xft-enabled on Linux).
 if [ -f "$CFG" ]; then
     IFS= read -r PYTHON_CMD < "$CFG" || PYTHON_CMD=""
     PYTHON_CMD="$(printf '%s' "$PYTHON_CMD" | tr -d '\r')"
-    if ! python_has_tk "$PYTHON_CMD"; then
+    if ! python_has_xft_tk "$PYTHON_CMD"; then
         PYTHON_CMD=""
         rm -f "$CFG"
     fi
 fi
 
+try_repair_conda_xft() {
+    py_bad="$1"
+    env_prefix="$("$py_bad" -c 'import sys; print(sys.prefix)' 2>/dev/null || true)"
+    [ -n "$env_prefix" ] && [ -d "$env_prefix/conda-meta" ] || return 1
+    conda_bin="$(find_conda_bin || true)"
+    [ -n "$conda_bin" ] && [ -x "$conda_bin" ] || return 1
+    msg="Detected Python ($py_bad) uses legacy X11 bitmap fonts (no Xft antialiasing), which makes text pixelated and emojis break.
+
+Install sharp Xft-enabled Tk from conda-forge into this environment now? (recommended)"
+    if ask_yes_no "$msg"; then
+        if [ ! -t 0 ] && command -v zenity >/dev/null 2>&1; then
+            (
+                "$conda_bin" install -p "$env_prefix" --override-channels -c conda-forge tk -y > "$USER_DATA/xft_repair.log" 2>&1
+                echo "$?" > "$USER_DATA/.xft_rc.$$"
+            ) | zenity --progress --pulsate --no-cancel --auto-close \
+                --title="AutoChemy - Fixing Linux Font Rendering" \
+                --text="Upgrading conda Tk package to Xft antialiased build..." >/dev/null 2>&1 || true
+            rc=1
+            if [ -f "$USER_DATA/.xft_rc.$$" ]; then
+                IFS= read -r rc < "$USER_DATA/.xft_rc.$$" || rc=1
+                rm -f "$USER_DATA/.xft_rc.$$"
+            fi
+            [ "$rc" -eq 0 ] && python_has_xft_tk "$py_bad" && return 0
+        else
+            "$conda_bin" install -p "$env_prefix" --override-channels -c conda-forge tk -y && python_has_xft_tk "$py_bad" && return 0
+        fi
+    fi
+    return 1
+}
+
 if [ -z "$PYTHON_CMD" ] && ! find_python; then
-    if [ -n "$PYTHON_NO_TK" ]; then
+    if [ -n "$PYTHON_NO_XFT" ]; then
+        if try_repair_conda_xft "$PYTHON_NO_XFT"; then
+            PYTHON_CMD="$PYTHON_NO_XFT"
+        fi
+    fi
+fi
+
+if [ -z "$PYTHON_CMD" ]; then
+    if [ -n "$PYTHON_NO_XFT" ]; then
+        SETUP_REASON="Found Python ($PYTHON_NO_XFT), but its Tk library lacks Xft antialiasing (causing pixelated bitmap fonts and missing symbols). Use conda-forge Xft Tk or system Python."
+    elif [ -n "$PYTHON_NO_TK" ]; then
         SETUP_REASON="$(tk_missing_hint "$PYTHON_NO_TK")"
     elif [ -n "$PYTHON_ANY_VER" ]; then
         SETUP_REASON="Found Python $PYTHON_ANY_VER, which is older than Python 3.10 (AutoChemy requires Python 3.10+)."
