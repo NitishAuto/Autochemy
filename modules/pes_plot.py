@@ -441,18 +441,17 @@ class OrcaPreviewFileDialog(tk.Toplevel):
                 if (dx*dx + dy*dy + dz*dz)**0.5 < thresh:
                     bonds.append((i, j))
                     
-        for i, j in bonds:
-            try:
-                pi = next(p for p in proj if p[0] == i)
-                pj = next(p for p in proj if p[0] == j)
-                c.create_line(pi[2], pi[3], pj[2], pj[3], width=3*self.zoom, fill="#555555", capstyle=tk.ROUND)
-            except StopIteration:
-                pass
-            
-        for i, sym, px, py, z in proj:
-            rad = rad_map.get(sym, 0.7) * scale * 0.4
-            col = color_map.get(sym, "#ff99cc")
-            c.create_oval(px - rad, py - rad, px + rad, py + rad, fill=col, outline="#222222", width=1.5)
+        from modules import molecular_style as style
+        from PIL import ImageTk
+        atoms = []
+        for i,sym,px,py,z in sorted(proj):
+            radius = max(2.0,min(.30*scale,34*self.zoom))*(.65 if sym=="H" else 1)
+            col = style.COLORS.get(sym,color_map.get(sym,"#ba95de"))
+            atoms.append((px,py,z*scale,radius,*style.rgb(col)))
+        edges = [(i,j,1) for i,j in bonds]
+        image = style.molecule(c,atoms,edges,max(1,min(.105*scale,12*self.zoom)),quick=True)
+        self._preview_photo = ImageTk.PhotoImage(image,master=c)
+        c.create_image(0,0,image=self._preview_photo,anchor="nw")
 
     def on_open(self):
         fp = os.path.join(self.current_dir.get(), self.entry_file.get())

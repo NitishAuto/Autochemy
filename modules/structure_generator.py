@@ -162,11 +162,17 @@ class EmbeddedASEGUIWindow:
 
     def clear(self):
         self.canvas.delete(tk.ALL)
+        self._balls = {}
 
     def update(self):
         self.canvas.update_idletasks()
 
     def circle(self, color, selected, *bbox):
+        from modules.molecular_style import ase_ball
+        if not hasattr(self, "_balls"):
+            self._balls = {}
+        if ase_ball(self.canvas,self._balls,color,selected,bbox):
+            return
         outline = "#004500" if selected else "black"
         self.canvas.create_oval(
             *tuple(int(x) for x in bbox),
