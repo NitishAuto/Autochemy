@@ -135,10 +135,13 @@ def build_env_for_python(py_exe, base_env=None, os_name=None):
     cur_os = _norm_os(os_name)
     env = dict(base_env if base_env is not None else os.environ)
 
-    # Strip conflicting external Python environment variables often set by third-party tools.
+    # Strip conflicting external Python / Tcl / Tk environment variables often set by third-party tools.
     env.pop("PYTHONHOME", None)
     if env.get("AUTOCHEMY_KEEP_PYTHONPATH") != "1":
         env.pop("PYTHONPATH", None)
+    if env.get("AUTOCHEMY_KEEP_TCL_TK") != "1":
+        env.pop("TCL_LIBRARY", None)
+        env.pop("TK_LIBRARY", None)
 
     prefix = _infer_prefix(py_exe, cur_os)
     is_conda = _is_conda_prefix(prefix, cur_os)
@@ -554,7 +557,7 @@ def discover_all_pythons(root_dir, os_name=None, home_dir=None, env=None):
 
 
 _PROBE_CODE = (
-    "import json, os, sys; "
+    "import importlib.util as iu, json, os, sys; "
     "ver = list(sys.version_info[:3]); "
     "ok_ver = tuple(ver[:2]) >= (3, 10); "
     "has_tk = False; has_xft = True; "
@@ -570,8 +573,8 @@ _PROBE_CODE = (
     " has_tk = False\n"
     "missing = []\n"
     "for m in ('pandas', 'numpy', 'matplotlib', 'PIL', 'ase'):\n"
+    " if iu.find_spec(m) is None:\n  missing.append(m)\n  continue\n"
     " try:\n  __import__(m)\n except Exception:\n  missing.append(m)\n"
-    "import importlib.util as iu\n"
     "has_pip = iu.find_spec('pip') is not None\n"
     "has_venv = iu.find_spec('venv') is not None\n"
     "is_venv = (sys.prefix != sys.base_prefix)\n"
@@ -589,33 +592,69 @@ _PROBE_CODE = (
     "}))"
 )
 
+_FAST_PROBE_CODE = (
+    "import importlib.util as iu, json, os, sys; "
+    "ver = list(sys.version_info[:3]); "
+    "ok_ver = tuple(ver[:2]) >= (3, 10); "
+    "has_tk = iu.find_spec('tkinter') is not None; "
+    "has_xft = True; "
+    "\nmissing = [m for m in ('pandas', 'numpy', 'matplotlib', 'PIL', 'ase') if iu.find_spec(m) is None]\n"
+    "has_pip = iu.find_spec('pip') is not None\n"
+    "has_venv = iu.find_spec('venv') is not None\n"
+    "is_venv = (sys.prefix != sys.base_prefix)\n"
+    "is_conda = bool(os.environ.get('CONDA_PREFIX')) or os.path.isdir(os.path.join(sys.prefix, 'conda-meta'))\n"
+    "writable_site = False\n"
+    "for sp in sys.path:\n"
+    " if sp and ('site-packages' in sp or 'dist-packages' in sp) and os.path.isdir(sp):\n"
+    "  writable_site = os.access(sp, os.W_OK)\n"
+    "  if writable_site: break\n"
+    "print(json.dumps({"
+    "'ver': ver, 'ok_ver': ok_ver, 'has_tk': has_tk, 'has_xft': has_xft, "
+    "'missing_core': missing, 'has_all_core': (len(missing) == 0), "
+    "'has_pip': has_pip, 'has_venv': has_venv, 'is_venv': is_venv, 'is_conda': is_conda, "
+    "'writable_site': writable_site, 'real_exe': sys.executable, 'fast_fallback': True"
+    "}))"
+)
+
+
+def _run_probe_code(py_exe, code, env, cur_os, timeout_sec, tag=""):
+    kw = {}
+    if cur_os == "Windows" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+        kw["creationflags"] = subprocess.CREATE_NO_WINDOW
+    proc = subprocess.run(
+        [py_exe, "-c", code],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        universal_newlines=True,
+        timeout=timeout_sec,
+        **kw
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    if not lines:
+        return None
+    data = json.loads(lines[-1])
+    data["exe"] = py_exe
+    data["tag"] = tag
+    return data
+
 
 def probe_python(py_exe, os_name=None, tag=""):
     """Probe a single Python executable for version, Tk/Xft, core modules, pip/venv, and env type."""
     cur_os = _norm_os(os_name)
     env = build_env_for_python(py_exe, os_name=cur_os)
-    kw = {}
-    if cur_os == "Windows" and hasattr(subprocess, "CREATE_NO_WINDOW"):
-        kw["creationflags"] = subprocess.CREATE_NO_WINDOW
+    env["MPLBACKEND"] = "Agg"
+    full_timeout = 35 if cur_os == "Windows" else 20
     try:
-        proc = subprocess.run(
-            [py_exe, "-c", _PROBE_CODE],
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            universal_newlines=True,
-            timeout=12,
-            **kw
-        )
-        if proc.returncode != 0 or not proc.stdout:
+        return _run_probe_code(py_exe, _PROBE_CODE, env, cur_os, full_timeout, tag=tag)
+    except subprocess.TimeoutExpired:
+        # On Windows first run (Defender scan / matplotlib font cache), fall back to fast find_spec probe.
+        try:
+            return _run_probe_code(py_exe, _FAST_PROBE_CODE, env, cur_os, 10, tag=tag)
+        except Exception:
             return None
-        lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
-        if not lines:
-            return None
-        data = json.loads(lines[-1])
-        data["exe"] = py_exe
-        data["tag"] = tag
-        return data
     except Exception:
         return None
 
@@ -1047,10 +1086,12 @@ def handle_missing_compatible_python(diagnostics, root_dir, no_gui=False, os_nam
                     "System32", "WindowsPowerShell", "v1.0", "powershell.exe"
                 )
                 rc = subprocess.call(
-                    [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1,
-                     "-Root", root_dir, "-ForceSetup", "-Reason", reason],
+                    [ps_exe, "-STA", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1,
+                     "-Root", root_dir.rstrip("\\/"), "-ForceSetup", "-Reason", reason],
                     cwd=root_dir,
                 )
+                if rc == 130:
+                    return "cancelled"
                 return "launched" if rc == 0 else None
         else:
             sh_script = os.path.join(root_dir, "Start_AutoChemy.sh")
@@ -1185,6 +1226,34 @@ def launch_app(py_exe, root_dir, no_gui=False, os_name=None, app_script=None):
     return 0
 
 
+def _write_launcher_log(root_dir, cur_os, candidates, probes, selected, mode, note=""):
+    log_path = os.path.join(_user_data_dir(root_dir), "autochemy_launcher.log")
+    try:
+        with open(log_path, "w", encoding="utf-8", errors="replace") as fh:
+            fh.write("=== AutoChemy Launcher Discovery ===\n")
+            fh.write("Timestamp: %s\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+            fh.write("OS:        %s\n" % cur_os)
+            fh.write("Root:      %s\n" % root_dir)
+            fh.write("Bootstrap: %s\n" % sys.executable)
+            fh.write("Candidates discovered: %d\n" % len(candidates))
+            for cand_exe, tag in candidates:
+                fh.write("  cand [%s] %s\n" % (tag, cand_exe))
+            fh.write("Valid probes: %d\n" % len(probes))
+            for pr in probes:
+                v = ".".join(str(x) for x in pr.get("ver", [0, 0, 0]))
+                miss = pr.get("missing_core", [])
+                fb = " fast_fallback=True" if pr.get("fast_fallback") else ""
+                fh.write("  probe [%s] %s | Python %s | tk=%s xft=%s | missing=%s%s\n" % (
+                    pr.get("tag", "?"), pr["exe"], v, pr.get("has_tk"), pr.get("has_xft"),
+                    ",".join(miss) if miss else "none", fb
+                ))
+            fh.write("Selected (%s): %s\n" % (mode, selected["exe"] if selected else "none"))
+            if note:
+                fh.write("Note: %s\n" % note)
+    except Exception:
+        pass
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="AutoChemy unified cross-platform launcher")
     parser.add_argument("--dry-run", action="store_true", help="Scan and report selected interpreter without launching")
@@ -1212,6 +1281,7 @@ def main(argv=None):
         if saved and os.path.isfile(saved):
             pr = probe_python(saved, os_name=cur_os, tag="saved")
             if pr and pr.get("ok_ver") and pr.get("has_tk") and pr.get("has_xft", True) and pr.get("has_all_core"):
+                _write_launcher_log(root_dir, cur_os, [(saved, "saved")], [pr], pr, "ready", note="fast-path")
                 return launch_app(saved, root_dir, no_gui=args.no_gui, os_name=cur_os)
 
     candidates = discover_all_pythons(root_dir, os_name=cur_os)
@@ -1222,6 +1292,7 @@ def main(argv=None):
             probes.append(pr)
 
     selected, mode, diagnostics = select_best_candidate(probes)
+    _write_launcher_log(root_dir, cur_os, candidates, probes, selected, mode)
 
     if args.dry_run:
         print("OS: %s" % cur_os)
@@ -1243,6 +1314,8 @@ def main(argv=None):
         repaired = handle_missing_compatible_python(diagnostics, root_dir, no_gui=args.no_gui, os_name=cur_os)
         if repaired == "launched":
             return 0
+        if repaired == "cancelled":
+            return 130
         if not repaired:
             return 2 if args.no_gui else 1
         selected = repaired
@@ -1252,7 +1325,7 @@ def main(argv=None):
     if mode == "needs_deps":
         final_py = ensure_dependencies(selected, root_dir, no_gui=args.no_gui, os_name=cur_os)
         if not final_py:
-            return 2
+            return 2 if args.no_gui else 130
 
     return launch_app(final_py, root_dir, no_gui=args.no_gui, os_name=cur_os)
 
