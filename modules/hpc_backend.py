@@ -678,10 +678,12 @@ class SSHConnection(Connection):
             except paramiko.AuthenticationException:
                 pass
 
+        tried_paths = set()
         key_path = os.path.expanduser(self.profile.key_path.strip()) if self.profile.key_path else ""
         if key_path:
             if not os.path.isfile(key_path):
                 raise HPCError(f"SSH key file not found: {key_path}")
+            tried_paths.add(os.path.abspath(key_path))
             try_key(self._load_key(key_path))
         if not transport.is_authenticated() and (allowed is None or "publickey" in allowed):
             try:
@@ -691,16 +693,55 @@ class SSHConnection(Connection):
                         break
             except Exception:
                 pass
-        if not transport.is_authenticated() and not key_path and (allowed is None or "publickey" in allowed):
-            for fname in ("id_ed25519", "autochemy_ed25519", "id_ecdsa", "id_rsa"):
-                path = os.path.expanduser(f"~/.ssh/{fname}")
-                if os.path.isfile(path):
+        if not transport.is_authenticated() and (allowed is None or "publickey" in allowed):
+            ssh_dir = os.path.expanduser("~/.ssh")
+            cand_paths: List[str] = []
+            for fname in ("id_ed25519", "autochemy_ed25519"):
+                p_cand = os.path.join(ssh_dir, fname)
+                if os.path.isfile(p_cand):
+                    cand_paths.append(p_cand)
+            extra_pub_stems: List[str] = []
+            if os.path.isdir(ssh_dir):
+                try:
+                    for fname in sorted(os.listdir(ssh_dir)):
+                        if not fname.endswith(".pub"):
+                            continue
+                        stem = fname[:-4]
+                        if stem in ("id_ed25519", "autochemy_ed25519", "id_ecdsa", "id_rsa"):
+                            continue
+                        if os.path.isfile(os.path.join(ssh_dir, stem)):
+                            extra_pub_stems.append(stem)
+                except OSError:
+                    pass
+            for stem in extra_pub_stems:
+                if "ed25519" in stem.lower():
+                    cand_paths.append(os.path.join(ssh_dir, stem))
+            for fname in ("id_ecdsa", "id_rsa"):
+                p_cand = os.path.join(ssh_dir, fname)
+                if os.path.isfile(p_cand):
+                    cand_paths.append(p_cand)
+            for stem in extra_pub_stems:
+                if "ed25519" not in stem.lower():
+                    cand_paths.append(os.path.join(ssh_dir, stem))
+            key_classes = [getattr(paramiko, n) for n in
+                           ("Ed25519Key", "ECDSAKey", "RSAKey", "DSSKey") if hasattr(paramiko, n)]
+            for path in cand_paths:
+                abs_p = os.path.abspath(path)
+                if abs_p in tried_paths:
+                    continue
+                tried_paths.add(abs_p)
+                pkey = None
+                for cls in key_classes:
                     try:
-                        try_key(self._load_key(path))
-                    except HPCError:
-                        continue
-                    if transport.is_authenticated() or allowed:
+                        pkey = cls.from_private_key_file(path, password=None)
                         break
+                    except Exception:
+                        continue
+                if pkey is None:
+                    continue
+                try_key(pkey)
+                if transport.is_authenticated() or allowed:
+                    break
 
         if transport.is_authenticated():
             return

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import fnmatch
 import getpass
+import glob
 import json
 import os
 import posixpath
@@ -242,7 +243,7 @@ def read_public_key_text(key_path: str) -> str:
 
 
 def discover_local_ssh_keys(ssh_dir: Optional[str] = None) -> List[dict]:
-    """Discover local OpenSSH private/public key pairs inside ~/.ssh."""
+    """Discover local OpenSSH private/public key pairs inside ~/.ssh (Ed25519 first)."""
     root = os.path.expanduser(ssh_dir) if ssh_dir else _default_ssh_dir()
     if not os.path.isdir(root):
         return []
@@ -250,27 +251,39 @@ def discover_local_ssh_keys(ssh_dir: Optional[str] = None) -> List[dict]:
     ordered_names: List[str] = []
     seen = set()
 
-    for name in _PRIORITY_KEY_NAMES:
-        cand = os.path.join(root, name)
-        if os.path.isfile(cand):
-            ordered_names.append(name)
-            seen.add(name)
-
     try:
         entries = sorted(os.listdir(root))
     except OSError:
         entries = []
 
+    pub_stems: List[str] = []
     for fname in entries:
         if not fname.endswith(".pub"):
             continue
         stem = fname[:-4]
-        if not stem or stem in seen or stem in _IGNORE_KEY_FILENAMES:
+        if not stem or stem in _IGNORE_KEY_FILENAMES:
             continue
-        priv = os.path.join(root, stem)
-        if os.path.isfile(priv):
-            ordered_names.append(stem)
-            seen.add(stem)
+        if os.path.isfile(os.path.join(root, stem)):
+            pub_stems.append(stem)
+
+    def _add_name(nm: str) -> None:
+        if nm and nm not in seen and os.path.isfile(os.path.join(root, nm)):
+            ordered_names.append(nm)
+            seen.add(nm)
+
+    # 1) Default Ed25519 keys
+    _add_name("id_ed25519")
+    _add_name("autochemy_ed25519")
+    # 2) Custom *ed25519* keys paired with .pub (e.g. id_ed25519_theochem)
+    for stem in pub_stems:
+        if "ed25519" in stem.lower():
+            _add_name(stem)
+    # 3) Standard ECDSA / RSA fallbacks
+    _add_name("id_ecdsa")
+    _add_name("id_rsa")
+    # 4) Any remaining <stem>.pub pairs
+    for stem in pub_stems:
+        _add_name(stem)
 
     keys: List[dict] = []
     for name in ordered_names:
@@ -435,16 +448,43 @@ def _is_wildcard_or_git_host(alias: str, hostname: str) -> bool:
     return False
 
 
-def parse_ssh_config_hosts(ssh_dir: Optional[str] = None) -> List[SSHHostEntry]:
-    """Parse concrete hosts from ~/.ssh/config, skipping wildcards and git hosts."""
-    root = os.path.expanduser(ssh_dir) if ssh_dir else _default_ssh_dir()
-    cfg_path = os.path.join(root, "config")
-    if not os.path.isfile(cfg_path):
+def _read_ssh_config_lines(cfg_path: str, root: str, visited: set) -> List[str]:
+    real = os.path.realpath(cfg_path)
+    if real in visited or not os.path.isfile(cfg_path):
         return []
+    visited.add(real)
     try:
         with open(cfg_path, "r", encoding="utf-8", errors="replace") as fh:
-            lines = fh.readlines()
+            raw_lines = fh.readlines()
     except OSError:
+        return []
+
+    expanded: List[str] = []
+    for line in raw_lines:
+        parsed = _split_ssh_config_line(line)
+        if parsed is not None and parsed[0] == "include":
+            try:
+                pats = shlex.split(parsed[1])
+            except ValueError:
+                pats = parsed[1].split()
+            for pat in pats:
+                full_pat = os.path.expanduser(pat)
+                if not os.path.isabs(full_pat):
+                    full_pat = os.path.join(root, full_pat)
+                for match in sorted(glob.glob(full_pat)):
+                    if os.path.isfile(match):
+                        expanded.extend(_read_ssh_config_lines(match, root, visited))
+            continue
+        expanded.append(line)
+    return expanded
+
+
+def parse_ssh_config_hosts(ssh_dir: Optional[str] = None) -> List[SSHHostEntry]:
+    """Parse concrete hosts from ~/.ssh/config (including Include files)."""
+    root = os.path.expanduser(ssh_dir) if ssh_dir else _default_ssh_dir()
+    cfg_path = os.path.join(root, "config")
+    lines = _read_ssh_config_lines(cfg_path, root, set())
+    if not lines:
         return []
 
     blocks: List[Tuple[List[str], Dict[str, str]]] = []
@@ -511,6 +551,316 @@ def parse_ssh_config_hosts(ssh_dir: Optional[str] = None) -> List[SSHHostEntry]:
                 proxy_jump=proxy_jump,
             ))
     return results
+
+
+# --------------------------------------------------------------------------
+# Shell Alias / History, known_hosts, and Smart Key Matching
+# --------------------------------------------------------------------------
+
+_GENERIC_HOST_TOKENS = {
+    "login", "ssh", "hpc", "cluster", "node", "gate", "gateway", "head",
+    "com", "edu", "org", "net", "gov", "de", "ac", "in", "uk", "fr", "ch",
+    "us", "www", "server", "remote", "host",
+}
+
+
+def _is_ignored_discovered_host(host: str) -> bool:
+    low = (host or "").strip().lower().strip("[]")
+    if not low:
+        return True
+    if low in _SKIP_GIT_HOSTS or low in ("localhost", "::1") or low.startswith("127."):
+        return True
+    if any(ch in low for ch in ("*", "?", "!", "$", "{", "}", "'", '"', ";", "|", "&", "<", ">")):
+        return True
+    return False
+
+
+def _extract_ssh_cmd_target(
+    cmd: str,
+    *,
+    allow_bare_host: bool = False,
+    home_dir: Optional[str] = None,
+) -> Optional[Tuple[str, str, int, str]]:
+    """Extract (username, host, port, key_path) from a single ssh/sftp/scp command."""
+    # Split chained commands (&&, ||, ;) and inspect each segment starting with ssh/sftp/scp
+    segments = re.split(r"(?:&&|\|\||;)", cmd)
+    for seg in segments:
+        seg = seg.strip()
+        if not seg:
+            continue
+        try:
+            tokens = shlex.split(seg, comments=True)
+        except ValueError:
+            tokens = seg.split()
+        if not tokens:
+            continue
+        idx = 0
+        # Skip leading env assignments or sudo
+        while idx < len(tokens) and (tokens[idx] == "sudo" or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[idx])):
+            idx += 1
+        if idx >= len(tokens):
+            continue
+        prog = os.path.basename(tokens[idx]).lower()
+        if prog not in ("ssh", "sftp", "scp"):
+            continue
+        args = tokens[idx + 1:]
+
+        port = 22
+        key_path = ""
+        target = ""
+        i = 0
+        # Options that consume an argument in ssh/sftp/scp
+        opts_with_arg = set("bcDEeFIiJLlmOopQRSWwP")
+        while i < len(args):
+            tok = args[i]
+            if tok == "--":
+                i += 1
+                break
+            if tok in ("-p", "-P") and i + 1 < len(args):
+                try:
+                    p_val = int(args[i + 1])
+                    if 1 <= p_val <= 65535:
+                        port = p_val
+                except ValueError:
+                    pass
+                i += 2
+                continue
+            if tok == "-i" and i + 1 < len(args):
+                kp = args[i + 1]
+                if kp.startswith("~/") and home_dir:
+                    kp = os.path.join(home_dir, kp[2:])
+                elif kp.startswith("~"):
+                    kp = os.path.expanduser(kp)
+                key_path = kp
+                i += 2
+                continue
+            if tok.startswith("-") and len(tok) > 1:
+                if len(tok) == 2 and tok[1] in opts_with_arg:
+                    i += 2
+                else:
+                    i += 1
+                continue
+            # Positional token
+            if prog == "scp":
+                m_scp = re.match(r"^([A-Za-z0-9._-]+)@([A-Za-z0-9._-]+):", tok)
+                if m_scp:
+                    user, host = m_scp.group(1), m_scp.group(2)
+                    if not _is_ignored_discovered_host(host) and (allow_bare_host or "." in host):
+                        return user, host, port, key_path
+                i += 1
+                continue
+            target = tok
+            break
+
+        if not target:
+            continue
+        if "@" in target:
+            user, host = target.split("@", 1)
+            host = host.split(":", 1)[0] if prog == "sftp" else host
+            if not user or not host:
+                continue
+            if any(ch in user for ch in ("$", "{", "}", "*", "?")):
+                continue
+            if _is_ignored_discovered_host(host):
+                continue
+            if not allow_bare_host and "." not in host:
+                continue
+            if not re.fullmatch(r"[A-Za-z0-9._-]+", host) or not re.fullmatch(r"[A-Za-z0-9._-]+", user):
+                continue
+            return user, host, port, key_path
+    return None
+
+
+def parse_shell_ssh_hosts(home_dir: Optional[str] = None) -> List[SSHHostEntry]:
+    """Discover SSH hosts from shell RC aliases and zsh/bash/fish history files."""
+    home = os.path.expanduser(home_dir) if home_dir else os.path.expanduser("~")
+    if not os.path.isdir(home):
+        return []
+
+    by_key: Dict[Tuple[str, str, int], SSHHostEntry] = {}
+    order: List[Tuple[str, str, int]] = []
+
+    def _record(name: str, host: str, user: str, port: int, key_path: str, source: str) -> None:
+        k = (host.lower(), user, int(port or 22))
+        existing = by_key.get(k)
+        if existing is None:
+            by_key[k] = SSHHostEntry(
+                name=name or host,
+                host=host,
+                username=user,
+                port=port,
+                key_path=key_path,
+                remote_dir="~",
+                passwordless_verified=False,
+                source=source,
+            )
+            order.append(k)
+            return
+        # Prefer explicit alias names and explicit -i keys
+        if source == "shell_alias" and existing.source != "shell_alias":
+            existing.name = name or existing.name
+            existing.source = "shell_alias"
+        if key_path and not existing.key_path:
+            existing.key_path = key_path
+
+    # 1) Shell aliases in RC files
+    alias_re = re.compile(r"""^\s*alias\s+([A-Za-z0-9._-]+)\s*=\s*(.+)$""")
+    for rc_name in (".zshrc", ".zprofile", ".bashrc", ".bash_profile", ".profile"):
+        rc_path = os.path.join(home, rc_name)
+        if not os.path.isfile(rc_path):
+            continue
+        try:
+            with open(rc_path, "r", encoding="utf-8", errors="replace") as fh:
+                lines = fh.readlines()
+        except OSError:
+            continue
+        for line in lines:
+            if line.lstrip().startswith("#") or "ssh" not in line and "sftp" not in line:
+                continue
+            m = alias_re.match(line)
+            if not m:
+                continue
+            alias_name = m.group(1).strip()
+            val = m.group(2).strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                val = val[1:-1]
+            parsed = _extract_ssh_cmd_target(val, allow_bare_host=True, home_dir=home)
+            if parsed is not None:
+                user, host, port, kp = parsed
+                _record(alias_name, host, user, port, kp, "shell_alias")
+
+    # 2) Shell history files (most recent entries last -> iterate reversed so latest wins)
+    hist_files = (
+        os.path.join(home, ".zsh_history"),
+        os.path.join(home, ".bash_history"),
+        os.path.join(home, ".local", "share", "fish", "fish_history"),
+    )
+    for hpath in hist_files:
+        if not os.path.isfile(hpath):
+            continue
+        try:
+            with open(hpath, "rb") as fh:
+                raw_text = fh.read().decode("utf-8", errors="ignore")
+        except OSError:
+            continue
+        is_fish = hpath.endswith("fish_history")
+        for line in reversed(raw_text.splitlines()):
+            if is_fish:
+                s = line.lstrip()
+                if not s.startswith("- cmd:"):
+                    continue
+                cmd = s[6:].strip()
+            else:
+                cmd = line.strip()
+                if cmd.startswith(": ") and ";" in cmd:
+                    cmd = cmd.split(";", 1)[1].strip()
+            if not cmd or ("ssh" not in cmd and "sftp" not in cmd and "scp" not in cmd):
+                continue
+            parsed = _extract_ssh_cmd_target(cmd, allow_bare_host=False, home_dir=home)
+            if parsed is not None:
+                user, host, port, kp = parsed
+                _record(host, host, user, port, kp, "shell_history")
+
+    return [by_key[k] for k in order]
+
+
+def parse_known_hosts(
+    ssh_dir: Optional[str] = None,
+    extra_known_hosts: Optional[str] = None,
+) -> List[SSHHostEntry]:
+    """Parse plain hostnames and [host]:port entries from known_hosts files."""
+    root = os.path.expanduser(ssh_dir) if ssh_dir else _default_ssh_dir()
+    files = [os.path.join(root, "known_hosts")]
+    if extra_known_hosts:
+        files.append(os.path.expanduser(extra_known_hosts))
+
+    default_user = _local_username()
+    seen = set()
+    results: List[SSHHostEntry] = []
+
+    for fpath in files:
+        if not os.path.isfile(fpath):
+            continue
+        try:
+            with open(fpath, "r", encoding="utf-8", errors="replace") as fh:
+                lines = fh.readlines()
+        except OSError:
+            continue
+        for line in lines:
+            raw = line.strip()
+            if not raw or raw.startswith("#") or raw.startswith("|") or raw.startswith("@"):
+                continue
+            host_field = raw.split(None, 1)[0]
+            for tok in host_field.split(","):
+                tok = tok.strip()
+                if not tok or tok.startswith("|"):
+                    continue
+                port = 22
+                host = tok
+                m_port = re.match(r"^\[([^\]]+)\]:(\d+)$", tok)
+                if m_port:
+                    host = m_port.group(1).strip()
+                    try:
+                        port = int(m_port.group(2))
+                    except ValueError:
+                        port = 22
+                if _is_ignored_discovered_host(host):
+                    continue
+                key = (host.lower(), port)
+                if key in seen:
+                    continue
+                seen.add(key)
+                results.append(SSHHostEntry(
+                    name=host,
+                    host=host,
+                    username=default_user,
+                    port=port,
+                    key_path="",
+                    remote_dir="~",
+                    passwordless_verified=False,
+                    source="known_hosts",
+                ))
+    return results
+
+
+def _match_key_for_host(host: str, username: str, keys: Sequence[dict]) -> str:
+    """Pair a custom-named SSH key (e.g. id_ed25519_theochem) with a matching host."""
+    if not host or not keys:
+        return ""
+    tokens = [
+        t for t in re.split(r"[.\-_]+", host.lower())
+        if len(t) >= 3 and t not in _GENERIC_HOST_TOKENS
+    ]
+    if not tokens:
+        return ""
+
+    best_score = 0
+    best_is_ed = False
+    best_path = ""
+
+    for k in keys:
+        name_low = str(k.get("name") or "").lower()
+        pub_text = str(k.get("public_key_text") or "")
+        pub_parts = pub_text.split(None, 2)
+        comment_low = pub_parts[2].lower() if len(pub_parts) >= 3 else ""
+        haystack_tokens = set(re.split(r"[^a-z0-9]+", f"{name_low} {comment_low}"))
+        haystack_str = f"{name_low} {comment_low}"
+
+        score = 0
+        for tok in tokens:
+            if tok in haystack_tokens:
+                score += 3
+            elif len(tok) >= 4 and tok in haystack_str:
+                score += 2
+        if score <= 0:
+            continue
+        is_ed = "ed25519" in str(k.get("key_type") or "").lower() or "ed25519" in name_low
+        if score > best_score or (score == best_score and is_ed and not best_is_ed):
+            best_score = score
+            best_is_ed = is_ed
+            best_path = str(k.get("private_path") or "")
+
+    return best_path
 
 
 def upsert_ssh_config_entry(entry: SSHHostEntry, ssh_dir: Optional[str] = None) -> str:
@@ -583,8 +933,13 @@ class SSHHostStore:
         self.default_key_path: str = ""
         self.last_dialog_location: str = "local"
         self.last_remote_dirs: Dict[str, str] = {}
+        self.ignored_hosts: set[str] = set()
         self.hosts: Dict[str, SSHHostEntry] = {}
         self.load()
+
+    @staticmethod
+    def _ignore_key(host: str, username: str, port: int) -> str:
+        return f"{(username or '').strip()}@{(host or '').strip().lower()}:{int(port or 22)}"
 
     def load(self) -> None:
         with self._lock:
@@ -596,6 +951,8 @@ class SSHHostStore:
             self.last_dialog_location = str(raw.get("last_dialog_location") or "local").strip() or "local"
             lrd = raw.get("last_remote_dirs", {})
             self.last_remote_dirs = {str(k): str(v) for k, v in lrd.items()} if isinstance(lrd, dict) else {}
+            ign = raw.get("ignored_hosts", [])
+            self.ignored_hosts = {str(x) for x in ign if x} if isinstance(ign, list) else set()
             self.hosts = {}
             hosts_raw = raw.get("hosts", {})
             if isinstance(hosts_raw, dict):
@@ -615,9 +972,20 @@ class SSHHostStore:
                 "default_key_path": self.default_key_path,
                 "last_dialog_location": self.last_dialog_location,
                 "last_remote_dirs": dict(self.last_remote_dirs),
+                "ignored_hosts": sorted(self.ignored_hosts),
                 "hosts": {n: e.to_dict() for n, e in sorted(self.hosts.items())},
             }
             hb._atomic_write_json(self.path, payload)
+
+    def ignore_host(self, entry: SSHHostEntry) -> None:
+        with self._lock:
+            self.ignored_hosts.add(self._ignore_key(entry.host, entry.username, entry.port))
+            self.save()
+
+    def clear_ignored_hosts(self) -> None:
+        with self._lock:
+            self.ignored_hosts.clear()
+            self.save()
 
     def upsert_host(self, entry: SSHHostEntry, old_name: Optional[str] = None) -> None:
         if not entry.name.strip():
@@ -663,18 +1031,30 @@ class SSHHostStore:
         self,
         include_ssh_config: bool = True,
         include_job_manager: bool = True,
+        include_shell_history: bool = True,
+        include_known_hosts: bool = True,
         ssh_dir: Optional[str] = None,
+        home_dir: Optional[str] = None,
         hpc_profiles_path: Optional[str] = None,
     ) -> List[SSHHostEntry]:
-        """Merge saved AutoChemy hosts, Job Manager SSH profiles, and ~/.ssh/config hosts."""
+        """Merge saved AutoChemy hosts, Job Manager profiles, ~/.ssh/config, shell history, and known_hosts."""
         with self._lock:
+            local_keys = discover_local_ssh_keys(ssh_dir)
             merged: List[SSHHostEntry] = []
             seen: Dict[Tuple[str, str, int], SSHHostEntry] = {}
+            seen_host_port: set[Tuple[str, int]] = set()
 
-            def _add(cand: SSHHostEntry) -> None:
-                key = (cand.host.strip().lower(), cand.username.strip(), int(cand.port or 22))
-                if not key[0]:
+            def _add(cand: SSHHostEntry, *, is_saved: bool = False, skip_if_host_port_seen: bool = False) -> None:
+                host_l = cand.host.strip().lower()
+                user_s = cand.username.strip()
+                port_i = int(cand.port or 22)
+                if not host_l:
                     return
+                if not is_saved and self._ignore_key(host_l, user_s, port_i) in self.ignored_hosts:
+                    return
+                if skip_if_host_port_seen and (host_l, port_i) in seen_host_port:
+                    return
+                key = (host_l, user_s, port_i)
                 if key in seen:
                     existing = seen[key]
                     if not existing.key_path and cand.key_path:
@@ -686,12 +1066,17 @@ class SSHHostStore:
                         existing.proxy_jump = cand.proxy_jump
                     return
                 copy_entry = SSHHostEntry.from_dict(cand.to_dict())
+                if not copy_entry.key_path:
+                    matched = _match_key_for_host(copy_entry.host, copy_entry.username, local_keys)
+                    if matched:
+                        copy_entry.key_path = matched
                 seen[key] = copy_entry
+                seen_host_port.add((host_l, port_i))
                 merged.append(copy_entry)
 
             # 1) Saved AutoChemy SSH hosts
             for entry in sorted(self.hosts.values(), key=lambda e: e.name.lower()):
-                _add(entry)
+                _add(entry, is_saved=True)
 
             # 2) Job Manager SSH profiles
             if include_job_manager:
@@ -714,22 +1099,38 @@ class SSHHostStore:
                 except Exception:
                     pass
 
-            # 3) ~/.ssh/config hosts
+            # 3) ~/.ssh/config hosts (including Include directives)
             if include_ssh_config:
                 for entry in parse_ssh_config_hosts(ssh_dir):
                     _add(entry)
+
+            # 4) Shell RC aliases & history (skip real ~ when caller passed isolated ssh_dir without home_dir)
+            if include_shell_history and (home_dir is not None or ssh_dir is None):
+                for entry in parse_shell_ssh_hosts(home_dir):
+                    _add(entry)
+
+            # 5) ~/.ssh/known_hosts (only fill hosts not already seen from higher-priority sources)
+            if include_known_hosts:
+                extra_kh = hb.KNOWN_HOSTS_PATH if ssh_dir is None else None
+                for entry in parse_known_hosts(ssh_dir, extra_known_hosts=extra_kh):
+                    _add(entry, skip_if_host_port_seen=True)
 
             return merged
 
     def has_remote_access_available(
         self,
         ssh_dir: Optional[str] = None,
+        home_dir: Optional[str] = None,
         hpc_profiles_path: Optional[str] = None,
     ) -> bool:
         """Return True if remote SSH file browsing should be offered in file dialogs."""
         if not self.enable_remote_dialogs:
             return False
-        hosts = self.all_hosts(ssh_dir=ssh_dir, hpc_profiles_path=hpc_profiles_path)
+        hosts = self.all_hosts(
+            ssh_dir=ssh_dir,
+            home_dir=home_dir,
+            hpc_profiles_path=hpc_profiles_path,
+        )
         if not hosts:
             return False
         if any(h.passwordless_verified or h.source in ("autochemy", "job_manager") for h in hosts):

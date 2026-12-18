@@ -374,6 +374,10 @@ class SSHSetupDialog(tk.Toplevel):
             side=tk.LEFT, padx=(0, 6)
         )
         ttk.Button(hbtns, text="Remove", command=self._remove_selected_host).pack(side=tk.LEFT, padx=(0, 6))
+        self.btn_restore_hidden = ttk.Button(
+            hbtns, text="Restore Hidden", command=self._restore_hidden_hosts
+        )
+        self.btn_restore_hidden.pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(hbtns, text="Rescan ~/.ssh", command=self._rescan_all).pack(side=tk.RIGHT)
 
         # Bottom status + Close
@@ -668,6 +672,12 @@ class SSHSetupDialog(tk.Toplevel):
                 iid=iid,
                 values=(entry.name, entry.display_target(), key_lbl, entry.source, st),
             )
+        if hasattr(self, "btn_restore_hidden"):
+            n_hidden = len(self.store.ignored_hosts)
+            self.btn_restore_hidden.configure(
+                text=f"Restore Hidden ({n_hidden})" if n_hidden else "Restore Hidden",
+                state=tk.NORMAL if n_hidden else tk.DISABLED,
+            )
 
     def _selected_tree_host(self) -> Optional[skm.SSHHostEntry]:
         sel = self.hosts_tree.selection()
@@ -761,12 +771,16 @@ class SSHSetupDialog(tk.Toplevel):
         if entry is None:
             return
         if entry.name not in self.store.hosts:
-            messagebox.showinfo(
-                "Detected Host",
-                f"'{entry.name}' was detected from {entry.source}. "
-                "Remove it in Job Manager or ~/.ssh/config.",
+            if messagebox.askyesno(
+                "Hide Auto-Detected Host",
+                f"Hide auto-detected host '{entry.name}' ({entry.display_target()}) from AutoChemy?",
                 parent=self,
-            )
+            ):
+                self.pool.drop(entry.name)
+                self.store.ignore_host(entry)
+                self._refresh_hosts_tree()
+                self._notify_changed()
+                self.v_status.set(f"Hidden '{entry.name}'. Click 'Restore Hidden' to show it again.")
             return
         if messagebox.askyesno("Remove SSH Host", f"Remove saved host '{entry.name}'?", parent=self):
             self.pool.drop(entry.name)
@@ -775,11 +789,22 @@ class SSHSetupDialog(tk.Toplevel):
             self._notify_changed()
             self.v_status.set(f"Removed '{entry.name}'.")
 
+    def _restore_hidden_hosts(self) -> None:
+        count = len(self.store.ignored_hosts)
+        self.store.clear_ignored_hosts()
+        self._refresh_hosts_tree()
+        self._notify_changed()
+        self.v_status.set(f"Restored {count} hidden SSH host(s).")
+
     def _rescan_all(self) -> None:
         self._refresh_keys()
         self._refresh_hosts_tree()
         self._notify_changed()
-        self.v_status.set("Rescanned ~/.ssh keys and hosts.")
+        n_hidden = len(self.store.ignored_hosts)
+        if n_hidden:
+            self.v_status.set(f"Rescanned ~/.ssh keys and hosts ({n_hidden} hidden).")
+        else:
+            self.v_status.set("Rescanned ~/.ssh keys and hosts.")
 
 
 # --------------------------------------------------------------------------
