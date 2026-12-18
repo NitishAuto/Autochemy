@@ -79,6 +79,14 @@ class SoftwareManager:
                 for value in ("CYLview26", "CYLview20", "CYLview", "cylview26", "cylview20", "cylview"):
                     _add(value)
 
+        if "reshiki" in base:
+            if os.name == "nt":
+                for value in ("ReShiki.exe", "reshiki.exe"):
+                    _add(value)
+            else:
+                for value in ("ReShiki", "reshiki"):
+                    _add(value)
+
         return names
 
     @staticmethod
@@ -276,6 +284,7 @@ class SoftwareManager:
             "vmd": ["VMD", "vmd"],
             "chimera": ["Chimera", "ChimeraX"],
             "jmol": ["jmol", "Jmol"],
+            "reshiki": ["ReShiki", "reshiki"],
             "orca": ["orca", "ORCA"],
             "xtb": ["xtb", "xTB"],
             "crest": ["crest", "CREST"],
@@ -317,6 +326,7 @@ class SoftwareManager:
             "/usr/local/bin",
             "/usr/bin",
             os.path.expanduser("~/.local/bin"),
+            os.path.expanduser("~/.cargo/bin"),
             os.path.expanduser("~/miniforge3/bin"),
             os.path.expanduser("~/mambaforge/bin"),
             os.path.expanduser("~/miniconda3/bin"),
@@ -363,6 +373,26 @@ class SoftwareManager:
             if found:
                 return found
         return SoftwareManager.auto_detect_path("CYLview")
+
+    @staticmethod
+    def get_reshiki_path():
+        """Return saved or auto-detected ReShiki executable path, or None."""
+        for candidate in ("ReShiki", "reshiki"):
+            found = SoftwareManager.get_software_path(candidate)
+            if found:
+                return found
+        return SoftwareManager.auto_detect_path("ReShiki")
+
+    @staticmethod
+    def set_reshiki_path(path):
+        """Save or update custom ReShiki path in software_paths.json."""
+        cleaned = SoftwareManager._clean_path(path)
+        if not cleaned:
+            return None
+        items = [s for s in SoftwareManager.load_software() if (s.get("name") or "").strip().lower() != "reshiki"]
+        items.append({"name": "ReShiki", "type": "Visualization", "path": cleaned})
+        SoftwareManager.save_software(items)
+        return SoftwareManager.resolve_launchable_path(cleaned, "ReShiki") or cleaned
 
 
 class SoftwarePathDialog(tk.Toplevel):

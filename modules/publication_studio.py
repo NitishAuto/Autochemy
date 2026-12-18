@@ -24,6 +24,7 @@ from PIL import Image, ImageDraw, ImageTk
 from modules import app_theme
 from modules.base_module import BaseModule
 from modules import cylview_bridge
+from modules.chemdraw_2d_tab import ChemDraw2DTab
 from modules.glb_exporter import (
     export_scene_to_glb,
     export_trajectory_to_glb,
@@ -435,22 +436,54 @@ class PublicationStudioModule(BaseModule):
             return
         self._unbind_shortcuts()
 
+        def _is_text_input(widget) -> bool:
+            return isinstance(widget, (tk.Entry, ttk.Entry, tk.Text, ttk.Spinbox))
+
         def _handle_undo(ev):
-            if not self.is_active:
+            if not self.is_active or _is_text_input(ev.widget):
                 return None
-            if isinstance(ev.widget, (tk.Entry, ttk.Entry, tk.Text)):
+            if self._active_hub_tab == "pes_2d" and hasattr(self, "chemdraw_tab"):
+                if self.chemdraw_tab.undo():
+                    return "break"
                 return None
             if self.undo():
                 return "break"
             return None
 
         def _handle_redo(ev):
-            if not self.is_active:
+            if not self.is_active or _is_text_input(ev.widget):
                 return None
-            if isinstance(ev.widget, (tk.Entry, ttk.Entry, tk.Text)):
+            if self._active_hub_tab == "pes_2d" and hasattr(self, "chemdraw_tab"):
+                if self.chemdraw_tab.redo():
+                    return "break"
                 return None
             if self.redo():
                 return "break"
+            return None
+
+        def _handle_copy(ev):
+            if not self.is_active or _is_text_input(ev.widget):
+                return None
+            if self._active_hub_tab == "pes_2d" and hasattr(self, "chemdraw_tab"):
+                self.chemdraw_tab.copy_active_to_ppt()
+                return "break"
+            return None
+
+        def _handle_paste(ev):
+            if not self.is_active or _is_text_input(ev.widget):
+                return None
+            if self._active_hub_tab == "pes_2d" and hasattr(self, "chemdraw_tab"):
+                self.chemdraw_tab.paste_from_ppt_or_clipboard()
+                return "break"
+            return None
+
+        def _handle_delete(ev):
+            if not self.is_active or _is_text_input(ev.widget):
+                return None
+            if self._active_hub_tab == "pes_2d" and hasattr(self, "chemdraw_tab"):
+                if self.chemdraw_tab.view_mode == "slide":
+                    self.chemdraw_tab.delete_selected_slide_item()
+                    return "break"
             return None
 
         undo_seqs = ("<Command-z>", "<Control-z>")
@@ -464,6 +497,16 @@ class PublicationStudioModule(BaseModule):
         for seq in redo_seqs:
             try:
                 top.bind(seq, _handle_redo, add="+")
+                self._shortcut_bindings.append(seq)
+            except tk.TclError:
+                pass
+        for seq, fn in (
+            ("<Command-c>", _handle_copy), ("<Control-c>", _handle_copy),
+            ("<Command-v>", _handle_paste), ("<Control-v>", _handle_paste),
+            ("<Delete>", _handle_delete), ("<BackSpace>", _handle_delete),
+        ):
+            try:
+                top.bind(seq, fn, add="+")
                 self._shortcut_bindings.append(seq)
             except tk.TclError:
                 pass
@@ -514,7 +557,7 @@ class PublicationStudioModule(BaseModule):
         self._hub_buttons: dict[str, ttk.Button] = {}
         for key, title in (
             ("3d", "3D Molecular Figures"),
-            ("pes_2d", "PES & 2D Schemes"),
+            ("pes_2d", "2D ChemDraw & Slide"),
         ):
             btn = ttk.Button(
                 tab_strip,
@@ -549,14 +592,15 @@ class PublicationStudioModule(BaseModule):
         self._hub_body.pack(fill=tk.BOTH, expand=True)
 
         self._view_3d = ttk.Frame(self._hub_body)
-        self._view_pes = self._build_placeholder_view(
-            "PES & 2D Schemes (Coming in Phase 3)",
-            "Future Publication Studio tool: embed ACS-1996 ChemDraw-style 2D SVG "
-            "structures directly onto Potential Energy Surface plots with automatic "
-            "non-overlapping callouts.",
-        )
+        self._view_pes = ttk.Frame(self._hub_body)
 
         self._build_3d_workspace(self._view_3d)
+        self.chemdraw_tab = ChemDraw2DTab(
+            self._view_pes,
+            studio=self,
+            scroll_h_cls=_HScrollStrip,
+            scroll_v_cls=_ScrollableFrame,
+        )
         self._switch_hub_tab("3d")
 
         # Footer Attribution & Engine Strip
@@ -606,6 +650,8 @@ class PublicationStudioModule(BaseModule):
         target.pack(fill=tk.BOTH, expand=True)
         for k, btn in self._hub_buttons.items():
             btn.state(["pressed"] if k == tab_key else ["!pressed"])
+        if tab_key == "pes_2d" and hasattr(self, "chemdraw_tab"):
+            self.chemdraw_tab.ensure_initial_sync()
 
     def _build_3d_workspace(self, parent: ttk.Frame) -> None:
         paned = ttk.PanedWindow(parent, orient=tk.HORIZONTAL)
@@ -2717,6 +2763,8 @@ class PublicationStudioModule(BaseModule):
             if sc.winfo_exists():
                 sc.set_bg(bg_main)
         self._apply_listbox_theme()
+        if hasattr(self, "chemdraw_tab"):
+            self.chemdraw_tab.apply_app_theme(ctx)
         if hasattr(self, "canvas") and self.canvas.winfo_exists():
             edge = "#334155" if self._is_dark else "#cbd5e1"
             bg = "#0f172a" if self._is_dark else "#ffffff"

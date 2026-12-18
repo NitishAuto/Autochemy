@@ -57,8 +57,27 @@ AUTOCHEMY_CREDITS = {
     ),
 }
 
+RESHIKI_CREDITS = {
+    "key": "reshiki",
+    "name": "ReShiki — Open-Source Chemical Structure Editor",
+    "author": "Ryuichi Shimogawa (MIT / Apache-2.0)",
+    "url": "https://reshiki.com",
+    "acs": (
+        "Shimogawa, R. ReShiki: Open-Source Chemical Structure Editor "
+        "(https://reshiki.com; https://github.com/Ameyanagi/ReShiki)."
+    ),
+    "bibtex": (
+        "@software{reshiki,\n"
+        "  author = {Shimogawa, Ryuichi},\n"
+        "  title = {{ReShiki: Publication-Quality Chemical Structure Editor}},\n"
+        "  url = {https://github.com/Ameyanagi/ReShiki}\n"
+        "}"
+    ),
+}
+
 _CREDIT_REGISTRY = {
     "cylview": CYLVIEW_CREDITS,
+    "reshiki": RESHIKI_CREDITS,
     "autochemy": AUTOCHEMY_CREDITS,
 }
 
@@ -372,14 +391,14 @@ def launch_cylview(
     return True
 
 
-def show_publication_citations_dialog(parent=None, active_tools=("cylview", "autochemy")):
-    """Display attribution & copy-ready ACS/BibTeX citations for CYLview and AutoChemy."""
+def show_publication_citations_dialog(parent=None, active_tools=("cylview", "reshiki", "autochemy")):
+    """Display attribution & copy-ready ACS/BibTeX citations for CYLview, ReShiki, and AutoChemy."""
     import tkinter as tk
     from tkinter import ttk
 
     win = tk.Toplevel(parent)
     win.title("Publication Studio — Credits & Citations")
-    win.geometry("680x440")
+    win.geometry("680x560")
     win.minsize(580, 360)
     if parent is not None:
         try:
