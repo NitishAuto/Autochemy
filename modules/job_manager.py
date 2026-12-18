@@ -475,6 +475,15 @@ class JobManagerModule(BaseModule):
         self.pool.drop(prof.name)
         self.profiles.delete(prof.name)
         self._reload_profiles()
+        self._notify_app_ssh_changed()
+
+    def _notify_app_ssh_changed(self):
+        try:
+            app = getattr(self.main_frame.winfo_toplevel(), "_orca_app", None)
+            if app is not None and hasattr(app, "_refresh_ssh_topbar"):
+                app._refresh_ssh_topbar()
+        except Exception:
+            pass
 
     def _connect_selected(self):
         prof = self._selected_profile()
@@ -1162,6 +1171,7 @@ class ProfileDialog(tk.Toplevel):
         key_row = ttk.Frame(f)
         ttk.Entry(key_row, textvariable=self.v["key_path"]).pack(side=tk.LEFT, fill=tk.X, expand=True)
         ttk.Button(key_row, text="Browse", command=self._browse_key).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(key_row, text="Setup Passwordless SSH...", command=self._open_ssh_setup).pack(side=tk.LEFT, padx=(6, 0))
         self.ssh_widgets.append(add("SSH key (optional)", key_row, "leave empty to use password/OTP"))
         sched_combo = add("Scheduler", ttk.Combobox(f, textvariable=self.v["scheduler"], state="readonly",
                                                     values=list(hb.SCHEDULERS)), "SLURM = sbatch, PBS = qsub")
@@ -1221,6 +1231,22 @@ class ProfileDialog(tk.Toplevel):
         if path:
             self.v["key_path"].set(path)
 
+    def _open_ssh_setup(self):
+        try:
+            from modules.ssh_file_dialogs import SSHSetupDialog
+            prefill = {
+                "name": self.v["name"].get().strip(),
+                "host": self.v["host"].get().strip(),
+                "username": self.v["username"].get().strip(),
+                "port": self.v["port"].get().strip() or "22",
+                "remote_dir": self.v["remote_base_dir"].get().strip() or "~",
+                "key_path": self.v["key_path"].get().strip(),
+            }
+            dlg = SSHSetupDialog(self, on_changed=self.manager._notify_app_ssh_changed, prefill=prefill)
+            self.wait_window(dlg)
+        except Exception as exc:
+            messagebox.showerror("SSH Setup", f"Could not open SSH setup:\n{exc}", parent=self)
+
     def _profile(self) -> hb.ClusterProfile:
         try:
             port = int(self.v["port"].get().strip() or "22")
@@ -1249,6 +1275,7 @@ class ProfileDialog(tk.Toplevel):
             self.manager.pool.drop(self.old_name)
         self.manager.profiles.upsert(prof, old_name=self.old_name)
         self.manager._reload_profiles(select=prof.name)
+        self.manager._notify_app_ssh_changed()
         self.destroy()
         if self.on_saved:
             self.on_saved(prof)

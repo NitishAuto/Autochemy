@@ -50,4 +50,6 @@ external_modules/xtb/crest_runs/
 AutoChemy_User_Data/hpc_known_hosts
 AutoChemy_User_Data/hpc_staging/
 AutoChemy_User_Data/native_cache/
+AutoChemy_User_Data/ssh_connections.json
+AutoChemy_User_Data/ssh_remote_cache/
 .aider*

@@ -159,6 +159,7 @@ class ORCASoftwareSuite:
         self.current_module = None
 
         self._create_ui()
+        self._install_ssh_integration()
         self._load_modules()
         startup_module = self._restore_app_session()
 
@@ -179,6 +180,27 @@ class ORCASoftwareSuite:
         top_bar.pack(fill=tk.X, padx=10, pady=(8, 4))
         top_inner = ttk.Frame(top_bar)
         top_inner.pack(fill=tk.X, expand=True)
+        self._ssh_btn = ttk.Button(
+            top_inner,
+            text="SSH / Remote",
+            command=self._open_ssh_settings,
+        )
+        self._ssh_btn.pack(side=tk.LEFT, padx=(0, 6))
+        self._remote_files_btn = ttk.Button(
+            top_inner,
+            text="Remote Files",
+            command=self._open_remote_file_browser,
+        )
+        self._remote_files_btn.pack(side=tk.LEFT, padx=(0, 8))
+        self._ssh_status_var = tk.StringVar(value="Passwordless SSH: Checking...")
+        self._ssh_status_lbl = tk.Label(
+            top_inner,
+            textvariable=self._ssh_status_var,
+            font=(app_theme.DEFAULT_FONT_FAMILY, 9),
+            bg=self._palette.get("bg_root", "#f5f5f5"),
+            fg="#64748b",
+        )
+        self._ssh_status_lbl.pack(side=tk.LEFT, padx=(0, 8))
         ttk.Frame(top_inner).pack(side=tk.LEFT, expand=True)
         self._beginner_mode_var = tk.BooleanVar(value=self.beginner_mode)
         ttk.Label(top_inner, text="Beginner").pack(side=tk.RIGHT, padx=(0, 4))
@@ -292,6 +314,7 @@ class ORCASoftwareSuite:
         self._paths_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="Paths", menu=self._paths_menu)
         self._paths_menu.add_command(label="Manage Software Paths...", command=self._manage_paths)
+        self._paths_menu.add_command(label="Passwordless SSH & Remote Files...", command=self._open_ssh_settings)
 
         self._help_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="Help", menu=self._help_menu)
@@ -443,10 +466,96 @@ class ORCASoftwareSuite:
     def _manage_paths(self):
         SoftwarePathDialog(self.root)
 
+    def _install_ssh_integration(self):
+        try:
+            from modules.ssh_file_dialogs import install_filedialog_hook
+            install_filedialog_hook(root=self.root, status_cb=self._on_ssh_transfer_status)
+        except Exception:
+            pass
+        self._refresh_ssh_topbar()
+
+    def _refresh_ssh_topbar(self):
+        try:
+            from modules import ssh_key_manager as skm
+            store = skm.get_ssh_store()
+            hosts = store.all_hosts()
+            n_hosts = len(hosts)
+            n_verified = sum(1 for h in hosts if h.passwordless_verified)
+            has_keys = bool(skm.discover_local_ssh_keys())
+            if n_hosts > 0:
+                if n_verified > 0:
+                    label = f"● SSH: {n_hosts} host{'s' if n_hosts != 1 else ''} ({n_verified} passwordless)"
+                    col = "#16a34a" if self.theme_mode == "light" else "#4ade80"
+                elif has_keys:
+                    label = f"● SSH: {n_hosts} host{'s' if n_hosts != 1 else ''} (key ready)"
+                    col = "#0284c7" if self.theme_mode == "light" else "#38bdf8"
+                else:
+                    label = f"○ SSH: {n_hosts} host{'s' if n_hosts != 1 else ''} (setup key)"
+                    col = "#b45309" if self.theme_mode == "light" else "#fbbf24"
+                btn_state = tk.NORMAL
+            else:
+                label = "Passwordless SSH: Not set up"
+                col = "#64748b" if self.theme_mode == "light" else "#94a3b8"
+                btn_state = tk.DISABLED
+            if hasattr(self, "_ssh_status_var"):
+                self._ssh_status_var.set(label)
+            if hasattr(self, "_ssh_status_lbl"):
+                self._ssh_status_lbl.configure(
+                    bg=self._palette.get("bg_root", "#f5f5f5"),
+                    fg=col,
+                )
+            if hasattr(self, "_remote_files_btn"):
+                self._remote_files_btn.configure(state=btn_state)
+        except Exception:
+            pass
+
+    def _on_ssh_transfer_status(self, msg: str):
+        def _apply():
+            if self._is_closing:
+                return
+            try:
+                if hasattr(self, "_ssh_status_var"):
+                    self._ssh_status_var.set(msg[:80])
+                self.root.after(6000, self._refresh_ssh_topbar)
+            except Exception:
+                pass
+        try:
+            self.root.after(0, _apply)
+        except Exception:
+            pass
+
+    def _open_ssh_settings(self):
+        try:
+            from modules.ssh_file_dialogs import SSHSetupDialog
+            SSHSetupDialog(self.root, on_changed=self._refresh_ssh_topbar)
+        except Exception as exc:
+            from tkinter import messagebox
+            messagebox.showerror("SSH Settings", f"Could not open SSH settings:\n{exc}", parent=self.root)
+
+    def _open_remote_file_browser(self):
+        try:
+            from modules import ssh_key_manager as skm
+            from modules.ssh_file_dialogs import SmartFileDialog
+            hosts = skm.get_ssh_store().all_hosts()
+            if not hosts:
+                self._open_ssh_settings()
+                return
+            initial_host = hosts[0].name
+            SmartFileDialog(
+                self.root,
+                mode="browse",
+                title="Remote Files (SSH)",
+                initial_host=initial_host,
+            )
+        except Exception as exc:
+            from tkinter import messagebox
+            messagebox.showerror("Remote Files", f"Could not open remote file browser:\n{exc}", parent=self.root)
+
     def _broadcast_theme(self):
         ctx = app_theme.build_context(self.theme_mode, self.editor_font_pt)
         ctx["beginner_mode"] = self.beginner_mode
         self._draw_sidebar_header()
+        self._refresh_ssh_topbar()
         for mod in self.modules.values():
             fn = getattr(mod, "apply_app_theme", None)
             if callable(fn):
@@ -809,6 +918,16 @@ class ORCASoftwareSuite:
                 pool.close_all()
             except Exception:
                 pass
+        try:
+            from modules.ssh_file_dialogs import uninstall_filedialog_hook
+            uninstall_filedialog_hook()
+        except Exception:
+            pass
+        try:
+            from modules.ssh_key_manager import get_ssh_pool
+            get_ssh_pool().close_all()
+        except Exception:
+            pass
         self.root.destroy()
 
     def _forget_last_session(self):

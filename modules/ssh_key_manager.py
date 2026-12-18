@@ -1,0 +1,1139 @@
+"""Passwordless SSH key manager, ~/.ssh/config parser, host store, and SFTP file cache.
+
+Pure backend module (no GUI code) built on top of ``modules.hpc_backend``.
+Passwords, OTP codes, and key passphrases are never written to disk.
+"""
+from __future__ import annotations
+
+import fnmatch
+import getpass
+import json
+import os
+import posixpath
+import re
+import shlex
+import shutil
+import socket
+import stat as _stat
+import subprocess
+import threading
+import time
+from dataclasses import asdict, dataclass
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
+
+from modules import hpc_backend as hb
+
+# --------------------------------------------------------------------------
+# Constants & Paths
+# --------------------------------------------------------------------------
+
+SSH_CONFIG_JSON = os.path.join(hb.USER_DATA_DIR, "ssh_connections.json")
+SSH_REMOTE_CACHE_DIR = os.path.join(hb.USER_DATA_DIR, "ssh_remote_cache")
+
+_SKIP_GIT_HOSTS = {
+    "github.com",
+    "gitlab.com",
+    "bitbucket.org",
+    "ssh.dev.azure.com",
+    "vs-ssh.visualstudio.com",
+}
+_SCRATCH_PATTERNS = ("*.tmp", "*.tmp.*", "*.scr", "*.ges", "*.gbw.tmp", "core", "core.*")
+_PRIORITY_KEY_NAMES = ("id_ed25519", "autochemy_ed25519", "id_ecdsa", "id_rsa")
+_IGNORE_KEY_FILENAMES = {
+    "config",
+    "known_hosts",
+    "known_hosts.old",
+    "authorized_keys",
+    "authorized_keys2",
+    "environment",
+    "rc",
+}
+
+
+def _default_ssh_dir() -> str:
+    return os.path.expanduser("~/.ssh")
+
+
+def _local_username() -> str:
+    try:
+        return os.environ.get("USER") or os.environ.get("USERNAME") or getpass.getuser() or ""
+    except Exception:
+        return ""
+
+
+def _safe_alias(name: str, fallback: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", (name or "").strip()).strip("-")
+    if cleaned:
+        return cleaned
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", (fallback or "server").strip()).strip("-") or "server"
+
+
+def _is_scratch_name(filename: str) -> bool:
+    low = (filename or "").lower()
+    return any(fnmatch.fnmatch(low, pat.lower()) for pat in _SCRATCH_PATTERNS)
+
+
+def _mkdir_private(path: str) -> None:
+    os.makedirs(path, exist_ok=True)
+    if os.name != "nt":
+        try:
+            os.chmod(path, 0o700)
+        except OSError:
+            pass
+
+
+def _write_file_mode(path: str, data: bytes, mode: int) -> None:
+    parent = os.path.dirname(path) or "."
+    os.makedirs(parent, exist_ok=True)
+    tmp = f"{path}.tmp-{os.getpid()}-{threading.get_ident()}"
+    if os.name != "nt":
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        try:
+            os.chmod(tmp, mode)
+        except OSError:
+            pass
+    else:
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+    os.replace(tmp, path)
+
+
+# --------------------------------------------------------------------------
+# Data Model
+# --------------------------------------------------------------------------
+
+@dataclass
+class SSHHostEntry:
+    name: str
+    host: str
+    username: str
+    port: int = 22
+    key_path: str = ""
+    remote_dir: str = "~"
+    passwordless_verified: bool = False
+    last_verified_at: float = 0.0
+    source: str = "autochemy"
+    proxy_jump: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "SSHHostEntry":
+        known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
+        clean = {k: v for k, v in (data or {}).items() if k in known}
+        entry = cls(
+            name=str(clean.get("name") or clean.get("host") or "").strip(),
+            host=str(clean.get("host") or "").strip(),
+            username=str(clean.get("username") or "").strip(),
+            port=22,
+            key_path=str(clean.get("key_path") or "").strip(),
+            remote_dir=str(clean.get("remote_dir") or "~").strip() or "~",
+            passwordless_verified=bool(clean.get("passwordless_verified", False)),
+            last_verified_at=float(clean.get("last_verified_at") or 0.0),
+            source=str(clean.get("source") or "autochemy").strip() or "autochemy",
+            proxy_jump=str(clean.get("proxy_jump") or "").strip(),
+        )
+        try:
+            entry.port = int(clean.get("port") or 22)
+        except (TypeError, ValueError):
+            entry.port = 22
+        if entry.port < 1 or entry.port > 65535:
+            entry.port = 22
+        return entry
+
+    def to_cluster_profile(self) -> hb.ClusterProfile:
+        return hb.ClusterProfile(
+            name=self.name or self.host,
+            host=self.host,
+            username=self.username,
+            port=int(self.port or 22),
+            key_path=self.key_path,
+            scheduler="SLURM",
+            remote_base_dir=self.remote_dir or "~",
+            connection="ssh",
+        )
+
+    def display_target(self) -> str:
+        base = f"{self.username}@{self.host}" if self.username else self.host
+        return f"{base}:{self.port}" if int(self.port or 22) != 22 else base
+
+
+# --------------------------------------------------------------------------
+# Local SSH Key Discovery & Ed25519 Keypair Generation
+# --------------------------------------------------------------------------
+
+def _load_paramiko_key_no_pass(path: str):
+    """Attempt to load an unencrypted private key via paramiko; return (pkey, has_passphrase)."""
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+            head = fh.read(2048)
+        if "ENCRYPTED" in head:
+            return None, True
+    except OSError:
+        return None, False
+
+    try:
+        import paramiko  # type: ignore
+    except Exception:
+        return None, False
+
+    key_classes = [
+        getattr(paramiko, n)
+        for n in ("Ed25519Key", "ECDSAKey", "RSAKey", "DSSKey")
+        if hasattr(paramiko, n)
+    ]
+    for cls in key_classes:
+        try:
+            return cls.from_private_key_file(path, password=None), False
+        except paramiko.PasswordRequiredException:
+            return None, True
+        except Exception:
+            continue
+    return None, False
+
+
+def _infer_key_type(pub_text: str, priv_path: str) -> str:
+    if pub_text:
+        tok = pub_text.split()[0]
+        if tok.startswith("ssh-") or tok.startswith("ecdsa-"):
+            return tok
+    base = os.path.basename(priv_path).lower()
+    if "ed25519" in base:
+        return "ssh-ed25519"
+    if "ecdsa" in base:
+        return "ecdsa-sha2-nistp256"
+    if "rsa" in base:
+        return "ssh-rsa"
+    return "ssh"
+
+
+def read_public_key_text(key_path: str) -> str:
+    """Read an OpenSSH public key line from <key_path>.pub or derive it via paramiko."""
+    if not key_path:
+        return ""
+    expanded = os.path.expanduser(key_path.strip())
+    pub_path = expanded if expanded.endswith(".pub") else f"{expanded}.pub"
+    if os.path.isfile(pub_path):
+        try:
+            with open(pub_path, "r", encoding="utf-8", errors="replace") as fh:
+                text = fh.read().strip()
+            if text:
+                for line in text.splitlines():
+                    line = line.strip()
+                    if line and not line.startswith("#"):
+                        return line
+        except OSError:
+            pass
+    if not expanded.endswith(".pub") and os.path.isfile(expanded):
+        pkey, has_pw = _load_paramiko_key_no_pass(expanded)
+        if pkey is not None and not has_pw:
+            return f"{pkey.get_name()} {pkey.get_base64()}"
+    return ""
+
+
+def discover_local_ssh_keys(ssh_dir: Optional[str] = None) -> List[dict]:
+    """Discover local OpenSSH private/public key pairs inside ~/.ssh."""
+    root = os.path.expanduser(ssh_dir) if ssh_dir else _default_ssh_dir()
+    if not os.path.isdir(root):
+        return []
+
+    ordered_names: List[str] = []
+    seen = set()
+
+    for name in _PRIORITY_KEY_NAMES:
+        cand = os.path.join(root, name)
+        if os.path.isfile(cand):
+            ordered_names.append(name)
+            seen.add(name)
+
+    try:
+        entries = sorted(os.listdir(root))
+    except OSError:
+        entries = []
+
+    for fname in entries:
+        if not fname.endswith(".pub"):
+            continue
+        stem = fname[:-4]
+        if not stem or stem in seen or stem in _IGNORE_KEY_FILENAMES:
+            continue
+        priv = os.path.join(root, stem)
+        if os.path.isfile(priv):
+            ordered_names.append(stem)
+            seen.add(stem)
+
+    keys: List[dict] = []
+    for name in ordered_names:
+        priv_path = os.path.join(root, name)
+        pub_path = f"{priv_path}.pub"
+        pub_text = read_public_key_text(priv_path)
+        _pkey, has_passphrase = _load_paramiko_key_no_pass(priv_path)
+        if not pub_text and _pkey is not None and not has_passphrase:
+            pub_text = f"{_pkey.get_name()} {_pkey.get_base64()}"
+        keys.append({
+            "name": name,
+            "private_path": priv_path,
+            "public_path": pub_path if os.path.isfile(pub_path) else "",
+            "key_type": _infer_key_type(pub_text, priv_path),
+            "public_key_text": pub_text,
+            "has_passphrase": has_passphrase,
+        })
+    return keys
+
+
+def ensure_ssh_keypair(
+    key_path: Optional[str] = None,
+    comment: str = "",
+    ssh_dir: Optional[str] = None,
+) -> Tuple[str, str, str]:
+    """Ensure an Ed25519 SSH keypair exists without overwriting existing keys.
+
+    Returns (private_key_path, public_key_path, public_key_text).
+    """
+    root = os.path.expanduser(ssh_dir) if ssh_dir else _default_ssh_dir()
+    _mkdir_private(root)
+
+    if key_path and key_path.strip():
+        priv_path = os.path.expanduser(key_path.strip())
+        if priv_path.endswith(".pub"):
+            priv_path = priv_path[:-4]
+    else:
+        priv_path = os.path.join(root, "id_ed25519")
+
+    pub_path = f"{priv_path}.pub"
+    if not comment:
+        user = _local_username() or "user"
+        host = socket.gethostname().split(".")[0] or "local"
+        comment = f"autochemy-{user}@{host}"
+
+    # Never overwrite an existing private key!
+    if os.path.isfile(priv_path):
+        pub_text = read_public_key_text(priv_path)
+        if pub_text and not os.path.isfile(pub_path):
+            try:
+                _write_file_mode(pub_path, (pub_text.strip() + "\n").encode("utf-8"), 0o644)
+            except OSError:
+                pass
+        return priv_path, pub_path, pub_text
+
+    parent = os.path.dirname(priv_path)
+    if parent:
+        _mkdir_private(parent)
+
+    # Pure-Python Ed25519 generation via cryptography (no external binary required)
+    generated = False
+    priv_bytes = b""
+    pub_bytes = b""
+    try:
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        priv_obj = Ed25519PrivateKey.generate()
+        priv_bytes = priv_obj.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.OpenSSH,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+        pub_raw = priv_obj.public_key().public_bytes(
+            encoding=serialization.Encoding.OpenSSH,
+            format=serialization.PublicFormat.OpenSSH,
+        ).decode("utf-8")
+        pub_line = f"{pub_raw} {comment}".strip()
+        pub_bytes = (pub_line + "\n").encode("utf-8")
+        _write_file_mode(priv_path, priv_bytes, 0o600)
+        _write_file_mode(pub_path, pub_bytes, 0o644)
+        generated = True
+        return priv_path, pub_path, pub_line
+    except Exception:
+        if not generated:
+            pass
+
+    # Fallback to system ssh-keygen if cryptography is unavailable
+    ssh_keygen = shutil.which("ssh-keygen")
+    if not ssh_keygen:
+        raise hb.HPCError(
+            "Could not create an SSH key (neither Python 'cryptography' nor 'ssh-keygen' is available)."
+        )
+    kw = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True, "timeout": 20}
+    if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+        kw["creationflags"] = subprocess.CREATE_NO_WINDOW
+    res = subprocess.run([ssh_keygen, "-t", "ed25519", "-N", "", "-C", comment, "-f", priv_path], **kw)
+    if res.returncode != 0 or not os.path.isfile(priv_path):
+        raise hb.HPCError(f"ssh-keygen failed: {(res.stderr or res.stdout or '').strip()}")
+    if os.name != "nt":
+        try:
+            os.chmod(priv_path, 0o600)
+        except OSError:
+            pass
+    return priv_path, pub_path, read_public_key_text(priv_path)
+
+
+def build_manual_install_command(public_key_text: str) -> str:
+    """Return a single-line idempotent shell command that installs public_key_text."""
+    key_line = " ".join((public_key_text or "").strip().splitlines()).strip()
+    if not key_line:
+        return ""
+    q = shlex.quote(key_line)
+    return (
+        "mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys "
+        f"&& chmod 600 ~/.ssh/authorized_keys && (grep -qxF {q} ~/.ssh/authorized_keys "
+        f"|| printf '%s\\n' {q} >> ~/.ssh/authorized_keys)"
+    )
+
+
+# --------------------------------------------------------------------------
+# ~/.ssh/config Parsing & Safe Fenced Upsert
+# --------------------------------------------------------------------------
+
+def _split_ssh_config_line(line: str) -> Optional[Tuple[str, str]]:
+    """Parse one ~/.ssh/config directive supporting 'Key Value' and 'Key=Value'."""
+    raw = line.strip()
+    if not raw or raw.startswith("#"):
+        return None
+    # Strip trailing unquoted comments
+    out_chars: List[str] = []
+    in_quote = ""
+    for ch in raw:
+        if ch in ('"', "'") and not in_quote:
+            in_quote = ch
+        elif ch == in_quote:
+            in_quote = ""
+        elif ch == "#" and not in_quote:
+            break
+        out_chars.append(ch)
+    cleaned = "".join(out_chars).strip()
+    if not cleaned:
+        return None
+
+    m = re.match(r"^([A-Za-z][A-Za-z0-9]*)\s*(?:=|\s)\s*(.+)$", cleaned)
+    if not m:
+        return None
+    key = m.group(1).lower()
+    val = m.group(2).strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+        val = val[1:-1]
+    return key, val
+
+
+def _is_wildcard_or_git_host(alias: str, hostname: str) -> bool:
+    if any(ch in alias for ch in ("*", "?", "!")):
+        return True
+    low_a = alias.lower()
+    low_h = (hostname or alias).lower()
+    if low_a in _SKIP_GIT_HOSTS or low_h in _SKIP_GIT_HOSTS:
+        return True
+    return False
+
+
+def parse_ssh_config_hosts(ssh_dir: Optional[str] = None) -> List[SSHHostEntry]:
+    """Parse concrete hosts from ~/.ssh/config, skipping wildcards and git hosts."""
+    root = os.path.expanduser(ssh_dir) if ssh_dir else _default_ssh_dir()
+    cfg_path = os.path.join(root, "config")
+    if not os.path.isfile(cfg_path):
+        return []
+    try:
+        with open(cfg_path, "r", encoding="utf-8", errors="replace") as fh:
+            lines = fh.readlines()
+    except OSError:
+        return []
+
+    blocks: List[Tuple[List[str], Dict[str, str]]] = []
+    cur_aliases: List[str] = []
+    cur_opts: Dict[str, str] = {}
+    default_user = _local_username()
+
+    for line in lines:
+        parsed = _split_ssh_config_line(line)
+        if parsed is None:
+            continue
+        key, val = parsed
+        if key == "host":
+            if cur_aliases:
+                blocks.append((cur_aliases, cur_opts))
+            try:
+                cur_aliases = [a for a in shlex.split(val) if a]
+            except ValueError:
+                cur_aliases = [a for a in val.split() if a]
+            cur_opts = {}
+        elif key == "match":
+            if cur_aliases:
+                blocks.append((cur_aliases, cur_opts))
+            cur_aliases = []
+            cur_opts = {}
+        elif cur_aliases:
+            cur_opts.setdefault(key, val)
+
+    if cur_aliases:
+        blocks.append((cur_aliases, cur_opts))
+
+    results: List[SSHHostEntry] = []
+    for aliases, opts in blocks:
+        hostname = opts.get("hostname", "")
+        user = opts.get("user", default_user)
+        try:
+            port = int(opts.get("port", "22"))
+        except ValueError:
+            port = 22
+        if port < 1 or port > 65535:
+            port = 22
+        ident = opts.get("identityfile", "")
+        if ident:
+            if ident.startswith("~"):
+                ident = os.path.expanduser(ident)
+            elif not os.path.isabs(ident):
+                ident = os.path.join(root, ident)
+        proxy_jump = opts.get("proxyjump", "")
+
+        for alias in aliases:
+            target_host = hostname or alias
+            if _is_wildcard_or_git_host(alias, target_host):
+                continue
+            results.append(SSHHostEntry(
+                name=alias,
+                host=target_host,
+                username=user,
+                port=port,
+                key_path=ident,
+                remote_dir="~",
+                passwordless_verified=False,
+                last_verified_at=0.0,
+                source="ssh_config",
+                proxy_jump=proxy_jump,
+            ))
+    return results
+
+
+def upsert_ssh_config_entry(entry: SSHHostEntry, ssh_dir: Optional[str] = None) -> str:
+    """Create or update a fenced AutoChemy block inside ~/.ssh/config safely."""
+    root = os.path.expanduser(ssh_dir) if ssh_dir else _default_ssh_dir()
+    _mkdir_private(root)
+    cfg_path = os.path.join(root, "config")
+    alias = _safe_alias(entry.name, entry.host)
+
+    start_marker = f"# >>> AutoChemy SSH: {alias} >>>"
+    end_marker = f"# <<< AutoChemy SSH: {alias} <<<"
+
+    block_lines = [
+        start_marker,
+        f"Host {alias}",
+        f"    HostName {entry.host.strip()}",
+        f"    User {entry.username.strip()}",
+    ]
+    if int(entry.port or 22) != 22:
+        block_lines.append(f"    Port {int(entry.port)}")
+    if entry.key_path and entry.key_path.strip():
+        kp = os.path.expanduser(entry.key_path.strip())
+        if " " in kp:
+            block_lines.append(f'    IdentityFile "{kp}"')
+        else:
+            block_lines.append(f"    IdentityFile {kp}")
+    if entry.proxy_jump and entry.proxy_jump.strip():
+        block_lines.append(f"    ProxyJump {entry.proxy_jump.strip()}")
+    block_lines.append("    ServerAliveInterval 60")
+    block_lines.append(end_marker)
+    block_text = "\n".join(block_lines) + "\n"
+
+    existing = ""
+    if os.path.isfile(cfg_path):
+        try:
+            with open(cfg_path, "r", encoding="utf-8", errors="replace") as fh:
+                existing = fh.read()
+        except OSError:
+            existing = ""
+
+    pattern = re.compile(
+        re.escape(start_marker) + r".*?" + re.escape(end_marker) + r"\r?\n?",
+        re.S,
+    )
+    if pattern.search(existing):
+        updated = pattern.sub(lambda _m: block_text, existing, count=1)
+    else:
+        sep = ""
+        if existing and not existing.endswith("\n"):
+            sep = "\n\n"
+        elif existing and not existing.endswith("\n\n"):
+            sep = "\n"
+        updated = existing + sep + block_text
+
+    _write_file_mode(cfg_path, updated.encode("utf-8"), 0o600)
+    return alias
+
+
+# --------------------------------------------------------------------------
+# Persistent Host Store
+# --------------------------------------------------------------------------
+
+class SSHHostStore:
+    """Persists saved SSH hosts, verification status, and dialog preferences."""
+
+    def __init__(self, path: str = SSH_CONFIG_JSON):
+        self.path = path
+        self._lock = threading.RLock()
+        self.enable_remote_dialogs: bool = True
+        self.default_key_path: str = ""
+        self.last_dialog_location: str = "local"
+        self.last_remote_dirs: Dict[str, str] = {}
+        self.hosts: Dict[str, SSHHostEntry] = {}
+        self.load()
+
+    def load(self) -> None:
+        with self._lock:
+            raw = hb._read_json(self.path, {})
+            if not isinstance(raw, dict):
+                raw = {}
+            self.enable_remote_dialogs = bool(raw.get("enable_remote_dialogs", True))
+            self.default_key_path = str(raw.get("default_key_path") or "").strip()
+            self.last_dialog_location = str(raw.get("last_dialog_location") or "local").strip() or "local"
+            lrd = raw.get("last_remote_dirs", {})
+            self.last_remote_dirs = {str(k): str(v) for k, v in lrd.items()} if isinstance(lrd, dict) else {}
+            self.hosts = {}
+            hosts_raw = raw.get("hosts", {})
+            if isinstance(hosts_raw, dict):
+                for name, data in hosts_raw.items():
+                    if isinstance(data, dict):
+                        item = dict(data)
+                        item.setdefault("name", name)
+                        entry = SSHHostEntry.from_dict(item)
+                        if entry.host:
+                            self.hosts[entry.name] = entry
+
+    def save(self) -> None:
+        with self._lock:
+            payload = {
+                "version": 1,
+                "enable_remote_dialogs": bool(self.enable_remote_dialogs),
+                "default_key_path": self.default_key_path,
+                "last_dialog_location": self.last_dialog_location,
+                "last_remote_dirs": dict(self.last_remote_dirs),
+                "hosts": {n: e.to_dict() for n, e in sorted(self.hosts.items())},
+            }
+            hb._atomic_write_json(self.path, payload)
+
+    def upsert_host(self, entry: SSHHostEntry, old_name: Optional[str] = None) -> None:
+        if not entry.name.strip():
+            entry.name = entry.host.strip()
+        if not entry.host.strip():
+            raise hb.HPCError("Server host address is required.")
+        if not entry.username.strip():
+            raise hb.HPCError("Username is required.")
+        with self._lock:
+            if old_name and old_name != entry.name:
+                self.hosts.pop(old_name, None)
+            self.hosts[entry.name] = entry
+            self.save()
+
+    def delete_host(self, name: str) -> None:
+        with self._lock:
+            self.hosts.pop(name, None)
+            self.last_remote_dirs.pop(name, None)
+            self.save()
+
+    def mark_verified(self, name: str, verified: bool, remote_dir: str = "") -> None:
+        with self._lock:
+            entry = self.hosts.get(name)
+            if entry is not None:
+                entry.passwordless_verified = bool(verified)
+                entry.last_verified_at = time.time() if verified else 0.0
+                if remote_dir:
+                    entry.remote_dir = remote_dir
+                self.save()
+
+    def set_last_remote_dir(self, name: str, path: str) -> None:
+        if not name or not path:
+            return
+        with self._lock:
+            self.last_remote_dirs[name] = path
+            self.save()
+
+    def get_last_remote_dir(self, name: str, fallback: str = "~") -> str:
+        with self._lock:
+            return self.last_remote_dirs.get(name, fallback) or fallback
+
+    def all_hosts(
+        self,
+        include_ssh_config: bool = True,
+        include_job_manager: bool = True,
+        ssh_dir: Optional[str] = None,
+        hpc_profiles_path: Optional[str] = None,
+    ) -> List[SSHHostEntry]:
+        """Merge saved AutoChemy hosts, Job Manager SSH profiles, and ~/.ssh/config hosts."""
+        with self._lock:
+            merged: List[SSHHostEntry] = []
+            seen: Dict[Tuple[str, str, int], SSHHostEntry] = {}
+
+            def _add(cand: SSHHostEntry) -> None:
+                key = (cand.host.strip().lower(), cand.username.strip(), int(cand.port or 22))
+                if not key[0]:
+                    return
+                if key in seen:
+                    existing = seen[key]
+                    if not existing.key_path and cand.key_path:
+                        existing.key_path = cand.key_path
+                    if not existing.passwordless_verified and cand.passwordless_verified:
+                        existing.passwordless_verified = True
+                        existing.last_verified_at = cand.last_verified_at
+                    if not existing.proxy_jump and cand.proxy_jump:
+                        existing.proxy_jump = cand.proxy_jump
+                    return
+                copy_entry = SSHHostEntry.from_dict(cand.to_dict())
+                seen[key] = copy_entry
+                merged.append(copy_entry)
+
+            # 1) Saved AutoChemy SSH hosts
+            for entry in sorted(self.hosts.values(), key=lambda e: e.name.lower()):
+                _add(entry)
+
+            # 2) Job Manager SSH profiles
+            if include_job_manager:
+                try:
+                    pstore = hb.ProfileStore(hpc_profiles_path or hb.PROFILES_PATH)
+                    for name in pstore.names():
+                        prof = pstore.get(name)
+                        if prof is None or prof.connection != "ssh" or not prof.host.strip():
+                            continue
+                        _add(SSHHostEntry(
+                            name=prof.name,
+                            host=prof.host.strip(),
+                            username=prof.username.strip(),
+                            port=int(prof.port or 22),
+                            key_path=(prof.key_path or "").strip(),
+                            remote_dir=(prof.remote_base_dir or "~").strip() or "~",
+                            passwordless_verified=False,
+                            source="job_manager",
+                        ))
+                except Exception:
+                    pass
+
+            # 3) ~/.ssh/config hosts
+            if include_ssh_config:
+                for entry in parse_ssh_config_hosts(ssh_dir):
+                    _add(entry)
+
+            return merged
+
+    def has_remote_access_available(
+        self,
+        ssh_dir: Optional[str] = None,
+        hpc_profiles_path: Optional[str] = None,
+    ) -> bool:
+        """Return True if remote SSH file browsing should be offered in file dialogs."""
+        if not self.enable_remote_dialogs:
+            return False
+        hosts = self.all_hosts(ssh_dir=ssh_dir, hpc_profiles_path=hpc_profiles_path)
+        if not hosts:
+            return False
+        if any(h.passwordless_verified or h.source in ("autochemy", "job_manager") for h in hosts):
+            return True
+        return len(discover_local_ssh_keys(ssh_dir)) > 0
+
+
+# --------------------------------------------------------------------------
+# Verification & 1-Click Key Installation
+# --------------------------------------------------------------------------
+
+def test_passwordless_ssh(
+    entry: SSHHostEntry,
+    confirm: Optional[hb.ConfirmFn] = None,
+    timeout: float = 10.0,
+) -> Tuple[bool, str]:
+    """Verify key/agent-only SSH + SFTP login with zero password prompting."""
+    prof = entry.to_cluster_profile()
+    conn = hb.SSHConnection(prof, prompt=None, confirm=confirm)
+    try:
+        conn.connect()
+        home = conn.home()
+        return True, f"Passwordless SSH verified ({entry.display_target()}, home: {home})"
+    except hb.HostKeyChanged as exc:
+        return False, str(exc)
+    except hb.AuthCancelled as exc:
+        msg = str(exc)
+        if "password" in msg.lower() or "otp" in msg.lower():
+            return False, (
+                f"Server {entry.display_target()} still asks for a password or OTP. "
+                "Install your public key first."
+            )
+        return False, msg
+    except hb.HPCError as exc:
+        return False, str(exc)
+    except Exception as exc:
+        return False, f"SSH test failed: {exc}"
+    finally:
+        conn.close()
+
+
+def _append_authorized_key_sftp(conn: hb.SSHConnection, key_line: str) -> None:
+    """Fallback key installer via SFTP when shell execution is unavailable."""
+    home = conn.home()
+    ssh_dir = posixpath.join(home, ".ssh")
+    ak_path = posixpath.join(ssh_dir, "authorized_keys")
+    sftp = conn._sftp
+    if sftp is None:
+        raise hb.HPCError("SFTP session unavailable.")
+    try:
+        sftp.stat(ssh_dir)
+    except OSError:
+        sftp.mkdir(ssh_dir, mode=0o700)
+    try:
+        sftp.chmod(ssh_dir, 0o700)
+    except OSError:
+        pass
+
+    existing = ""
+    try:
+        with sftp.open(ak_path, "r") as fh:
+            raw = fh.read()
+            existing = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+    except OSError:
+        existing = ""
+
+    lines = [ln.strip() for ln in existing.splitlines()]
+    if key_line not in lines:
+        sep = "\n" if (existing and not existing.endswith("\n")) else ""
+        data = (existing + sep + key_line + "\n").encode("utf-8")
+        conn.put_bytes(ak_path, data, mode=0o600)
+    else:
+        try:
+            sftp.chmod(ak_path, 0o600)
+        except OSError:
+            pass
+
+
+def install_public_key_remote(
+    entry: SSHHostEntry,
+    public_key_text: str,
+    prompt: Optional[hb.PromptFn],
+    confirm: Optional[hb.ConfirmFn],
+) -> Tuple[bool, str]:
+    """Install public_key_text on the remote host using a single login, then verify."""
+    key_line = " ".join((public_key_text or "").strip().splitlines()).strip()
+    if not key_line:
+        return False, "No public key text found to install."
+
+    # 1. Check if passwordless SSH already works
+    ok_pre, msg_pre = test_passwordless_ssh(entry, confirm=confirm)
+    if ok_pre:
+        return True, "Passwordless SSH is already active on this server!"
+
+    # 2. Connect once with password / OTP / interactive prompt
+    prof = entry.to_cluster_profile()
+    conn = hb.SSHConnection(prof, prompt=prompt, confirm=confirm)
+    try:
+        conn.connect()
+        cmd = build_manual_install_command(key_line)
+        rc, _out, err = conn.run(cmd, timeout=30)
+        if rc != 0:
+            try:
+                _append_authorized_key_sftp(conn, key_line)
+            except Exception as sftp_exc:
+                detail = (err or "").strip() or str(sftp_exc)
+                return False, f"Logged in, but could not update ~/.ssh/authorized_keys: {detail}"
+    except hb.AuthCancelled as exc:
+        return False, str(exc)
+    except hb.HostKeyChanged as exc:
+        return False, str(exc)
+    except hb.HPCError as exc:
+        return False, str(exc)
+    except Exception as exc:
+        return False, f"Could not install key: {exc}"
+    finally:
+        conn.close()
+
+    # 3. Verify key-only login immediately
+    ok_post, msg_post = test_passwordless_ssh(entry, confirm=confirm)
+    if ok_post:
+        return True, "Passwordless SSH enabled and verified!"
+    return False, (
+        "Public key was added to ~/.ssh/authorized_keys, but passwordless login did not succeed yet.\n"
+        "Some HPC clusters still require 2FA/OTP, restrict authorized_keys permissions, or use a web portal.\n"
+        f"Details: {msg_post}"
+    )
+
+
+# --------------------------------------------------------------------------
+# Remote File Cache & Sync
+# --------------------------------------------------------------------------
+
+class RemoteFileManager:
+    """Downloads remote SSH files/directories into a local cache and stages uploads."""
+
+    def __init__(self, pool: Optional[hb.ConnectionPool] = None, cache_root: str = SSH_REMOTE_CACHE_DIR):
+        self.pool = pool if pool is not None else hb.ConnectionPool()
+        self.cache_root = os.path.abspath(cache_root)
+        self._origin_map: Dict[str, Tuple[str, str]] = {}
+        self._lock = threading.RLock()
+
+    def _cache_path_for(self, entry_name: str, remote_path: str) -> str:
+        safe_host = hb.safe_name(entry_name, fallback="host")
+        host_root = os.path.abspath(os.path.join(self.cache_root, safe_host))
+        raw_posix = (remote_path or "").replace("\\", "/")
+        parts = [p for p in raw_posix.split("/") if p and p not in (".", "..")]
+        if not parts:
+            parts = ["root"]
+        # Guard against traversal after normpath/abspath
+        dest = os.path.abspath(os.path.join(host_root, *parts))
+        if not dest.startswith(host_root + os.sep) and dest != host_root:
+            raise hb.HPCError(f"Unsafe remote path rejected: {remote_path}")
+        return dest
+
+    def _remote_stat(self, conn: hb.Connection, remote_path: str) -> Tuple[int, float]:
+        expanded = conn.expand(remote_path)
+        if isinstance(conn, hb.SSHConnection):
+            conn._need()
+            with conn._lock:
+                st = conn._sftp.stat(expanded)
+            return int(st.st_size or 0), float(st.st_mtime or 0.0)
+        st = os.stat(expanded)
+        return int(st.st_size or 0), float(st.st_mtime or 0.0)
+
+    def _is_cached_fresh(self, local_path: str, remote_size: int, remote_mtime: float) -> bool:
+        if not os.path.isfile(local_path):
+            return False
+        try:
+            st = os.stat(local_path)
+            if int(st.st_size) != int(remote_size):
+                return False
+            if remote_mtime > 0 and abs(float(st.st_mtime) - float(remote_mtime)) >= 1.5:
+                return False
+            return True
+        except OSError:
+            return False
+
+    def origin_for(self, local_path: str) -> Optional[Tuple[str, str]]:
+        with self._lock:
+            return self._origin_map.get(os.path.abspath(local_path))
+
+    def _download_one(
+        self,
+        conn: hb.Connection,
+        entry_name: str,
+        remote_path: str,
+        *,
+        size: Optional[int] = None,
+        mtime: Optional[float] = None,
+        progress: Optional[Callable[[int, int], None]] = None,
+    ) -> str:
+        expanded = conn.expand(remote_path)
+        if size is None or mtime is None:
+            size, mtime = self._remote_stat(conn, expanded)
+        local_path = self._cache_path_for(entry_name, expanded)
+        if self._is_cached_fresh(local_path, size, mtime):
+            with self._lock:
+                self._origin_map[os.path.abspath(local_path)] = (entry_name, expanded)
+            return local_path
+
+        os.makedirs(os.path.dirname(local_path) or ".", exist_ok=True)
+        tmp_path = f"{local_path}.tmp-{os.getpid()}-{threading.get_ident()}"
+        try:
+            conn.get_file(expanded, tmp_path, progress=progress)
+            if mtime and mtime > 0:
+                try:
+                    os.utime(tmp_path, (mtime, mtime))
+                except OSError:
+                    pass
+            os.replace(tmp_path, local_path)
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+
+        with self._lock:
+            self._origin_map[os.path.abspath(local_path)] = (entry_name, expanded)
+        return local_path
+
+    def fetch_remote_file(
+        self,
+        entry: SSHHostEntry,
+        remote_path: str,
+        *,
+        conn: Optional[hb.Connection] = None,
+        prompt: Optional[hb.PromptFn] = None,
+        confirm: Optional[hb.ConfirmFn] = None,
+        progress: Optional[Callable[[int, int], None]] = None,
+    ) -> str:
+        active = conn or self.pool.get(entry.to_cluster_profile(), prompt=prompt, confirm=confirm)
+        return self._download_one(active, entry.name, remote_path, progress=progress)
+
+    def fetch_remote_directory(
+        self,
+        entry: SSHHostEntry,
+        remote_dir: str,
+        *,
+        conn: Optional[hb.Connection] = None,
+        prompt: Optional[hb.PromptFn] = None,
+        confirm: Optional[hb.ConfirmFn] = None,
+        progress: Optional[Callable[[int, int, str], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+        skip_scratch: bool = True,
+        recursive: bool = False,
+        max_files: int = 250,
+        max_total_bytes: int = 512 * 1024 * 1024,
+    ) -> str:
+        active = conn or self.pool.get(entry.to_cluster_profile(), prompt=prompt, confirm=confirm)
+        base_remote = active.expand(remote_dir)
+        local_dir = self._cache_path_for(entry.name, base_remote)
+        os.makedirs(local_dir, exist_ok=True)
+
+        items: List[hb.RemoteEntry] = []
+
+        def _collect(cur_dir: str, depth: int) -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise hb.AuthCancelled("Folder sync cancelled.")
+            entries = hb.list_remote_dir(active, cur_dir)
+            for ent in entries:
+                if ent.is_dir:
+                    if recursive and depth < 1:
+                        _collect(ent.path, depth + 1)
+                    continue
+                if skip_scratch and _is_scratch_name(ent.name):
+                    continue
+                items.append(ent)
+
+        _collect(base_remote, 0)
+
+        if len(items) > max_files:
+            raise hb.HPCError(
+                f"Folder has {len(items)} files (limit {max_files}). "
+                "Pick a smaller subfolder or select individual files."
+            )
+        total_bytes = sum(int(e.size or 0) for e in items)
+        if total_bytes > max_total_bytes:
+            raise hb.HPCError(
+                f"Folder size is {total_bytes / (1024 ** 2):.1f} MB "
+                f"(limit {max_total_bytes / (1024 ** 2):.0f} MB). "
+                "Enable scratch skipping or pick specific files."
+            )
+
+        total = len(items)
+        for idx, ent in enumerate(items, start=1):
+            if cancel_event is not None and cancel_event.is_set():
+                raise hb.AuthCancelled("Folder sync cancelled.")
+            if progress is not None:
+                progress(idx, total, ent.name)
+            self._download_one(active, entry.name, ent.path, size=ent.size, mtime=ent.mtime)
+        return local_dir
+
+    def stage_remote_save_target(
+        self,
+        entry: SSHHostEntry,
+        remote_dir: str,
+        filename: str,
+    ) -> Tuple[str, Callable[..., threading.Thread]]:
+        """Prepare a local staging path and return (local_path, start_watcher)."""
+        clean_dir = (remote_dir or "~").rstrip("/") or "/"
+        clean_name = posixpath.basename((filename or "").strip())
+        if not clean_name:
+            raise hb.HPCError("Filename cannot be empty.")
+        remote_full = posixpath.join(clean_dir, clean_name)
+        local_path = self._cache_path_for(entry.name, remote_full)
+        os.makedirs(os.path.dirname(local_path) or ".", exist_ok=True)
+
+        initial_sig: Optional[Tuple[int, int]]
+        if os.path.isfile(local_path):
+            st0 = os.stat(local_path)
+            initial_sig = (int(st0.st_size), int(st0.st_mtime_ns))
+        else:
+            initial_sig = None
+
+        def start_watcher(
+            status_cb: Optional[Callable[[str], None]] = None,
+            conn: Optional[hb.Connection] = None,
+            prompt: Optional[hb.PromptFn] = None,
+            confirm: Optional[hb.ConfirmFn] = None,
+            timeout_s: float = 45.0,
+            settle_s: float = 0.4,
+        ) -> threading.Thread:
+            def _say(msg: str) -> None:
+                if status_cb is not None:
+                    try:
+                        status_cb(msg)
+                    except Exception:
+                        pass
+
+            def _watch() -> None:
+                deadline = time.time() + timeout_s
+                last_sig: Optional[Tuple[int, int]] = None
+                stable_since = 0.0
+                changed = False
+                while time.time() < deadline:
+                    if os.path.isfile(local_path):
+                        try:
+                            st = os.stat(local_path)
+                            sig = (int(st.st_size), int(st.st_mtime_ns))
+                        except OSError:
+                            time.sleep(0.1)
+                            continue
+                        if sig != initial_sig:
+                            changed = True
+                            if sig == last_sig:
+                                if time.time() - stable_since >= settle_s:
+                                    break
+                            else:
+                                last_sig = sig
+                                stable_since = time.time()
+                    time.sleep(0.1)
+
+                if not changed or not os.path.isfile(local_path):
+                    return
+                try:
+                    with open(local_path, "rb") as fh:
+                        data = fh.read()
+                    active = conn or self.pool.get(entry.to_cluster_profile(), prompt=prompt, confirm=confirm)
+                    expanded_dir = active.expand(clean_dir)
+                    target_remote = posixpath.join(expanded_dir, clean_name)
+                    active.mkdir_p(expanded_dir)
+                    active.put_bytes(target_remote, data)
+                    _say(f"Uploaded {clean_name} to {entry.name}:{clean_dir}")
+                except Exception as exc:
+                    _say(f"Remote upload failed ({clean_name}): {exc}")
+
+            t = threading.Thread(target=_watch, daemon=True)
+            t.start()
+            return t
+
+        return local_path, start_watcher
+
+
+# --------------------------------------------------------------------------
+# Module Singletons
+# --------------------------------------------------------------------------
+
+_SINGLETON_LOCK = threading.Lock()
+_STORE_SINGLETON: Optional[SSHHostStore] = None
+_POOL_SINGLETON: Optional[hb.ConnectionPool] = None
+_RFM_SINGLETON: Optional[RemoteFileManager] = None
+
+
+def get_ssh_store() -> SSHHostStore:
+    global _STORE_SINGLETON
+    with _SINGLETON_LOCK:
+        if _STORE_SINGLETON is None:
+            _STORE_SINGLETON = SSHHostStore()
+        return _STORE_SINGLETON
+
+
+def get_ssh_pool() -> hb.ConnectionPool:
+    global _POOL_SINGLETON
+    with _SINGLETON_LOCK:
+        if _POOL_SINGLETON is None:
+            _POOL_SINGLETON = hb.ConnectionPool()
+        return _POOL_SINGLETON
+
+
+def get_remote_file_manager() -> RemoteFileManager:
+    global _RFM_SINGLETON
+    with _SINGLETON_LOCK:
+        if _RFM_SINGLETON is None:
+            _RFM_SINGLETON = RemoteFileManager(pool=get_ssh_pool())
+        return _RFM_SINGLETON

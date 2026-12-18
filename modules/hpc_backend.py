@@ -692,7 +692,7 @@ class SSHConnection(Connection):
             except Exception:
                 pass
         if not transport.is_authenticated() and not key_path and (allowed is None or "publickey" in allowed):
-            for fname in ("id_ed25519", "id_ecdsa", "id_rsa"):
+            for fname in ("id_ed25519", "autochemy_ed25519", "id_ecdsa", "id_rsa"):
                 path = os.path.expanduser(f"~/.ssh/{fname}")
                 if os.path.isfile(path):
                     try:
