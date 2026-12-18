@@ -281,7 +281,8 @@ class EscapeParser:
 class TerminalSession:
     """Local shell attached to a pseudo-terminal."""
 
-    def __init__(self, command: list[str], rows: int = 24, cols: int = 80):
+    def __init__(self, command: list[str], rows: int = 24, cols: int = 80, cwd=None):
+        self.cwd = cwd
         self.command = command
         self.rows = rows
         self.cols = cols
@@ -297,6 +298,7 @@ class TerminalSession:
         if os.name == "nt":
             env = os.environ.copy()
             popen_kw = {
+                "cwd": self.cwd,
                 "stdin": subprocess.PIPE,
                 "stdout": subprocess.PIPE,
                 "stderr": subprocess.STDOUT,
@@ -322,6 +324,7 @@ class TerminalSession:
         try:
             self.proc = subprocess.Popen(
                 self.command,
+                cwd=self.cwd,
                 stdin=slave,
                 stdout=slave,
                 stderr=slave,
@@ -715,7 +718,7 @@ class EmbeddedTerminal(ttk.Frame):
         self._exit_noted = False
         self.text.delete("1.0", tk.END)
 
-    def open(self, command: list[str] | None = None) -> None:
+    def open(self, command: list[str] | None = None, *, cwd=None) -> None:
         if self.is_live():
             self.text.focus_set()
             return
@@ -723,7 +726,7 @@ class EmbeddedTerminal(ttk.Frame):
         self._reset_screen()
         rows, cols = self._pixel_size()
         cmd = command or ([default_shell()] if os.name == "nt" else [default_shell(), "-i"])
-        self.session = TerminalSession(cmd, rows=rows, cols=cols)
+        self.session = TerminalSession(cmd, rows=rows, cols=cols, cwd=cwd)
         try:
             self.session.start()
         except Exception as exc:

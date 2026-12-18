@@ -13,6 +13,7 @@ from tkinter import messagebox, ttk
 import webbrowser
 
 from modules import app_theme
+from modules.turbomole_terminal import TerminalDock
 from modules.turbomole_input import Creator
 from modules.turbomole_results import Results
 from modules.turbomole_nto import NTOView
@@ -61,7 +62,7 @@ def inspect_folders(paths, scan=False):
 
 
 def xyz_text(run, frame):
-    rows = [str(len(run['atoms'])), f"Job {frame['i']}    E = {frame['E']:.12f} Eh"]
+    rows = [str(len(run['atoms'])), f"{frame['label']} | cycle {frame['record']} | frame {frame['frame']} | gradient position {frame['position']} | {frame['mapping']} | {frame['evidence']} | E = {frame['E']:.12f} Eh | {run['folder']}"]
     for element, p in zip(run['atoms'], frame['xyz']):
         rows.append(element.capitalize()+'   '+'  '.join(f'{v*tm.BOHR:.10f}' for v in p))
     return '\n'.join(rows)+'\n'
@@ -79,10 +80,10 @@ def export_result(dest, kind, runs, index, step):
             page = page.replace('openRun(0);\n</script>', f'openRun(0);jump({int(step)});\n</script>')
         dest.write_text(page.replace('/*DATA*/', data, 1), encoding='utf-8')
     elif kind == 'csv':
-        fields = ['i', 'record', 'E', 'delta', 'de', 'gr', 'gm', 'gn', 'dr', 'dm',
+        fields = ['job','record','position','frame','mapping','evidence','startCycle','sourceFolder', 'E', 'delta', 'de', 'gr', 'gm', 'gn', 'dr', 'dm',
                   'step', 'ground', 'scf', 'slot', 'gap', 'near', 'dip', 'pass', 'tested',
                   'inertia', 'gdiis']
-        headers = ['job','gradient_record','energy_Eh','delta_Eh','abs_delta_Eh',
+        headers = ['job','gradient_record','gradient_position','display_frame','mapping','evidence','start_cycle','source_folder','energy_Eh','delta_Eh','abs_delta_Eh',
                    'rms_gradient_Eh_bohr','max_gradient_Eh_bohr','gradient_norm_Eh_bohr',
                    'rms_displacement_bohr','max_displacement_bohr','step_bohr',
                    'ground_CC2_Eh','SCF_Eh','target_slot','gap_1_2_eV','nearest_gap_eV',
@@ -94,7 +95,7 @@ def export_result(dest, kind, runs, index, step):
             writer = csv.writer(stream)
             writer.writerow(headers+[k+'_pass' for k in tm.CHECKS])
             for f in frames:
-                writer.writerow([f.get(k) for k in fields]+[f['checks'].get(k) for k in tm.CHECKS])
+                writer.writerow([run['folder'] if k=='sourceFolder' else run['startCycle'] if k=='startCycle' else f.get(k) for k in fields]+[f['checks'].get(k) for k in tm.CHECKS])
     elif kind == 'coord':
         rows = [' '.join(f'{v:21.14f}' for v in p)+'  '+el
                 for el,p in zip(run['atoms'],frames[step]['xyz'])]
@@ -172,7 +173,7 @@ class TurbomoleModule(BaseModule):
         bar.columnconfigure(0,weight=1)
         self.choice = ttk.Combobox(bar,state='readonly',width=15)
         self.choice.grid(row=0,column=0,sticky='ew',padx=(0,7))
-        self.choice.bind('<<ComboboxSelected>>',lambda _:self.select_run(self.choice.current()))
+        self.choice.bind('<<ComboboxSelected>>',lambda _:self.select_run(self.choice.current(),chosen=True))
         self.group = ttk.Combobox(bar,state='readonly',width=18,values=list(GROUPS)+['Step table'])
         self.group.current(0)
         self.group.grid(row=0,column=1,padx=3)
@@ -200,6 +201,7 @@ class TurbomoleModule(BaseModule):
         side.rowconfigure(1,weight=1)
         self.heading = ttk.Label(side,font=('TkDefaultFont',11,'bold'))
         self.heading.grid(row=0,column=0,sticky='ew',pady=4)
+        self.heading.bind('<Configure>',lambda e:self.heading.configure(wraplength=max(120,e.width-8)))
         host = ttk.Frame(side)
         host.grid(row=1,column=0,sticky='nsew')
         self.viewer = AutoChemyViewer(host,[],max_selection=4,on_selection_change=self._measure)
@@ -249,7 +251,7 @@ class TurbomoleModule(BaseModule):
             canvas.bind('<Button-1>',lambda e,i=k:self.plot_click(i,e.x))
             self.plots.append(canvas)
         self.table_box = ttk.Frame(right)
-        columns = ('Job','Record','E / Eh','|ΔE|','RMS g','Max g','RMS step','Max step','|O1|','Gap / eV','Pass')
+        columns = ('Job','Record','E / Eh','|ΔE|','RMS g','Max g','RMS step','Max step','|O1|','Gap / eV','Pass','File pos.','Frame','Job ID','Verified')
         self.table = ttk.Treeview(self.table_box,columns=columns,show='headings',selectmode='browse',height=5)
         self.table_box.columnconfigure(0,weight=1)
         self.table_box.rowconfigure(0,weight=1)
@@ -271,7 +273,9 @@ class TurbomoleModule(BaseModule):
         for kind,name in [('coord','Save coord'),('xyz','XYZ'),('trajectory','Trajectory'),('csv','CSV')]:
             ttk.Button(footer,text=name,command=lambda k=kind:self.export(k)).pack(side='left',padx=2)
         ttk.Button(footer,text='Run details',command=self.details).pack(side='right',padx=2)
-        ttk.Button(footer,text='Step → Input',command=self.step_input).pack(side='left',padx=2)
+        self.restart_btn=ttk.Button(footer,text='Step → Input',command=self.step_input)
+        self.restart_btn.pack(side='left',padx=2)
+        self.terminal = TerminalDock(self)
         self.apply_app_theme(self.ctx)
 
     def open_ntos(self,folder=None,vector='',pair=1):
@@ -324,7 +328,7 @@ class TurbomoleModule(BaseModule):
         self.main_frame.select(self.creator)
 
     def step_input(self):
-        if self.frames:
+        if not self.busy and self.frames and self.frames[self.step]['verified']:
             self.transfer(xyz_text(self.run,self.frames[self.step]))
 
     def choose(self,scan):
@@ -332,7 +336,7 @@ class TurbomoleModule(BaseModule):
                     title='Scan a project for jobex runs' if scan else 'Open a TURBOMOLE run or BACK folder',
                     initialdir=self.folders[0] if self.folders else None)
         if folder:
-            if not scan and not any((tm.resolve(folder)/n).is_file() for n in ('gradient','job.0','job.start')):
+            if not scan and not any((tm.resolve(folder)/n).is_file() for n in ('gradient','job.0','job.start','job.last')) and not any(p.suffix[1:].isdigit() for p in tm.resolve(folder).glob('job.*')):
                 self.results.load(Path(folder))
                 return
             self.load([folder],scan)
@@ -354,6 +358,7 @@ class TurbomoleModule(BaseModule):
         self.busy=True
         for b in self.load_buttons:
             b.state(['disabled'])
+        self.restart_btn.state(['disabled'])
         self.status.configure(text='Reading optimization files…')
         results=Queue()
         def worker():
@@ -384,11 +389,15 @@ class TurbomoleModule(BaseModule):
             self.group.set(group if group in GROUPS or group=='Step table' else 'Convergence')
             target=next((i for i,r in enumerate(runs) if r['folder']==state.get('folder')),0)
             self.select_run(target,state.get('job'))
+            if state.get('job') is None and state.get('position') is not None:
+                self.jump(next((i for i,f in enumerate(self.frames) if f['position']==state['position']),self.step))
             self.pending={}
         threading.Thread(target=worker,daemon=True).start()
         poll()
 
-    def select_run(self,index,job=None):
+    def select_run(self,index,job=None,chosen=False):
+        if chosen:
+            filedialog.remember(self.runs[index]["folder"])
         self.stop()
         self.index=index
         self.choice.current(index)
@@ -396,7 +405,8 @@ class TurbomoleModule(BaseModule):
         text='  ·  '.join(str(v) for v in (r['method'],r['basis'],r['optimizer'],r['reason']) if v)
         if self.issues:
             text+=f'  ·  {len(self.issues)} folder(s) skipped'
-        self.status.configure(text=text)
+        self.status.configure(text=r['mapping']+'  ·  Axis: '+r['axis']+'\n'+text,
+                              foreground=self.good if r['startCycle'] is not None and r['axis']=='Job' else self.alert)
         self.viewer.selected.clear()
         self.viewer.selected_order.clear()
         self.table.delete(*self.table.get_children())
@@ -421,10 +431,12 @@ class TurbomoleModule(BaseModule):
             ttk.Button(self.links,text=f"{label}\n{self.frames[j]['i']}",width=7,
                        command=lambda k=j:self.jump(k)).grid(row=0,column=c,padx=1,sticky='ew')
         self.jobs.configure(values=[f['i'] for f in self.frames])
+        self.table.heading('Job',text='Axis')
+        self.table.heading('Record',text='Cycle')
         self.slider.configure(to=max(1,len(self.frames)-1))
         self.play_btn.state(['!disabled'] if len(self.frames)>1 else ['disabled'])
         target=len(self.frames)-1 if r['status']=='Converged' else self.extreme('gm')
-        self.step=next((j for j,f in enumerate(self.frames) if f['i']==job),target)
+        self.step=next((j for j,f in enumerate(self.frames) if job is not None and f['job']==job),target)
         self.show_group()
         self.jump(self.step)
 
@@ -449,7 +461,8 @@ class TurbomoleModule(BaseModule):
         f=self.frames[self.step]
         self.slider_pos.set(self.step)
         self.jobs.current(self.step)
-        self.heading.configure(text=f"Job {f['i']}    ·    Record {f['record']}")
+        self.heading.configure(text=f"{f['label']}  ·  Cycle {f['record']}",foreground=self.good if f['verified'] else self.alert)
+        self.restart_btn.state(['!disabled' if f['verified'] and not self.busy else 'disabled'])
         self.energy.configure(text=f"{f['E']:.10f} Eh")
         self.viewer.rows=[(el,*(x*tm.BOHR for x in p)) for el,p in zip(self.run['atoms'],f['xyz'])]
         self.viewer.last.clear()
@@ -460,7 +473,9 @@ class TurbomoleModule(BaseModule):
             val.configure(text=fmt(f.get('optimizerValues',{}).get(key,f.get(key)),7))
             mark.configure(text='—' if ok is None else 'Pass' if ok else 'High',
                            foreground=self.ctx['fg_muted'] if ok is None else self.good if ok else self.alert)
-        parts=[]
+        parts=[f"Frame {f['frame']} · Gradient position {f['position']} · {f['mapping']} — {f['evidence']}"]
+        if not f['verified']:
+            parts.append('Step → Input blocked. Raw export only.')
         if f['tested']:
             parts.append(f"{f['pass']}/{f['tested']} tests passed")
         if f.get('slot'):
@@ -494,6 +509,7 @@ class TurbomoleModule(BaseModule):
                     values=[f['i'],f['record'],fmt(f['E'],9)]
                     values.extend(fmt(f.get(k),6) for k in ('de','gr','gm','dr','dm','o1','gap'))
                     values.append(f"{f['pass']}/{f['tested']}" if f['tested'] else '—')
+                    values.extend((f['position'],f['frame'],f['job'] if f['verified'] else '—','Yes' if f['verified'] else 'No'))
                     self.table.insert('', 'end', iid=str(j),values=values)
             self.table.selection_set(str(self.step))
             self.table.see(str(self.step))
@@ -505,7 +521,7 @@ class TurbomoleModule(BaseModule):
     def sort_rows(self,col):
         self.reverse=not getattr(self,'reverse',False) if self.sort_column==col else False
         self.sort_column=col
-        key=('i','record','E','de','gr','gm','dr','dm','o1','gap','pass')[col]
+        key=('i','record','E','de','gr','gm','dr','dm','o1','gap','pass','position','frame','job','verified')[col]
         order=sorted(range(len(self.frames)),key=lambda j:(self.frames[j].get(key) is None,
                      (-1 if self.reverse else 1)*(self.frames[j].get(key) or 0)))
         for pos,j in enumerate(order):
@@ -531,7 +547,19 @@ class TurbomoleModule(BaseModule):
         if self.main_frame is not None:
             self.play_btn.configure(text='Play')
 
+    def activate(self):
+        super().activate()
+        self.terminal.pack()
+
+    def cleanup(self):
+        if getattr(self,'terminal',None):
+            self.terminal.cleanup()
+            self.terminal=None
+        super().cleanup()
+
     def deactivate(self):
+        if getattr(self,'terminal',None):
+            self.terminal.dock.pack_forget()
         self.stop()
         super().deactivate()
 
@@ -632,10 +660,13 @@ class TurbomoleModule(BaseModule):
 
     def details(self):
         r=self.run
-        lines=[r['folder'],r['title'],r['reason'],*r['notes']]
+        lines=[r['folder'],r['title'],r['reason'],*r['notes'][:8]]
+        if self.frames:
+            f=self.frames[self.step]
+            lines.append(f"{f['label']} · gradient cycle {f['record']} · file position {f['position']} · displayed frame {f['frame']}\n{f['mapping']} — {f['evidence']}. This verifies numbering only. Check state identity and convergence separately.")
         lines.append('Stored limits in atomic units')
         lines.extend(f'{name}    {r["limits"][key]:g}' for key,name,_ in CONVERGENCE if key in r['limits'])
-        lines.extend(['Green dashed lines mark thresholds. Orange selects a job. Plot axes use job numbers.',
+        lines.extend(['Green dashed lines mark thresholds. Orange selects a job. Check the axis label for job or frame numbering.',
                       'Steps describe the outgoing move. Reported tests take priority over reconstructed values.',
                       'Saved coord files contain geometry only. Reapply constraints before a restart.'])
         lines.extend(self.issues[:5])
@@ -645,9 +676,19 @@ class TurbomoleModule(BaseModule):
         if not self.run or (not self.frames and kind!='html'):
             return
         self.stop()
-        job=self.frames[self.step]['i'] if self.frames else 0
+        job=self.frames[self.step]['job'] if self.frames else 0
         names={'html':'turbomole_dashboard.html','coord':f'coord_job_{job}',
                'xyz':f'job_{job}.xyz','trajectory':'trajectory.xyz','csv':'optimization.csv'}
+        if kind in ('coord','xyz','trajectory'):
+            f=self.frames[self.step]
+            raw=not f['verified'] if kind!='trajectory' else any(not t['verified'] for t in self.frames)
+            if raw:
+                reason=f['evidence'] if kind!='trajectory' else 'Contains unverified job assignments.'
+                if not messagebox.askyesno('Raw geometry only',f"{self.run['folder']}\n{reason}\nExport raw coordinates without a verified job assignment?",parent=self.main_frame):
+                    return
+            tag=f"job_{f['job']}" if f['verified'] else f"unverified_frame_{f['frame']}"
+            tag+=f"_cycle_{f['record']}"
+            names.update(coord='coord_'+tag,xyz=tag+'.xyz',trajectory='raw_trajectory.xyz' if raw else 'trajectory.xyz')
         name=names[kind]
         path=filedialog.asksaveasfilename(parent=self.main_frame,initialfile=name,
                     defaultextension=Path(name).suffix,title='Save and open dashboard' if kind=='html' else 'Export '+kind)
@@ -686,6 +727,8 @@ class TurbomoleModule(BaseModule):
             text.configure(bg=p['tree_bg'],fg=p['fg'],insertbackground=p['fg'])
         for viewer in (self.viewer,self.creator.viewer,self.results.viewer):
             self.theme_viewer(viewer,p,dark)
+        if self.run:
+            self.status.configure(foreground=self.good if self.run['startCycle'] is not None and self.run['axis']=='Job' else self.alert)
         if self.frames:
             self.jump(self.step)
 
@@ -703,7 +746,8 @@ class TurbomoleModule(BaseModule):
         if not self.run:
             return self.pending or {'folders':[]}
         return {'folders':self.folders,'scan':self.scan,'folder':self.run['folder'],
-                'group':self.group.get(),'job':self.frames[self.step]['i'] if self.frames else None}
+                'group':self.group.get(),'job':self.frames[self.step]['job'] if self.frames else None,
+                'position':self.frames[self.step]['position'] if self.frames else None}
 
     def apply_session_state(self,state):
         if not isinstance(state,dict):

@@ -459,7 +459,7 @@ class NTOView(ttk.Frame):
         except ValueError as e:
             messagebox.showerror('Generate NTOs',str(e),parent=self)
             return
-        parent = filedialog.askdirectory(parent=self,mustexist=True,initialdir=self.source,
+        parent = filedialog.askdirectory(update=False,parent=self,mustexist=True,initialdir=self.source,
                     title='Choose where to create a new NTO folder for '+vector)
         if not parent:
             return

@@ -5,6 +5,7 @@ from tkinter import filedialog
 
 history = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home()/'.config')/'AutoChemy'/'turbomole-folder'
 _last = None
+listeners=set()
 
 def remember(path):
     global _last
@@ -14,6 +15,8 @@ def remember(path):
     if not folder.is_dir():
         return
     _last = folder
+    for callback in tuple(listeners):
+        callback(folder)
     try:
         history.parent.mkdir(parents=True,exist_ok=True)
         tmp = history.with_suffix('.'+str(os.getpid()))
@@ -22,19 +25,23 @@ def remember(path):
     except OSError:
         pass
 
-def choose(fn,**kw):
+def current():
     folder = _last
     if folder is None:
         try:
             folder = Path(history.read_text(encoding='utf-8'))
         except (OSError,ValueError):
             pass
-    if folder and folder.is_dir():
+    return folder if folder and folder.is_dir() else None
+
+def choose(fn,update=True,**kw):
+    folder=current()
+    if folder:
         kw['initialdir'] = str(folder)
     elif not kw.get('initialdir'):
         kw['initialdir'] = str(Path.home())
     result = fn(**kw)
-    if result:
+    if result and update:
         remember(result)
     return result
 
@@ -45,4 +52,4 @@ def askdirectory(**kw):
     return choose(filedialog.askdirectory,**kw)
 
 def asksaveasfilename(**kw):
-    return choose(filedialog.asksaveasfilename,**kw)
+    return choose(filedialog.asksaveasfilename,update=False,**kw)

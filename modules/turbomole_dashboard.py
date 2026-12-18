@@ -66,11 +66,13 @@ def stats(v):
 def gradients(text, notes):
     """Read complete gradient blocks only. Decimal and Fortran exponents work."""
     frames = []
+    block = 0
     lines = text.splitlines()
     for i, line in enumerate(lines):
         h = HEADER.match(line)
         if not h:
             continue
+        block += 1
         j = i + 1
         while j < len(lines):
             p = lines[j].split()
@@ -89,7 +91,7 @@ def gradients(text, notes):
             if any(len(r) != 3 for r in grad) or any(len(r.split()) != 3 for r in lines[j:j+n]):
                 raise ValueError()
             gn, gr, gm = stats(flat(grad))
-            frames.append(dict(record=int(h[1]), method=h[2].strip(), E=number(h[3]),
+            frames.append(dict(position=block,record=int(h[1]), method=h[2].strip(), E=number(h[3]),
                                atoms=labels, xyz=xyz, grad=grad, gn=gn, gr=gr, gm=gm))
         except (ValueError, IndexError):
             notes.append('Skipped incomplete or unreadable gradient record '+h[1]+'.')
@@ -205,11 +207,114 @@ def electronic(log):
     return {k:v for k,v in out.items() if v is not None}
 
 
+
+def job_evidence(log):
+    """Use only the calculated result, never STATPT's incoming ENERGY = line."""
+    marks = list(re.finditer(r'^\s*gradient norm\s*:\s*('+N+r')',log,re.I|re.M))
+    if len(marks)!=1:
+        return None
+    section = log[:marks[0].start()]
+    norm = number(marks[0][1])
+    energy = None
+    for pattern in (r'Total energy of excited state\s*:',r'ECC2\+Excitation energy\s*:',
+                    r'Final CC2 energy\s*:',r'\|\s*total energy\s*='):
+        found = re.findall(pattern+r'\s*('+N+')',section,re.I)
+        if found:
+            if len(found)!=1:
+                return None
+            energy = number(found[0])
+            break
+    if energy is None:
+        return None
+    headers = list(re.finditer(r'atomic coordinates\s+atom\s+charge[^\n]*\n',section,re.I))
+    coords = None
+    if headers:
+        coords = []
+        for line in section[headers[-1].end():].splitlines():
+            p = line.split()
+            if len(p)<4 or not all(re.fullmatch(N,v) for v in p[:3]):
+                if coords or p:
+                    break
+                continue
+            coords.append((p[3].lower(),[number(v) for v in p[:3]]))
+    return energy,norm,coords
+
+
+def map_jobs(frames,logs,notes):
+    """One-to-one evidence matching, independent of cycle counters and gaps."""
+    candidates = {}
+    seen = {}
+    conflicts = set()
+    for index,f in enumerate(frames):
+        f.update(job=None,verified=False,
+                 evidence='No unique job output with matching calculated energy and gradient norm')
+    for j,log in logs.items():
+        labels = re.findall(r'(?im)^ *OPTIMIZATION CYCLE\s+(\d+)',log)
+        if labels and (len(labels)!=1 or int(labels[0])!=j):
+            notes.append(f'job.{j} has conflicting cycle labels.')
+            continue
+        ev = job_evidence(log)
+        if ev is None:
+            continue
+        energy,norm,coords = ev
+        matches = []
+        for idx,f in enumerate(frames):
+            if abs(energy-f['E'])>2e-8 or abs(norm-f['gn'])>max(1e-8,abs(norm)*1e-6):
+                continue
+            if coords is not None:
+                if len(coords)!=len(f['xyz']) or any(
+                        el!=atom.lower() or any(abs(u-v)>5.1e-9 for u,v in zip(row,p))
+                        for (el,row),atom,p in zip(coords,f['atoms'],f['xyz'])):
+                    f['evidence']='Coordinate or atom-order mismatch'
+                    continue
+            matches.append(idx)
+        if len(matches)==1:
+            i=matches[0]
+            candidates[j]=(i,coords is not None)
+            if i in seen:
+                conflicts.update((seen[i],j))
+            seen[i]=j
+        elif matches:
+            for i in matches:
+                frames[i]['evidence']='Repeated geometry or indistinguishable records'
+    for j in conflicts:
+        frames[candidates.pop(j)[0]]['evidence']='Multiple jobs match this geometry'
+    ordered = sorted((i,j) for j,(i,has_xyz) in candidates.items() if has_xyz)
+    if any(a[1] >= b[1] for a,b in zip(ordered,ordered[1:])):
+        notes.append('WARNING: matched jobs appear out of order. Check for mixed runs before restarting.')
+        for i,j in ordered:
+            frames[i]['evidence']='Conflicting job order across the gradient history'
+        return None
+    direct = {j:i for j,(i,has_xyz) in candidates.items() if has_xyz}
+    for j,(i,has_xyz) in candidates.items():
+        f=frames[i]
+        if not has_xyz and not (0<i<len(frames)-1 and frames[i+1]['position']==frames[i]['position']+1==frames[i-1]['position']+2 and direct.get(j-1)==i-1 and direct.get(j+1)==i+1
+                                and frames[i-1]['record']+1==f['record']==frames[i+1]['record']-1):
+            f['evidence']='No coordinates and insufficient independently verified neighbors'
+            continue
+        f.update(job=j,verified=True,evidence=('Coordinates and atom order' if has_xyz else 'Both neighboring jobs')
+                 +' + calculated energy + gradient norm')
+    return next((i for i,f in enumerate(frames) if f['job']==0),None)
+
+
+def mapping_summary(frames,start_cycle,earlier):
+    if not frames:
+        return 'Start unknown · no complete gradient'
+    count=sum(f['verified'] for f in frames)
+    if start_cycle is not None:
+        start=f'Job 0 starts at gradient cycle {start_cycle} · {earlier} earlier records'
+    else:
+        start=f'Start uncertain · first displayed gradient cycle {frames[0]["record"]} · job 0 unverified'
+        if earlier:
+            start+=f' · {earlier} possible earlier records hidden'
+    return start+f' · {count}/{len(frames)} verified'+(' · check unverified frames' if count<len(frames) else '')
+
+
 def resolve(p):
     p = Path(p).expanduser().resolve()
     if p.is_file():
         return p.parent
-    if (p/'job.start').exists() or (p/'job.0').exists():
+    if (p/'job.start').exists() or (p/'job.last').exists() or any(x.suffix[1:].isdigit() for x in p.glob('job.*')):
         return p
     b = p/'BACK'
     if (b/'job.start').exists() or (b/'gradient').exists() or (b/'GEO_OPT_FAILED').exists():
@@ -220,7 +325,7 @@ def resolve(p):
 def discover(root):
     for parent, sub, files in os.walk(root):
         sub[:] = sorted(x for x in sub if not x.startswith('.'))
-        if ({'GEO_OPT_FAILED','GEO_OPT_CONVERGED','job.start','job.0'} & set(files)
+        if ({'GEO_OPT_FAILED','GEO_OPT_CONVERGED','job.start','job.last'} & set(files) or any(re.fullmatch(r'job\.\d+',n) for n in files)
                 or ('jobex.out' in files and re.search(r'OPTIMIZATION CYCLE|ERROR in ',read(Path(parent)/'jobex.out')))):
             yield resolve(parent)
 
@@ -241,7 +346,11 @@ def analyze(path, keep_all=False, start_record=None):
         if p.is_file() and p.suffix[1:].isdigit():
             logs[int(p.suffix[1:])] = read(p)
     if lastno is not None:
-        logs.setdefault(int(lastno),last)
+        n=int(lastno)
+        if n in logs and job_evidence(logs[n])!=job_evidence(last):
+            logs[n]=''
+        else:
+            logs.setdefault(n,last)
     latest = logs[max(logs)] if logs else last
     if not (start or summary or last or logs or failed or converged or (folder/'gradient').is_file() or re.search(r'^\$grad\b',control,re.M)):
         raise ValueError('No TURBOMOLE optimization data found')
@@ -251,41 +360,44 @@ def analyze(path, keep_all=False, start_record=None):
         gradient_file = 'gradient'
     frames = gradients(get(gradient_file) or get('gradient') or control, notes)
     nraw = len(frames)
-    if not frames and not (start or last or logs or failed or converged or summary):
+    file_start=frames[0]['record'] if frames else None
+    missing_blocks=len(notes)
+    first = map_jobs(frames,logs,notes)
+    start_cycle = frames[first]['record'] if first is not None else None
+    if not frames and not (start or last or logs or failed or converged or summary or notes):
         raise ValueError('No complete gradient or job output found')
     if start_record is not None:
         indices = [i for i,f in enumerate(frames) if f['record']==start_record]
         if not indices:
             raise ValueError('Requested gradient record was not found')
-        frames = frames[indices[-1]:]
+        if len(indices)!=1:
+            raise ValueError('Repeated gradient cycle. Select a unique starting record.')
+        frames = frames[indices[0]:]
     elif not keep_all and frames:
-        # Match the numbered job.0 energy first. Otherwise avoid crossing a record
-        # discontinuity when the job number and/or excited-state output confirm it.
-        cut = 0
-        e0 = value(r'ECC2\+Excitation energy\s*:\s*('+N+')', logs.get(0,''))
-        if e0 is None:
-            e0 = value(r'Final CC2 energy\s*:\s*('+N+')', logs.get(0,''))
-        if e0 is not None:
-            match = [i for i,f in enumerate(frames) if abs(f['E']-e0)<2e-8]
-            if match:
-                cut = match[0]
-        if not cut:
+        cut = first or 0
+        if first is None:
             jumps = [i for i in range(1,len(frames)) if frames[i]['record']<=frames[i-1]['record']
                      or frames[i]['atoms']!=frames[i-1]['atoms'] or frames[i]['method']!=frames[i-1]['method']
                      or (frames[i]['record']>frames[i-1]['record']+1 and
                          (('ECC2+Excitation energy' in last) or (lastno and len(frames)-i==int(lastno)+1)))]
             if jumps:
                 cut = jumps[-1]
-        if lastno is not None and 'ECC2+Excitation energy' in last and not cut:
-            count = int(lastno)+1
-            last_energy = value(r'ECC2\+Excitation energy\s*:\s*('+N+')',last)
-            if len(frames)>count and last_energy is not None and abs(frames[-1]['E']-last_energy)<2e-8:
-                cut = len(frames)-count
+        if first is None and (not cut or any(f['verified'] for f in frames[:cut])):
+            cut = 0
         frames = frames[cut:]
     if nraw>len(frames):
-        notes.append(f'Excluded {nraw-len(frames)} earlier gradient records. Use --all-records to inspect them.')
+        notes.append(f'Hidden {nraw-len(frames)} earlier records. See all records to check the boundary.')
     if len({tuple(f['atoms']) for f in frames})>1:
         raise ValueError('The atom lists differ. Select a single trajectory with --start-record.')
+    mapping=mapping_summary(frames,start_cycle,first if first is not None else nraw-len(frames))
+    if file_start is not None:
+        mapping+=f' · First complete cycle in file: {file_start}'
+    if missing_blocks:
+        mapping+=f' · WARNING: {missing_blocks} unreadable gradient block(s)'
+    notes.insert(0,mapping)
+    if first is None:
+        notes.append('The first displayed cycle may include inherited history. A missing or ambiguous job.0 prevents start verification.')
+    axis='Job' if frames and all(f['verified'] for f in frames) else 'Frame'
     limits0 = limits(start)
     opt = 'STATPT' if 'STATPT' in start.upper() or 'CONVERGENCE INFORMATION' in latest else (
         'AIOPT' if 'AIOPT' in start.upper() or 'aiopt cycle' in latest.lower() else 'Unknown optimizer')
@@ -296,25 +408,20 @@ def analyze(path, keep_all=False, start_record=None):
         step = re.search(r'aiopt cycle\s+\d+\s+summary|CONVERGENCE INFORMATION',s,re.I)
         return bool(grad and step and grad.start()<step.start())
 
-    offset = 0
-    same_job = gradient_first(last) or any(gradient_first(log) for log in logs.values())
-    if same_job and frames and lastno is not None and gradient_first(last):
-        offset = int(lastno)-len(frames)+1
-    if frames and lastno is not None:
-        final = value(r'ECC2\+Excitation energy\s*:\s*('+N+')',last)
-        if final is None:
-            final = value(r'Final CC2 energy\s*:\s*('+N+')',last)
-        if final is not None and abs(final-frames[-1]['E'])<2e-8:
-            offset = int(lastno)-len(frames)+1
     last_coord = get_coord(get('coord'),frames[-1]['atoms']) if frames else None
     en = {}
     for line in get('energy').splitlines():
         bits = line.split()
         if len(bits)>=2 and bits[0].isdigit() and re.fullmatch(N,bits[1]):
-            en[int(bits[0])] = number(bits[1])
+            n=int(bits[0])
+            en[n] = number(bits[1]) if n not in en else None
     for i,f in enumerate(frames):
-        j = i+offset
-        f['i'] = j
+        j = f['job']
+        f['frame']=i+1
+        f['i']=j if axis=='Job' else i+1
+        f['label']=f'Job {j}' if j is not None else f'Frame {i+1} · unverified'
+        f['mapping']='Verified' if f['verified'] else 'Unverified'
+        linked = i>0 and frames[i-1]['position']+1==f['position'] and frames[i-1]['record']+1==f['record'] and (not frames[i-1]['verified'] or not f['verified'] or frames[i-1]['job']+1==j)
         log = logs.get(j,'')
         reportE = value(r'ECC2\+Excitation energy\s*:\s*('+N+')',log)
         if reportE is not None and abs(reportE-f['E'])>2e-8:
@@ -324,24 +431,28 @@ def analyze(path, keep_all=False, start_record=None):
             f.update(electronic(log))
             if reportE is not None:
                 f['E'] = reportE
-        if f['record'] in en:
+        if f['record'] in en and en[f['record']] is not None:
             f['scf'] = en[f['record']]
-        if i:
+        if linked:
             f['delta'] = f['E']-frames[i-1]['E']
             f['de'] = abs(f['delta'])
         # Use the subsequent geometry, including the last attempted point only
         # if a following log confirms that an optimizer step was taken.
-        nextlog = logs.get(j if same_job else j+1,'')
+        nextlog = logs.get(j if gradient_first(log) else j+1,'') if j is not None else ''
         prevE = value(r'^\s*ENERGY =\s*('+N+r') a\.u\.',nextlog)
         if prevE is None:
             prevE = value(r'^\s*Energy\s+('+N+r')\s*$',nextlog)
-        if prevE is not None and abs(prevE-f['E'])>2e-8:
+        if nextlog and (prevE is None or abs(prevE-f['E'])>2e-8):
             nextlog = ''
             notes.append(f'Ignored mismatched optimizer summary after job {j}.')
         table = optimization_table(nextlog)
         if table and not limits0:
             limits0.update({k:v[1] for k,v in table.items()})
         dest = frames[i+1]['xyz'] if i+1<len(frames) else (last_coord if table else None)
+        if i+1<len(frames):
+            after=frames[i+1]
+            if after['position']!=f['position']+1 or after['record']!=f['record']+1 or (j is not None and after['verified'] and after['job']!=j+1):
+                dest=None
         if dest and (dest != f['xyz'] or i+1<len(frames)):
             disp = [a-b for a,b in zip(flat(dest),flat(f['xyz']))]
             f['step'],f['dr'],f['dm'] = stats(disp)
@@ -352,7 +463,7 @@ def analyze(path, keep_all=False, start_record=None):
         f['gdiis'] = 'GDIIS step:' in nextlog
         f['checks'] = {}
         for k,threshold in limits0.items():
-            if k in f and (k!='de' or i):
+            if k in f and (k!='de' or linked):
                 f['checks'][k] = table[k][2] if k in table else f[k]<=threshold
         f['reported'] = [k for k in table if k in f['checks']]
         f['pass'] = sum(f['checks'].values())
@@ -387,12 +498,12 @@ def analyze(path, keep_all=False, start_record=None):
         notes.append('Both success and failure markers are present. Verify which run they belong to.')
     if status=='Converged':
         reason=['TURBOMOLE wrote GEO_OPT_CONVERGED. Confirm a minimum with vibrational analysis.']
-    if logs and status=='Failed' and (not frames or max(logs)>frames[-1]['i']):
+    if logs and status=='Failed' and (not frames or frames[-1]['verified'] and max(logs)>frames[-1]['job']):
         reason.insert(0,'Job '+str(max(logs))+' stopped before a complete gradient.')
     if status=='Converged' and 'relaxed echange' in last:
         notes.append('AIOPT reported a relaxed energy-change test. The success marker takes precedence over individual nominal limits.')
     if frames and len(logs)<len(frames):
-        notes.append(f'Only {sum(f["i"] in logs for f in frames)} of {len(frames)} frames have matching job outputs. Missing values are left blank.')
+        notes.append(f'Only {sum(f["verified"] for f in frames)} of {len(frames)} frames have matching job outputs. Missing values are left blank.')
     if not limits0 and frames:
         notes.append('No convergence limits were recovered. No default thresholds were assumed.')
     if frames and not logs:
@@ -407,7 +518,7 @@ def analyze(path, keep_all=False, start_record=None):
     if any(f['i']<0 for f in frames):
         notes.append('Negative local indices represent inherited records before job 0. Check the original record numbers.')
     name = top.name if folder==top or folder.name=='BACK' else top.name+' / '+folder.name
-    return dict(name=name,folder=str(folder),frames=frames,atoms=atoms,status=status,
+    return dict(name=name,folder=str(folder),mapping=mapping,axis=axis,startCycle=start_cycle,frames=frames,atoms=atoms,status=status,
                 reason=' '.join(reason),notes=notes,limits=limits0,optimizer=opt,method=method,
                 basis=basis,symmetry=find(r'^\$symmetry\s+(\S+)',control,''),source=sorted(logs),
                 failure=failure if status=='Failed' else {},title=find(r'^\$title\s*\n([^\n$]+)',control,''))
@@ -422,17 +533,17 @@ PAGE = r'''<!doctype html>
 @media print{body{background:white}.grid{display:block}.left{grid-template-columns:1fr 1fr}.chart,.panel{break-inside:avoid}.tools,.exports,.controlrow,.tabs,button#reset,#tip{display:none!important}.chart canvas{height:165px}.chart{border:1px solid #ddd}header{color:#123;background:white}.scroll{max-height:none}main{padding:0}}
 </style></head>
 <body><header><div class="between"><div class="row"><svg width="35" height="35" viewBox="0 0 40 40" aria-hidden="true"><path d="M7 25L16 8L32 15L29 32Z" fill="none" stroke="#88ddd3" stroke-width="2.4"/><g fill="#ccf3e8"><circle cx="7" cy="25" r="5"/><circle cx="16" cy="8" r="4"/><circle cx="32" cy="15" r="5"/><circle cx="29" cy="32" r="4"/></g></svg><div><div class="hint">TURBOMOLE  /  JOBEX</div><h1>Optimization explorer</h1></div></div><select aria-label="Calculation" id="run"></select><button id="allRuns">Compare runs</button></div></header>
-<main><div class="row meta"><b id="status"></b><span id="reason"></span><span id="method"></span></div>
+<main><div id="mapping" class="panel"></div><div class="row meta"><b id="status"></b><span id="reason"></span><span id="method"></span></div>
 <div class="panel" id="noData" hidden></div>
 <div id="work"><div class="grid"><aside class="left">
 <div class="viewer panel"><div class="between"><h2>Geometry <span id="frame" class="step"></span></h2><span id="record" class="pill"></span></div>
 <canvas id="mol" aria-label="Rotate the molecule by dragging. Select two atoms to plot a distance."></canvas>
 <div id="measurement"></div><div class="row tools"><label><input id="labels" type="checkbox">Labels</label><label><input id="forces" type="checkbox">Forces</label><label><input id="ghost" type="checkbox">Overlay</label><button id="reset">Reset view</button></div>
-<div class="exports row"><button id="coord" class="primary">Save coord</button><button id="xyz">XYZ</button><button id="trajectory">Trajectory</button><button id="snapshot">PNG</button></div></div>
+<div id="proof" class="minor"></div><div class="exports row"><button id="coord" class="primary">Save coord</button><button id="xyz">XYZ</button><button id="trajectory">Trajectory</button><button id="snapshot">PNG</button></div></div>
 <div class="panel"><div class="between"><h2>Convergence</h2><span id="score" class="pill"></span></div><div class="minor"><div class="sub">Total energy · Eh</div><div id="energyline" class="big"></div></div><div id="checks" class="scroll minor"></div><div class="minor hint" id="checknote"></div></div>
 <div class="panel"><div class="between"><h2>Steps to inspect</h2><span class="pill">Jump to job</span></div><div id="events"></div></div>
 </aside>
-<section class="right"><div class="panel row controlrow"><div><button id="back" title="Previous frame">‹</button><button id="play">Play</button><button id="next" title="Next frame">›</button></div><input id="slide" aria-label="Current job" type="range" min="0" value="0"><select id="step" aria-label="Select job"></select><button id="csv">Save CSV</button></div>
+<section class="right"><div class="panel row controlrow"><div><button id="back" title="Previous frame">‹</button><button id="play">Play</button><button id="next" title="Next frame">›</button></div><input id="slide" aria-label="Current point" type="range" min="0" value="0"><select id="step" aria-label="Select point"></select><button id="csv">Save CSV</button></div>
 <div class="cards" id="highlights"></div>
 <div class="between toolbar"><div class="row tabs" id="tabs"><button data-tab="conv">Convergence</button><button data-tab="energy">Energy &amp; steps</button><button data-tab="states">States</button><button data-tab="rows">Step table</button></div>
 <select id="zoom" aria-label="Plot range"><option value="0">Full range</option><option value="4">±4 steps</option><option value="10">±10 steps</option><option value="20">±20 steps</option></select></div>
@@ -456,18 +567,18 @@ let run=0,ix=0,ref=0,ri=0,tab='conv',timer=null,sortKey='i',sortDir=1,charts=[],
 const R=()=>runs[run], F=()=>R().frames, A=()=>F()[ix], Q=()=>runs[ref], P=()=>Q().frames[ri],same=()=>R().atoms.join(',')===Q().atoms.join(','),valid=v=>typeof v==='number'&&Number.isFinite(v);
 function best(rows,key,max=false){let b=-1;rows.forEach((f,i)=>{if(key==='pass'&&!f.tested)return;if(valid(f[key])&&(b<0||(max?f[key]>rows[b][key]:f[key]<rows[b][key])))b=i});return b}
 function opts(el,items,value){el.replaceChildren();items.forEach(([k,v])=>el.add(new Option(v,k)));el.value=String(value)}
-const allOpts=r=>r.frames.map((f,k)=>[k,'Job '+f.i]),sel=(a,n)=>a[n]||null;
+const allOpts=r=>r.frames.map((f,k)=>[k,f.label+' · Cycle '+f.record]),sel=(a,n)=>a[n]||null;
 const distance=(a,b)=>Math.hypot(...a.map((v,k)=>v-b[k]));
 const flag=f=>f.inertia||f.complex||f.error||f.gap!=null&&f.gap<.05||f.margin!=null&&Math.abs(f.margin)<.1;
 function short(s){return String(s).replace(/[^A-Za-z0-9_.-]/g,'_')}
 function download(name,content,type='text/plain'){const link=document.createElement('a'),url=URL.createObjectURL(new Blob([content],{type}));link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),2000)}
 function png(c,n){c.toBlob(blob=>download(n+'.png',blob,'image/png'))}
-function xyz(f){return R().atoms.length+'\n'+short(R().name)+' job '+f.i+'  E = '+f.E.toFixed(12)+' Eh\n'+f.xyz.map((row,j)=>R().atoms[j]+'  '+row.map(x=>(x*B).toFixed(10)).join('  ')).join('\n')+'\n'}
+function xyz(f){return R().atoms.length+'\n'+short(R().name)+' '+f.label+' · Cycle '+f.record+' · Frame '+f.frame+' · Position '+f.position+' · '+f.mapping+' · '+f.evidence+' · '+R().folder+'  E = '+f.E.toFixed(12)+' Eh\n'+f.xyz.map((row,j)=>R().atoms[j]+'  '+row.map(x=>(x*B).toFixed(10)).join('  ')).join('\n')+'\n'}
 function saveCSV(){
- const cols={i:'job',record:'gradient_record',E:'energy_Eh',delta:'delta_Eh',de:'abs_delta_Eh',gm:'max_grad_Eh_bohr',gr:'rms_grad_Eh_bohr',gn:'grad_norm_Eh_bohr',dm:'max_next_displ_bohr',dr:'rms_next_displ_bohr',step:'next_step_bohr',ground:'ground_CC2_Eh',scf:'SCF_Eh',slot:'target_slot',gap:'gap_1_2_eV',near:'nearest_gap_eV',dip:'relaxed_dipole_D',pass:'passed',tested:'tested',inertia:'next_hessian_warning',gdiis:'next_gdiis',dist:'picked_distance_A'};
+ const cols={job:'job',record:'gradient_record',position:'gradient_position',frame:'display_frame',mapping:'mapping',evidence:'evidence',startCycle:'start_cycle',sourceFolder:'source_folder',E:'energy_Eh',delta:'delta_Eh',de:'abs_delta_Eh',gm:'max_grad_Eh_bohr',gr:'rms_grad_Eh_bohr',gn:'grad_norm_Eh_bohr',dm:'max_next_displ_bohr',dr:'rms_next_displ_bohr',step:'next_step_bohr',ground:'ground_CC2_Eh',scf:'SCF_Eh',slot:'target_slot',gap:'gap_1_2_eV',near:'nearest_gap_eV',dip:'relaxed_dipole_D',pass:'passed',tested:'tested',inertia:'next_hessian_warning',gdiis:'next_gdiis',dist:'picked_distance_A'};
  for(const k of rootKeys(F()))cols[k]=k[0]==='o'?'abs_overlap_'+k.slice(1):'root_'+k.slice(1)+'_eV';
  let lines=[[...Object.values(cols),...baseKeys.map(k=>k+'_pass')].join(',')];
- for(const f of F())lines.push([...Object.keys(cols).map(k=>f[k]??''),...baseKeys.map(k=>f.checks[k]??'')].join(','));
+ for(const f of F())lines.push([...Object.keys(cols).map(k=>k==='sourceFolder'?'"'+R().folder.replaceAll('"','""')+'"':k==='startCycle'?(R().startCycle??''):(f[k]??'')),...baseKeys.map(k=>f.checks[k]??'')].join(','));
  download(short(R().name)+'_steps.csv',lines.join('\r\n'),'text/csv')
 }
 function rootKeys(fr){return [...new Set(fr.flatMap(t=>Object.keys(t).filter(k=>/^[eo]\d+$/.test(k))))].sort((a,b)=>a[0].localeCompare(b[0])||+a.slice(1)- +b.slice(1))}
@@ -478,15 +589,17 @@ for(const r of runs){
 }
 function metrics(){
  let a=F();const m=[['Lowest energy','E',false,8],['Lowest max gradient','gm',false,7],['Lowest RMS gradient','gr',false,7],['Most tests passed','pass',true,0]];
- $('highlights').innerHTML=m.map(([title,k,high,n])=>{let j=best(a,k,high),f=a[j];if(k==='pass'&&!a.some(x=>x.tested))return '<button disabled><span>Tests passed</span><b>—</b><small>No limits available</small></button>';return '<button data-j="'+j+'" class="'+(j===ix?'focus':'')+'"><span>'+title+'</span><b>Job '+f.i+'</b><small>'+(k==='pass'?f.pass+' of '+f.tested+' checked':num(f[k],n)+' '+units(k))+'</small></button>'}).join('');
+ $('highlights').innerHTML=m.map(([title,k,high,n])=>{let j=best(a,k,high),f=a[j];if(k==='pass'&&!a.some(x=>x.tested))return '<button disabled><span>Tests passed</span><b>—</b><small>No limits available</small></button>';return '<button data-j="'+j+'" class="'+(j===ix?'focus':'')+'"><span>'+title+'</span><b>'+f.label+'</b><small>'+(k==='pass'?f.pass+' of '+f.tested+' checked':num(f[k],n)+' '+units(k))+'</small></button>'}).join('');
  let important=[['Closest energy change','de',false],['Largest gradient','gm',true],['Largest proposed step','step',true],['Smallest 1–2 gap','gap',false],['Strongest reference match','o1',true],['Most similar overlaps','ambig',false]];
  for(const f of a)if(valid(f.margin))f.ambig=Math.abs(f.margin);
- let ev=important.map(([title,k,high])=>{let j=best(a,k,high);if(j<0)return '';let f=a[j];return '<button class="event" data-j="'+j+'"><span>'+title+'<small>'+num(f[k],k==='de'?8:5)+' '+units(k==='ambig'?'margin':k)+'</small></span><b>Job '+f.i+'</b></button>'}).join('');
+ let ev=important.map(([title,k,high])=>{let j=best(a,k,high);if(j<0)return '';let f=a[j];return '<button class="event" data-j="'+j+'"><span>'+title+'<small>'+num(f[k],k==='de'?8:5)+' '+units(k==='ambig'?'margin':k)+'</small></span><b>'+f.label+'</b></button>'}).join('');
  let ok=a.filter(t=>t.checks.gm&&(!('gr' in R().limits)||t.checks.gr));
  $('events').innerHTML=ev+'<div class="minor hint">'+(ok.length?'Gradient tests passed at '+ok.slice(0,20).map(t=>'<button data-j="'+a.indexOf(t)+'">'+t.i+'</button>').join(' ')+(ok.length>20?' and '+(ok.length-20)+' more.':''):'No recorded gradient pass.')+'</div>'
 }
 function checks(){
- let f=A(),r=R();$('frame').textContent='· Job '+f.i;$('record').textContent='Record '+f.record;$('energyline').textContent=f.E.toFixed(10);
+ let f=A(),r=R();$('frame').textContent='· '+f.label;$('record').textContent='Cycle '+f.record;
+ $('proof').textContent='Frame '+f.frame+' · Gradient position '+f.position+' · '+f.mapping+' — '+f.evidence;
+ $('proof').className='minor '+(f.verified?'ok':'warn');$('coord').textContent=f.verified?'Save coord':'Raw coord';$('energyline').textContent=f.E.toFixed(10);
  $('score').textContent=f.tested?f.pass+' / '+f.tested+' checked':'No tests';
  $('checks').innerHTML='<table><thead><tr><th>Quantity</th><th>Value</th><th>Limit</th></tr></thead><tbody>'+baseKeys.map((k,i)=>{let v=f.optimizerValues?.[k]??f[k];if(valid(f[k])&&valid(v)&&Math.abs(v-f[k])<=Math.max(5.1e-8,Math.abs(v)*.00051))v=f[k];return '<tr><td>'+['|ΔE|','RMS grad.','Max grad.','RMS step','Max step'][i]+'</td><td class="'+(f.checks[k]==null?'':f.checks[k]?'ok':'warn')+'">'+num(v,7)+'</td><td>'+num(r.limits[k],5)+'</td></tr>'}).join('')+'</tbody></table>';
  $('checknote').textContent=(f.reported.length?'Printed tests take priority. ':'Tests estimated from saved Cartesian data. ')+'Green passes, peach exceeds the limit. Missing or unused tests stay blank. Energy in Eh, gradients in Eh/bohr, steps in bohr.';
@@ -495,20 +608,20 @@ function checks(){
 }
 function comparison(){
  let f=A(),q=P(),k=['E','de','gr','gm','dr','dm','gap','o1'];if(pick.length===2)k.push('dist');
- k=k.filter(x=>valid(f[x])||valid(q[x]));$('compareGrid').innerHTML='<table><thead><tr><th>Metric</th><th>Selected · '+f.i+'</th><th>Compare · '+q.i+'</th><th>Difference</th></tr></thead><tbody>'+k.map(x=>{let n=x==='E'?10:x==='de'?9:x==='o1'?3:7;let diff=valid(f[x])&&valid(q[x])?f[x]-q[x]:null;return '<tr><td>'+esc(labels[x])+' '+units(x)+'</td><td>'+num(f[x],n)+'</td><td>'+num(q[x],n)+'</td><td>'+num(diff,n)+'</td></tr>'}).join('')+'</tbody></table>';
+ k=k.filter(x=>valid(f[x])||valid(q[x]));$('compareGrid').innerHTML='<table><thead><tr><th>Metric</th><th>Selected · '+f.label+'</th><th>Compare · '+q.label+'</th><th>Difference</th></tr></thead><tbody>'+k.map(x=>{let n=x==='E'?10:x==='de'?9:x==='o1'?3:7;let diff=valid(f[x])&&valid(q[x])?f[x]-q[x]:null;return '<tr><td>'+esc(labels[x])+' '+units(x)+'</td><td>'+num(f[x],n)+'</td><td>'+num(q[x],n)+'</td><td>'+num(diff,n)+'</td></tr>'}).join('')+'</tbody></table>';
  let d=same()?Math.sqrt(f.xyz.reduce((s,p,i)=>s+distance(p,q.xyz[i])**2,0)/f.xyz.length)*B:null;
  $('compareInfo').textContent=(d==null?'Atom lists differ. Overlay unavailable.':'RMS distance in the saved coordinate frame · '+num(d,6)+' Å per atom. No alignment applied.')+(run!==ref?' Cross-run differences require compatible systems, methods and state definitions.':'');
  $('ghost').disabled=!same();if(!same())$('ghost').checked=false;
 }
 function overview(){
- $('runTable').innerHTML='<table><thead><tr><th>Calculation</th><th>Status</th><th>Optimizer</th><th>Steps</th><th>Lowest energy / Eh</th><th>Min max |g|</th><th>Best max |g| job</th><th>Last max |g|</th></tr></thead><tbody>'+runs.map((r,j)=>{let a=r.frames,m=a[best(a,'gm')];return '<tr data-run="'+j+'" class="'+(j===run?'current':'')+'"><td>'+esc(r.name)+'</td><td>'+esc(r.status)+'</td><td>'+r.optimizer+'</td><td>'+a.length+'</td><td>'+num(a[best(a,'E')]?.E,9)+'</td><td>'+num(m?.gm,7)+'</td><td>'+(m?.i??'—')+'</td><td>'+num(a.at(-1)?.gm,7)+'</td></tr>'}).join('')+'</tbody></table>';
+ $('runTable').innerHTML='<table><thead><tr><th>Calculation</th><th>Status</th><th>Optimizer</th><th>Steps</th><th>Lowest energy / Eh</th><th>Min max |g|</th><th>Best max |g| point</th><th>Last max |g|</th></tr></thead><tbody>'+runs.map((r,j)=>{let a=r.frames,m=a[best(a,'gm')];return '<tr data-run="'+j+'" class="'+(j===run?'current':'')+'"><td>'+esc(r.name)+'</td><td>'+esc(r.status)+'</td><td>'+r.optimizer+'</td><td>'+a.length+'</td><td>'+num(a[best(a,'E')]?.E,9)+'</td><td>'+num(m?.gm,7)+'</td><td>'+(m?.label??'—')+'</td><td>'+num(a.at(-1)?.gm,7)+'</td></tr>'}).join('')+'</tbody></table>';
  $('nrun').textContent=runs.length+' runs · Select a row to open it';
 }
 function history(){
- const keys=['i','record','E','de','gr','gm','dr','dm','o1','gap','pass'];let mode=$('filter').value;
+ const keys=['i','record','E','de','gr','gm','dr','dm','o1','gap','pass','position','frame','job','verified'];let mode=$('filter').value;
  let rows=F().map((f,j)=>({f,j})).filter(({f})=>mode==='all'||(mode==='flag'?flag(f):f.checks.gm&&(!('gr' in R().limits)||f.checks.gr)));
  rows.sort((a,b)=>a.f[sortKey]==null?1:b.f[sortKey]==null?-1:(a.f[sortKey]-b.f[sortKey])*sortDir);
- $('history').innerHTML='<table><thead><tr>'+['Job','Record','E / Eh','|ΔE|','RMS g','Max g','RMS step','Max step','|O₁|','Gap / eV','Pass'].map((t,j)=>'<th><button data-sort="'+keys[j]+'">'+t+(sortKey===keys[j]?(sortDir===1?' ↑':' ↓'):'')+'</button></th>').join('')+'</tr></thead><tbody>'+rows.map(({f,j})=>'<tr data-j="'+j+'" class="'+(ix===j?'current':'')+'">'+keys.map(k=>'<td class="'+(f.checks[k]==null?'':f.checks[k]?'ok':'warn')+'">'+(k==='pass'?(f.tested?f.pass+'/'+f.tested:'—'):num(f[k],['i','record'].includes(k)?0:k==='E'?9:k==='o1'?3:6))+'</td>').join('')+'</tr>').join('')+'</tbody></table>'+(rows.length?'':'<p class="hint">No matching steps.</p>');
+ $('history').innerHTML='<table><thead><tr>'+['Axis','Cycle','E / Eh','|ΔE|','RMS g','Max g','RMS step','Max step','|O₁|','Gap / eV','Pass','File pos.','Frame','Job ID','Verified'].map((t,j)=>'<th><button data-sort="'+keys[j]+'">'+t+(sortKey===keys[j]?(sortDir===1?' ↑':' ↓'):'')+'</button></th>').join('')+'</tr></thead><tbody>'+rows.map(({f,j})=>'<tr data-j="'+j+'" class="'+(ix===j?'current':'')+'">'+keys.map(k=>'<td class="'+(f.checks[k]==null?'':f.checks[k]?'ok':'warn')+'">'+(k==='verified'?(f.verified?'Yes':'No'):k==='pass'?(f.tested?f.pass+'/'+f.tested:'—'):num(f[k],['i','record','position','frame','job'].includes(k)?0:k==='E'?9:k==='o1'?3:6))+'</td>').join('')+'</tr>').join('')+'</tbody></table>'+(rows.length?'':'<p class="hint">No matching steps.</p>');
 }
 
 function ctxFor(c){
@@ -522,7 +635,7 @@ function graph(c,k,save=false){
  const l=k==='E'||k==='ground'||k==='scf'?87:67,r=w-14,t=save?34:14,b=h-26;
  let zoom=+$('zoom').value,lo=zoom?Math.max(0,ix-zoom):0,hi=zoom?Math.min(F().length-1,ix+zoom):F().length-1;
  const fr=F().slice(lo,hi+1),limit=R().limits[k],other=ref!==run&&$('overlayRun')?.checked;
- let v=fr.map(f=>f[k]),v2=other?fr.map(f=>Q().frames[f.i-(Q().frames[0]?.i??0)]?.[k]):[];
+ let v=fr.map(f=>f[k]),v2=other?fr.map(f=>f.verified?Q().frames.find(q=>q.verified&&q.job===f.job)?.[k]:null):[];
  let points=[...v,...v2,limit].filter(valid);if(!points.length){g.fillStyle='#5e7180';g.fillText('No values in this interval',16,38);return}
  let mn=points.reduce((a,x)=>Math.min(a,x)),mx=points.reduce((a,x)=>Math.max(a,x));
  let log=['de','gr','gm','dr','dm','step','gn','gap','near'].includes(k)&&mn>0&&mx/mn>8;
@@ -557,7 +670,7 @@ function graph(c,k,save=false){
  }
  line(X(selected),t,X(selected),b,'#ca561f',1.5,[4,3]);
  if(valid(v[selected])){dot(X(selected),Y(v[selected]),5.8,'#fff');dot(X(selected),Y(v[selected]),4.1,'#ca561f')}
- if(save){g.font='600 13px system-ui';g.textAlign='left';g.fillStyle='#19374f';g.fillText(labels[k]+' · '+units(k)+' vs job'+(log?' · log':'')+' · '+R().name,8,19,w-12)}
+ if(save){g.font='600 13px system-ui';g.textAlign='left';g.fillStyle='#19374f';g.fillText(labels[k]+' · '+units(k)+' vs '+R().axis+(log?' · log':'')+' · '+R().name,8,19,w-12)}
  c.parentElement.querySelector('.scale').textContent=[units(k),log?'log':''].filter(Boolean).join(' · ');
  c.pos=e=>lo+Math.max(0,Math.min(fr.length-1,Math.round((e.clientX-c.getBoundingClientRect().left-l)/(r-l)*(fr.length-1))))
 }
@@ -567,14 +680,14 @@ function buildCharts(){
  const state=R().rootKeys;let keys=tab==='conv'?['E','de','gr','gm','dr','dm']:tab==='states'?[...state,'gap','signedGap','near','margin','dip']:['E','delta','relative','gn','step','ground','scf','dip'];
  if(pick.length===2)keys.unshift('dist');
  keys=keys.filter(k=>F().some(f=>valid(f[k])));charts=[];$('charts').replaceChildren();
- $('colNote').textContent=isRows?'Sort by a column or select a row. Flags include Hessian warnings, complex roots, gaps below 0.05 eV or absolute overlaps within 0.10. These are inspection aids.':tab==='states'?'Slots follow the program’s output order within the target symmetry. Overlaps use the first homing reference. Missing electronic data are left blank. The 1–2 gap refers to those slots.':'Horizontal axis · job number. Step sizes refer to the move proposed from each geometry. Plots use Cartesian values. The checks at left use printed optimizer tests where available.';
+ $('colNote').textContent=isRows?'Sort by a column or select a row. Flags include Hessian warnings, complex roots, gaps below 0.05 eV or absolute overlaps within 0.10. These are inspection aids.':tab==='states'?'Slots follow the program’s output order within the target symmetry. Overlaps use the first homing reference. Missing electronic data are left blank. The 1–2 gap refers to those slots.':'Horizontal axis · '+R().axis+'. Step sizes refer to the move proposed from each geometry. Plots use Cartesian values. The checks at left use printed optimizer tests where available.';
  if(isRows){history();return}
  if(!keys.length){$('charts').innerHTML='<p class="empty">No retained state information for this run. Use jobex -keep to preserve individual CC2 outputs.</p>';return}
  for(let k of keys){
    let el=document.createElement('div');el.className='chart';el.innerHTML='<div class="between"><h3>'+esc(labels[k])+'</h3><div class="row"><small class="scale"></small><button title="Save plot as PNG" aria-label="Save '+esc(labels[k])+' plot">↓</button></div></div><canvas></canvas>';
    $('charts').append(el);let c=el.querySelector('canvas');c.setAttribute('aria-label',labels[k]+' versus job');charts.push([c,k]);
    c.onclick=e=>{if(c.pos)jump(c.pos(e))};
-   c.onpointermove=e=>{if(!c.pos)return;let j=c.pos(e),t=$('tip'),f=F()[j];t.textContent='Job '+f.i+'  ·  Record '+f.record+'\n'+labels[k]+'   '+num(f[k],k==='E'?10:7)+' '+units(k)+(R().limits[k]?'\nLimit   '+R().limits[k]:'');t.hidden=false;t.style.left=Math.max(5,Math.min(e.clientX+10,innerWidth-t.offsetWidth-9))+'px';t.style.top=Math.max(6,e.clientY-t.offsetHeight-10)+'px'};
+   c.onpointermove=e=>{if(!c.pos)return;let j=c.pos(e),t=$('tip'),f=F()[j];t.textContent=f.label+'  ·  Cycle '+f.record+' · Frame '+f.frame+'\n'+labels[k]+'   '+num(f[k],k==='E'?10:7)+' '+units(k)+(R().limits[k]?'\nLimit   '+R().limits[k]:'');t.hidden=false;t.style.left=Math.max(5,Math.min(e.clientX+10,innerWidth-t.offsetWidth-9))+'px';t.style.top=Math.max(6,e.clientY-t.offsetHeight-10)+'px'};
    c.onpointerleave=()=>$('tip').hidden=true;
    el.querySelector('button').onclick=()=>{graph(c,k,true);png(c,short(R().name)+'_'+k);graph(c,k)};
  }
@@ -617,7 +730,7 @@ function measure(){
 }
 
 function redraw(){if(!F().length)return;
- $('legendNote').textContent=ref===run?'Purple marker · job '+P().i:($('overlayRun').checked?'Dashed line · '+Q().name+' at matching job numbers. Limits apply to the current run.':'');
+ $('legendNote').textContent=ref===run?'Purple marker · '+P().label:($('overlayRun').checked?'Dashed line · '+Q().name+' at matching verified jobs. Limits apply to the current run.':'');
  $('legendRef').hidden=ref!==run&&!$('overlayRun').checked;
  molecule();for(const [c,k] of charts)graph(c,k)}
 function render(){
@@ -634,6 +747,7 @@ function reference(n){
 }
 function openRun(n){
  pause();$('tip').hidden=true;run=n;$('run').value=n;let r=R(),a=F();$('method').textContent=[r.method,r.basis,r.symmetry,r.optimizer,a.length+' gradients'].filter(Boolean).join('  ·  ');
+ $('mapping').textContent=r.mapping+' · Axis: '+r.axis;$('mapping').className='panel '+(r.startCycle!=null&&r.axis==='Job'?'ok':'warn');
  $('status').textContent=r.status;$('status').className=r.status==='Converged'?'ok':'';$('reason').textContent=r.reason||'No final termination marker found.';
  $('work').hidden=!a.length;$('noData').hidden=!!a.length;overview();
  if(!a.length){charts=[];$('noData').textContent='No complete gradient is available in '+r.folder+'. '+r.notes.join(' ');return}
@@ -659,10 +773,12 @@ mol.onpointerup=e=>{if(!drag)return;let r=mol.getBoundingClientRect();if(Math.hy
  let j=-1,best=18;atomsXY.forEach(([x,y],k)=>{let d=Math.hypot(e.clientX-r.left-x,e.clientY-r.top-y);if(d<best){best=d;j=k}});
  if(j>=0){pick=pick.includes(j)?pick.filter(k=>k!==j):pick.length===2?[j]:[...pick,j];measure()}}drag=null};
 mol.onpointercancel=()=>drag=null;mol.onwheel=e=>{e.preventDefault();magnify=Math.min(5,Math.max(.35,magnify*Math.exp(-e.deltaY*.001)));molecule()};
-$('coord').onclick=()=>download('coord_job_'+A().i,'$coord\n'+A().xyz.map((p,j)=>p.map(t=>t.toFixed(14).padStart(21)).join(' ')+'  '+R().atoms[j]).join('\n')+'\n$end\n','application/octet-stream');
-$('xyz').onclick=()=>download(short(R().name)+'_'+A().i+'.xyz',xyz(A()));
-$('trajectory').onclick=()=>download(short(R().name)+'_trajectory.xyz',F().map(xyz).join(''));
-$('snapshot').onclick=()=>png(mol,short(R().name)+'_'+A().i);$('csv').onclick=saveCSV;
+function rawOK(){return A().verified||confirm(R().folder+'\n'+A().evidence+'\nRaw geometry only. Export without a verified job assignment?')}
+function tag(){return (A().verified?'job_'+A().job:'unverified_frame_'+A().frame)+'_cycle_'+A().record}
+$('coord').onclick=()=>rawOK()&&download('coord_'+tag(),'$coord\n'+A().xyz.map((p,j)=>p.map(t=>t.toFixed(14).padStart(21)).join(' ')+'  '+R().atoms[j]).join('\n')+'\n$end\n','application/octet-stream');
+$('xyz').onclick=()=>rawOK()&&download(short(R().name)+'_'+tag()+'.xyz',xyz(A()));
+$('trajectory').onclick=()=>(F().every(f=>f.verified)||confirm('Includes unverified job assignments. Export raw trajectory?'))&&download(short(R().name)+'_trajectory.xyz',F().map(xyz).join(''));
+$('snapshot').onclick=()=>png(mol,short(R().name)+'_'+tag());$('csv').onclick=saveCSV;
 window.addEventListener('resize',redraw);
 opts($('run'),runs.map((r,j)=>[j,r.name+' · '+r.frames.length+' steps']),0);openRun(0);
 </script></body></html>'''
@@ -687,7 +803,7 @@ def main(argv=None):
         try:
             job=analyze(f,args.all_records,args.start_record)
             runs.append(job)
-            print(f"{job['name']}  {job['status']}  {len(job['frames'])} complete gradients")
+            print(f"{job['name']}  {job['status']}  {len(job['frames'])} complete gradients  {job['mapping']}")
         except (ValueError,OSError) as exc:
             print(f'Skipping {f}: {exc}',file=sys.stderr)
     if not runs:
