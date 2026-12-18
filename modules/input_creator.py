@@ -4290,8 +4290,11 @@ class InputCreatorModule5:
         ext_menu = tk.Menu(ext_btn, tearoff=0)
         ext_menu.add_command(label="Jmol", command=lambda: self.view_external("Jmol"))
         ext_menu.add_command(label="Chemcraft", command=lambda: self.view_external("Chemcraft"))
+        ext_menu.add_command(label="CYLview", command=lambda: self.view_external("CYLview"))
         ext_menu.add_command(label="Avogadro", command=lambda: self.view_external("Avogadro"))
         ext_menu.add_command(label="GaussView", command=lambda: self.view_external("GaussView"))
+        ext_menu.add_separator()
+        ext_menu.add_command(label="Send to Publication Studio", command=self._send_geometry_to_publication_studio)
         ext_btn["menu"] = ext_menu
         ext_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 2))
 
@@ -4322,6 +4325,7 @@ class InputCreatorModule5:
         xtb_ext_menu = tk.Menu(xtb_ext_btn, tearoff=0)
         xtb_ext_menu.add_command(label="Jmol", command=lambda: self._open_xtb_opt_external("Jmol"))
         xtb_ext_menu.add_command(label="Chemcraft", command=lambda: self._open_xtb_opt_external("Chemcraft"))
+        xtb_ext_menu.add_command(label="CYLview", command=lambda: self._open_xtb_opt_external("CYLview"))
         xtb_ext_menu.add_command(label="Avogadro", command=lambda: self._open_xtb_opt_external("Avogadro"))
         xtb_ext_menu.add_command(label="GaussView", command=lambda: self._open_xtb_opt_external("GaussView"))
         xtb_ext_btn["menu"] = xtb_ext_menu
@@ -4841,6 +4845,26 @@ class InputCreatorModule5:
         selected = (viewer or self.embed_viewer_choice.get() or "Jmol").strip()
         selected_norm = selected.lower()
         try:
+            if selected_norm == "cylview":
+                from modules import cylview_bridge
+
+                opt_xyz = os.path.join(folder, "xtbopt.xyz")
+                xyz_source = opt_xyz if os.path.isfile(opt_xyz) else target
+                rows = cylview_bridge.parse_xyz_file(xyz_source)
+                if not rows:
+                    messagebox.showinfo("xTB output", "Could not read coordinates from xTB output.")
+                    return
+                viewer_obj = getattr(self, "_autochemy_viewer", None)
+                yaw = float(viewer_obj.view.get("yaw", 0.0)) if viewer_obj else 0.0
+                pitch = float(viewer_obj.view.get("pitch", 0.0)) if viewer_obj else 0.0
+                cylview_bridge.launch_cylview(
+                    rows,
+                    yaw=yaw,
+                    pitch=pitch,
+                    title=os.path.splitext(os.path.basename(xyz_source))[0],
+                    parent=self.parent,
+                )
+                return
             if selected_norm == "chemcraft":
                 exe = self._find_chemcraft_exe()
                 if not exe:
@@ -7527,6 +7551,24 @@ class InputCreatorModule5:
                     self._popen_viewer_exe(exe, temp_file_name)
                 else:
                     subprocess.Popen(["chemcraft", temp_file_name])
+            elif viewer_norm == "cylview":
+                viewer_obj = getattr(self, "_autochemy_viewer", None)
+                if viewer_obj is not None and getattr(viewer_obj, "rows", None):
+                    viewer_obj.open_in_cylview()
+                    return
+                from modules import cylview_bridge
+
+                rows = cylview_bridge.parse_xyz_text(self.geom.get("1.0", tk.END))
+                if not rows:
+                    messagebox.showwarning("Empty Geometry", "Could not parse atomic coordinates.")
+                    return
+                title = (self.filename.get().strip() if hasattr(self, "filename") else "") or "input_structure"
+                cylview_bridge.launch_cylview(
+                    rows,
+                    title=title,
+                    parent=self.parent,
+                    on_fallback_studio=self._send_geometry_to_publication_studio,
+                )
         except FileNotFoundError:
             show_software_not_found_dialog(viewer, self.parent)
         except Exception as e:
@@ -8160,6 +8202,7 @@ class InputCreatorModule5:
             is_dark=is_dark,
             max_selection=needed,
             on_selection_change=_viewer_selection_changed,
+            show_publication_actions=False,
         )
         _update_status()
 
@@ -8273,11 +8316,32 @@ class InputCreatorModule5:
             is_dark = mode in ("dark", "black")
         except Exception:
             is_dark = False
+        title = (self.filename.get().strip() if hasattr(self, "filename") else "") or "Input Structure"
         self._autochemy_viewer = AutoChemyViewer(
             host,
             rows,
             is_dark=is_dark,
+            source_title=title,
         )
+
+    def _send_geometry_to_publication_studio(self):
+        viewer_obj = getattr(self, "_autochemy_viewer", None)
+        if viewer_obj is not None and getattr(viewer_obj, "rows", None):
+            if viewer_obj.open_in_publication_studio():
+                return
+        from modules import cylview_bridge
+
+        rows = cylview_bridge.parse_xyz_text(self.geom.get("1.0", tk.END))
+        if not rows:
+            messagebox.showwarning("Empty Geometry", "Please load or paste coordinates first.")
+            return
+        title = (self.filename.get().strip() if hasattr(self, "filename") else "") or "Input Structure"
+        try:
+            app = getattr(self.parent.winfo_toplevel(), "_orca_app", None)
+            if app and hasattr(app, "open_in_publication_studio"):
+                app.open_in_publication_studio({"rows": rows, "source_title": title})
+        except Exception as exc:
+            messagebox.showerror("Publication Studio", str(exc))
 
     @staticmethod
     def _parse_orca_major_version(text: str) -> int | None:

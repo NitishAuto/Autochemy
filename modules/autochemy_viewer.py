@@ -6,11 +6,25 @@ import tkinter as tk
 class AutoChemyViewer:
     """Reusable high-quality lightweight molecular canvas viewer."""
 
-    def __init__(self, parent, rows, *, is_dark=False, max_selection=None, on_selection_change=None):
+    def __init__(
+        self,
+        parent,
+        rows,
+        *,
+        is_dark=False,
+        max_selection=None,
+        on_selection_change=None,
+        show_publication_actions=True,
+        source_title="",
+        source_path="",
+    ):
         self.rows = list(rows or [])
         self.is_dark = bool(is_dark)
         self.max_selection = max_selection
         self.on_selection_change = on_selection_change
+        self.show_publication_actions = bool(show_publication_actions)
+        self.source_title = str(source_title or "")
+        self.source_path = str(source_path or "")
         self.selected = set()
         self.selected_order = []
         self.last = {}
@@ -46,6 +60,35 @@ class AutoChemyViewer:
         
         self.btn_numbers = tk.Button(self.btn_frame, text="Numbers", bg=bg, fg=fg, relief="flat", borderwidth=0, padx=7, pady=3, font=("TkDefaultFont",8), command=toggle_numbers)
         self.btn_numbers.pack(side=tk.LEFT, padx=2)
+
+        if self.show_publication_actions:
+            self.btn_pub_studio = tk.Button(
+                self.btn_frame,
+                text="Pub Studio",
+                bg=bg,
+                fg=fg,
+                relief="flat",
+                borderwidth=0,
+                padx=7,
+                pady=3,
+                font=("TkDefaultFont", 8),
+                command=self.open_in_publication_studio,
+            )
+            self.btn_pub_studio.pack(side=tk.LEFT, padx=2)
+
+            self.btn_cylview = tk.Button(
+                self.btn_frame,
+                text="CYLview",
+                bg=bg,
+                fg=fg,
+                relief="flat",
+                borderwidth=0,
+                padx=7,
+                pady=3,
+                font=("TkDefaultFont", 8),
+                command=self.open_in_cylview,
+            )
+            self.btn_cylview.pack(side=tk.LEFT, padx=2)
 
         self._prepare_geometry()
         self._bind_events()
@@ -166,6 +209,51 @@ class AutoChemyViewer:
         self.view["pitch"] = 0.25
         self.view["zoom"] = 1.0
         self.request_draw(force=True)
+
+    def export_scene_payload(self) -> dict:
+        """Return geometry, bonds, exact ACV camera orientation, and selection."""
+        return {
+            "rows": list(self.rows),
+            "bonds": list(self.bonds),
+            "bond_order": dict(self.bond_order),
+            "view": {
+                "yaw": float(self.view.get("yaw", 0.35)),
+                "pitch": float(self.view.get("pitch", 0.25)),
+                "zoom": float(self.view.get("zoom", 1.0)),
+            },
+            "selected_order": list(self.selected_order),
+            "source_title": self.source_title,
+            "source_path": self.source_path,
+        }
+
+    def open_in_publication_studio(self) -> bool:
+        """Send the current structure and exact ACV orientation to Publication Studio."""
+        if not self.rows:
+            return False
+        try:
+            top = self.canvas.winfo_toplevel()
+            app = getattr(top, "_orca_app", None)
+            opener = getattr(app, "open_in_publication_studio", None)
+            if callable(opener):
+                return bool(opener(self.export_scene_payload()))
+        except Exception:
+            pass
+        return False
+
+    def open_in_cylview(self) -> bool:
+        """Launch external CYLview pre-rotated to match the current ACV view."""
+        if not self.rows:
+            return False
+        from modules import cylview_bridge
+
+        return cylview_bridge.launch_cylview(
+            self.rows,
+            yaw=float(self.view.get("yaw", 0.35)),
+            pitch=float(self.view.get("pitch", 0.25)),
+            title=self.source_title or "acv_structure",
+            parent=self.canvas,
+            on_fallback_studio=self.open_in_publication_studio,
+        )
 
     def set_selected_indices(self, idxs):
         self.selected = {int(i) for i in idxs if 0 <= int(i) < len(self.rows)}

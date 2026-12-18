@@ -71,6 +71,14 @@ class SoftwareManager:
                 for value in ("avogadro2", "Avogadro2", "avogadro", "Avogadro"):
                     _add(value)
 
+        if "cylview" in base:
+            if os.name == "nt":
+                for value in ("CYLview26.exe", "CYLview20.exe", "CYLview.exe", "cylview26.exe", "cylview20.exe", "cylview.exe"):
+                    _add(value)
+            else:
+                for value in ("CYLview26", "CYLview20", "CYLview", "cylview26", "cylview20", "cylview"):
+                    _add(value)
+
         return names
 
     @staticmethod
@@ -262,6 +270,7 @@ class SoftwareManager:
         hints = {
             "avogadro": ["Avogadro2", "Avogadro", "avogadro2", "avogadro"],
             "chemcraft": ["Chemcraft", "chemistry", "chemcraft"],
+            "cylview": ["CYLview26", "CYLview20", "CYLview", "cylview26", "cylview20", "cylview"],
             "gaussview": ["G16W", "G09W", "GaussView", "gv"],
             "pymol": ["PyMOL", "pymol"],
             "vmd": ["VMD", "vmd"],
@@ -279,9 +288,12 @@ class SoftwareManager:
 
         if os.name == "nt":
             search_dirs = [
-                os.environ.get("ProgramFiles", "C:\\Program Files"),
-                os.environ.get("ProgramFiles(x86)", "C:\\Program Files (x86)"),
-                "C:\\",
+                d for d in (
+                    os.environ.get("ProgramFiles", "C:\\Program Files"),
+                    os.environ.get("ProgramFiles(x86)", "C:\\Program Files (x86)"),
+                    os.environ.get("LOCALAPPDATA", ""),
+                    "C:\\",
+                ) if d
             ]
             for base_dir in search_dirs:
                 if not os.path.exists(base_dir):
@@ -342,6 +354,15 @@ class SoftwareManager:
                             return cand
 
         return None
+
+    @staticmethod
+    def get_cylview_path():
+        """Return saved or auto-detected CYLview executable path, or None."""
+        for candidate in ("CYLview", "CYLview26", "CYLview20"):
+            found = SoftwareManager.get_software_path(candidate)
+            if found:
+                return found
+        return SoftwareManager.auto_detect_path("CYLview")
 
 
 class SoftwarePathDialog(tk.Toplevel):

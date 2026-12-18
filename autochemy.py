@@ -114,8 +114,10 @@ class ORCASoftwareSuite:
     MOLECULAR_MODULE_NAMES = (
         "Input Creator",
         "Output Viewer",
+        "Orbitals",
         "TURBOMOLE",
         "PES Plot",
+        "Publication Studio",
         "DIA",
         "Orbital Creator",
         "ML",
@@ -543,6 +545,14 @@ class ORCASoftwareSuite:
             skipped_modules.append(msg)
 
         try:
+            from modules.orbitals_module import OrbitalsModule
+            module_classes.append((OrbitalsModule, "Orbitals"))
+        except Exception as exc:
+            msg = f"Skipping module Orbitals: {exc}"
+            print(msg)
+            skipped_modules.append(msg)
+
+        try:
             from modules.turbomole import TurbomoleModule
             module_classes.append((TurbomoleModule, "TURBOMOLE"))
         except Exception as exc:
@@ -555,6 +565,14 @@ class ORCASoftwareSuite:
             module_classes.append((PESPlotModule, "PES Plot"))
         except Exception as exc:
             msg = f"Skipping module PES Plot: {exc}"
+            print(msg)
+            skipped_modules.append(msg)
+
+        try:
+            from modules.publication_studio import PublicationStudioModule
+            module_classes.append((PublicationStudioModule, "Publication Studio"))
+        except Exception as exc:
+            msg = f"Skipping module Publication Studio: {exc}"
             print(msg)
             skipped_modules.append(msg)
 
@@ -649,6 +667,18 @@ class ORCASoftwareSuite:
             )
         except Exception:
             pass
+
+    def open_in_publication_studio(self, payload: dict) -> bool:
+        """Switch to Publication Studio and load geometry + camera orientation."""
+        if "Publication Studio" not in self.modules:
+            return False
+        self._switch_module("Publication Studio")
+        mod = self.modules.get("Publication Studio")
+        loader = getattr(mod, "load_from_viewer_payload", None)
+        if callable(loader):
+            loader(payload)
+            return True
+        return False
 
     def _switch_module(self, module_name):
         if module_name not in self.modules:
