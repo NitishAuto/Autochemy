@@ -60,6 +60,12 @@ class JobManagerModule(BaseModule):
         self._refresh_running = False
         self._file_entries: Dict[str, hb.RemoteEntry] = {}
         self._editors: List[tk.Text] = []
+        self._local_cluster: Optional[hb.LocalClusterInfo] = None
+        self._local_profile_name: Optional[str] = None
+        self._queue_jobs: Dict[str, hb.QueueJob] = {}
+        self._queue_refresh_running = False
+        self._initial_cluster_loaded = False
+        self._preview_path: Optional[str] = None
 
     def get_name(self) -> str:
         return "Job Manager"
@@ -69,14 +75,41 @@ class JobManagerModule(BaseModule):
         self.main_frame = ttk.Frame(self.parent_frame, padding=10)
         root = self.main_frame
 
+        self._local_cluster = hb.detect_local_cluster()
+        self._local_profile_name = None
+        if self._local_cluster.is_cluster:
+            local_prof = hb.ensure_local_cluster_profile(self.profiles, self._local_cluster)
+            if local_prof is not None:
+                self._local_profile_name = local_prof.name
+
         head = ttk.Frame(root)
         head.pack(fill=tk.X)
         ttk.Label(head, text="HPC Job Manager", font=("Segoe UI", 14, "bold")).pack(side=tk.LEFT)
         ttk.Label(
             head,
-            text="Add your cluster once, then submit jobs, watch their status and fetch results.",
+            text="Add your cluster once, or run directly on a SLURM cluster with no SSH required.",
             font=("Segoe UI", 9, "italic"),
         ).pack(side=tk.LEFT, padx=(12, 0))
+
+        if self._local_cluster.is_cluster:
+            cinfo = self._local_cluster
+            banner = tk.Frame(root, bg="#e0f2fe", highlightthickness=1, highlightbackground="#0284c7", padx=10, pady=6)
+            banner.pack(fill=tk.X, pady=(6, 2))
+            cname = cinfo.cluster_name or cinfo.hostname
+            who = f"{cinfo.username}@{cinfo.hostname}" if cinfo.username else cinfo.hostname
+            ver_txt = f"  [{cinfo.slurm_version}]" if cinfo.slurm_version else ""
+            tk.Label(
+                banner,
+                text=(
+                    f"SLURM cluster detected: {cname} ({who}){ver_txt} "
+                    "— Direct local mode active (no SSH required)"
+                ),
+                bg="#e0f2fe",
+                fg="#0c4a6e",
+                font=("Segoe UI", 9, "bold"),
+            ).pack(side=tk.LEFT)
+            ttk.Button(banner, text="Refresh Queue", command=lambda: self.refresh_queue(manual=True)).pack(side=tk.RIGHT, padx=(6, 0))
+            ttk.Button(banner, text="Partitions (sinfo)", command=self._show_cluster_summary).pack(side=tk.RIGHT)
 
         # --- cluster row -------------------------------------------------
         cl = ttk.LabelFrame(root, text="Cluster", padding=(8, 6))
@@ -93,29 +126,81 @@ class JobManagerModule(BaseModule):
         self.btn_connect.pack(side=tk.LEFT)
         self.btn_disconnect = ttk.Button(cl, text="Disconnect", command=self._disconnect_selected)
         self.btn_disconnect.pack(side=tk.LEFT, padx=(6, 0))
+        self.auto_var = tk.BooleanVar(value=True)
+        self.auto_secs = tk.StringVar(value=str(self.AUTO_REFRESH_DEFAULT_S))
+        ttk.Separator(cl, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=8)
+        ttk.Checkbutton(cl, text="Auto-refresh every", variable=self.auto_var,
+                        command=self._schedule_auto_refresh).pack(side=tk.LEFT, padx=(0, 2))
+        ttk.Spinbox(cl, from_=15, to=3600, increment=15, width=5, textvariable=self.auto_secs,
+                    command=self._schedule_auto_refresh).pack(side=tk.LEFT)
+        ttk.Label(cl, text="s").pack(side=tk.LEFT, padx=(2, 8))
         self.conn_status = tk.StringVar(value="Not connected.")
-        ttk.Label(cl, textvariable=self.conn_status, font=("Segoe UI", 9, "italic")).pack(side=tk.LEFT, padx=(10, 0))
+        ttk.Label(cl, textvariable=self.conn_status, font=("Segoe UI", 9, "italic")).pack(side=tk.LEFT, padx=(4, 0))
 
         panes = ttk.PanedWindow(root, orient=tk.VERTICAL)
         panes.pack(fill=tk.BOTH, expand=True)
 
-        # --- jobs table --------------------------------------------------
-        jobs_box = ttk.LabelFrame(panes, text="Jobs", padding=(8, 6))
-        panes.add(jobs_box, weight=3)
+        # --- jobs notebook (Live SLURM Queue + Submitted History) --------
+        self.jobs_nb = ttk.Notebook(panes)
+        panes.add(self.jobs_nb, weight=3)
+
+        # Tab 1: Live SLURM Queue
+        self.queue_tab = ttk.Frame(self.jobs_nb, padding=(8, 6))
+        self.jobs_nb.add(self.queue_tab, text="Live SLURM Queue")
+
+        qbar = ttk.Frame(self.queue_tab)
+        qbar.pack(fill=tk.X, pady=(0, 4))
+        for text, cmd in (
+            ("Refresh Queue", lambda: self.refresh_queue(manual=True)),
+            ("New submission...", lambda: self.open_submit_dialog()),
+            ("Browse folder", self._browse_selected_queue_job),
+            ("View log / output", self._view_selected_queue_log),
+            ("Open in Output Viewer", self._open_selected_queue_in_ov),
+            ("Job details", self._show_selected_queue_details),
+            ("Cancel job", self._cancel_selected_queue_job),
+            ("Partitions (sinfo)", self._show_cluster_summary),
+        ):
+            ttk.Button(qbar, text=text, command=cmd).pack(side=tk.LEFT, padx=(0, 6))
+
+        qbar2 = ttk.Frame(self.queue_tab)
+        qbar2.pack(fill=tk.X, pady=(0, 6))
+        self.queue_all_users_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            qbar2,
+            text="All users",
+            variable=self.queue_all_users_var,
+            command=lambda: self.refresh_queue(manual=True),
+        ).pack(side=tk.LEFT, padx=(0, 14))
+        self.queue_summary_var = tk.StringVar(value="Not loaded yet.")
+        ttk.Label(qbar2, textvariable=self.queue_summary_var, font=("Segoe UI", 9, "italic")).pack(side=tk.LEFT)
+
+        qcols = ("jobid", "name", "state", "partition", "time", "res", "node", "workdir")
+        qheads = ("Job ID", "Job Name", "State", "Partition", "Time (Used / Limit)", "Nodes / CPUs", "Node / Reason", "Working Folder")
+        qwidths = (95, 150, 85, 95, 140, 95, 145, 320)
+        qwrap = ttk.Frame(self.queue_tab)
+        qwrap.pack(fill=tk.BOTH, expand=True)
+        self.queue_tree = ttk.Treeview(qwrap, columns=qcols, show="headings", selectmode="browse", height=8)
+        for c, h, w in zip(qcols, qheads, qwidths):
+            self.queue_tree.heading(c, text=h)
+            self.queue_tree.column(c, width=w, minwidth=60, stretch=(c == "workdir"))
+        qysb = ttk.Scrollbar(qwrap, orient=tk.VERTICAL, command=self.queue_tree.yview)
+        self.queue_tree.configure(yscrollcommand=qysb.set)
+        self.queue_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        qysb.pack(side=tk.LEFT, fill=tk.Y)
+        for state, color in STATE_COLORS.items():
+            self.queue_tree.tag_configure(state, foreground=color)
+        self.queue_tree.bind("<Double-1>", lambda _e: self._browse_selected_queue_job())
+
+        # Tab 2: Submitted History
+        jobs_box = ttk.Frame(self.jobs_nb, padding=(8, 6))
+        self.jobs_nb.add(jobs_box, text="Submitted History")
         bar = ttk.Frame(jobs_box)
         bar.pack(fill=tk.X, pady=(0, 6))
         ttk.Button(bar, text="New submission...", command=lambda: self.open_submit_dialog()).pack(side=tk.LEFT)
         ttk.Button(bar, text="Refresh status", command=lambda: self.refresh_status(manual=True)).pack(side=tk.LEFT, padx=(6, 0))
-        self.auto_var = tk.BooleanVar(value=True)
-        self.auto_secs = tk.StringVar(value=str(self.AUTO_REFRESH_DEFAULT_S))
-        ttk.Checkbutton(bar, text="Auto-refresh every", variable=self.auto_var,
-                        command=self._schedule_auto_refresh).pack(side=tk.LEFT, padx=(12, 2))
-        ttk.Spinbox(bar, from_=15, to=3600, increment=15, width=5, textvariable=self.auto_secs,
-                    command=self._schedule_auto_refresh).pack(side=tk.LEFT)
-        ttk.Label(bar, text="s").pack(side=tk.LEFT, padx=(2, 12))
         self.show_all_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(bar, text="Show jobs from all clusters", variable=self.show_all_var,
-                        command=self._render_jobs).pack(side=tk.LEFT)
+                        command=self._render_jobs).pack(side=tk.LEFT, padx=(12, 0))
 
         bar2 = ttk.Frame(jobs_box)
         bar2.pack(fill=tk.X, pady=(0, 6))
@@ -156,7 +241,9 @@ class JobManagerModule(BaseModule):
         path_entry.bind("<Return>", lambda _e: self.browse(self.path_var.get()))
         ttk.Button(path_row, text="Go", command=lambda: self.browse(self.path_var.get())).pack(side=tk.LEFT)
         ttk.Button(path_row, text="Home", command=lambda: self.browse("~")).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(path_row, text="Current Dir", command=self._browse_cwd).pack(side=tk.LEFT, padx=(6, 0))
         ttk.Button(path_row, text="Refresh", command=lambda: self.browse(self.path_var.get())).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(path_row, text="Submit script", command=self._submit_selected_file_inplace).pack(side=tk.LEFT, padx=(6, 0))
         ttk.Button(path_row, text="Download selected", command=self._download_selected_files).pack(side=tk.LEFT, padx=(6, 0))
 
         split = ttk.PanedWindow(files_box, orient=tk.HORIZONTAL)
@@ -184,6 +271,7 @@ class JobManagerModule(BaseModule):
         self.preview_title = tk.StringVar(value="Double-click a file to preview it (last 256 KB).")
         ttk.Label(prev_bar, textvariable=self.preview_title, font=("Segoe UI", 9, "italic")).pack(side=tk.LEFT)
         ttk.Button(prev_bar, text="Reload", command=self._reload_preview).pack(side=tk.RIGHT)
+        ttk.Button(prev_bar, text="Open in Output Viewer", command=self._open_preview_in_ov).pack(side=tk.RIGHT, padx=(0, 6))
         self.preview = tk.Text(right, wrap="none", font=("Consolas", 9), height=10)
         psy = ttk.Scrollbar(right, orient=tk.VERTICAL, command=self.preview.yview)
         psx = ttk.Scrollbar(right, orient=tk.HORIZONTAL, command=self.preview.xview)
@@ -201,6 +289,32 @@ class JobManagerModule(BaseModule):
         self._render_jobs()
         self._start_pump()
         self._schedule_auto_refresh()
+
+        sel_prof = self.profiles.get(self.profile_var.get())
+        if (self._local_cluster and self._local_cluster.is_cluster) or (sel_prof and sel_prof.scheduler == "SLURM"):
+            self.jobs_nb.select(self.queue_tab)
+        else:
+            self.jobs_nb.select(jobs_box)
+
+    def activate(self):
+        super().activate()
+        if self.main_frame is None:
+            return
+        prof = self.profiles.get(self.profile_var.get())
+        if prof is not None and prof.connection == "local" and prof.scheduler == "SLURM":
+            if not self._initial_cluster_loaded:
+                self._initial_cluster_loaded = True
+                try:
+                    self.pool.get(prof)
+                except Exception:
+                    pass
+                self._update_conn_status()
+                self.refresh_queue(manual=False)
+                self.browse(os.getcwd(), quiet_missing=True, fallback="~")
+            else:
+                self.refresh_queue(manual=False)
+        elif prof is not None and prof.scheduler == "SLURM" and self.pool.is_connected(prof.name):
+            self.refresh_queue(manual=False)
 
     def apply_app_theme(self, ctx):
         try:
@@ -309,6 +423,8 @@ class JobManagerModule(BaseModule):
         current = select or self.profile_var.get()
         if current in names:
             self.profile_var.set(current)
+        elif self._local_profile_name and self._local_profile_name in names:
+            self.profile_var.set(self._local_profile_name)
         elif names:
             self.profile_var.set(names[0])
         else:
@@ -325,6 +441,10 @@ class JobManagerModule(BaseModule):
     def _on_profile_changed(self):
         self._update_conn_status()
         self._render_jobs()
+        prof = self.profiles.get(self.profile_var.get())
+        if hasattr(self, "queue_tree") and prof is not None and prof.scheduler == "SLURM":
+            if prof.connection == "local" or self.pool.is_connected(prof.name):
+                self.refresh_queue(manual=False)
 
     def _update_conn_status(self):
         prof = self.profiles.get(self.profile_var.get())
@@ -475,9 +595,300 @@ class JobManagerModule(BaseModule):
         def tick():
             self._auto_after = None
             self.refresh_status(manual=False)
+            self.refresh_queue(manual=False)
             self._schedule_auto_refresh()
 
         self._auto_after = self.main_frame.after(secs * 1000, tick)
+
+    # ------------------------------------------------- live SLURM queue
+    def _selected_queue_job(self, warn: bool = True) -> Optional[hb.QueueJob]:
+        if not hasattr(self, "queue_tree"):
+            return None
+        sel = self.queue_tree.selection()
+        job = self._queue_jobs.get(sel[0]) if sel else None
+        if job is None and warn:
+            messagebox.showinfo("Job Manager", "Select a job in the Live SLURM Queue first.",
+                                parent=self.main_frame.winfo_toplevel())
+        return job
+
+    def _render_queue(self, jobs: Sequence[hb.QueueJob], error: str = ""):
+        if not hasattr(self, "queue_tree"):
+            return
+        keep = self.queue_tree.selection()
+        self.queue_tree.delete(*self.queue_tree.get_children())
+        self._queue_jobs = {}
+        counts = {hb.RUNNING: 0, hb.QUEUED: 0, hb.HELD: 0}
+        for j in jobs:
+            self._queue_jobs[j.job_id] = j
+            if j.state in counts:
+                counts[j.state] += 1
+            time_col = f"{j.elapsed} / {j.time_limit}".strip(" /") if (j.elapsed or j.time_limit) else ""
+            res_col = f"{j.nodes}N / {j.cpus}C" if (j.nodes or j.cpus) else ""
+            node_col = j.nodelist or j.reason
+            self.queue_tree.insert(
+                "", tk.END, iid=j.job_id, tags=(j.state,),
+                values=(j.job_id, j.name, j.state, j.partition, time_col, res_col, node_col, j.work_dir),
+            )
+        for iid in keep:
+            if self.queue_tree.exists(iid):
+                self.queue_tree.selection_set(iid)
+        total = len(jobs)
+        if hasattr(self, "jobs_nb") and hasattr(self, "queue_tab"):
+            self.jobs_nb.tab(self.queue_tab, text=f"Live SLURM Queue ({total})" if total else "Live SLURM Queue")
+        if error:
+            self.queue_summary_var.set(f"Error: {error.splitlines()[0]}")
+        elif total == 0:
+            self.queue_summary_var.set("No active SLURM jobs.")
+        else:
+            self.queue_summary_var.set(
+                f"{counts[hb.RUNNING]} running · {counts[hb.QUEUED]} queued · {counts[hb.HELD]} held  ({total} total)"
+            )
+
+    def refresh_queue(self, manual: bool = False):
+        if not hasattr(self, "queue_tree") or self._queue_refresh_running:
+            return
+        prof = self.profiles.get(self.profile_var.get())
+        if prof is None:
+            if manual:
+                messagebox.showinfo("Job Manager", "Add or select a SLURM cluster first.",
+                                    parent=self.main_frame.winfo_toplevel())
+            return
+        if prof.scheduler != "SLURM":
+            if manual:
+                messagebox.showinfo("Live SLURM Queue",
+                                    f"Selected cluster '{prof.name}' uses {prof.scheduler}, not SLURM.",
+                                    parent=self.main_frame.winfo_toplevel())
+            return
+        # Never trigger surprise SSH/OTP popups on automatic refresh
+        if not manual and prof.connection != "local" and not self.pool.is_connected(prof.name):
+            return
+        all_users = bool(self.queue_all_users_var.get()) if hasattr(self, "queue_all_users_var") else False
+        self._queue_refresh_running = True
+
+        def work():
+            conn = self._conn(prof)
+            return hb.list_slurm_queue(conn, prof, all_users=all_users)
+
+        def done(jobs):
+            self._queue_refresh_running = False
+            self._render_queue(jobs)
+            if manual:
+                self.status_var.set(f"Live SLURM queue refreshed ({len(jobs)} job(s)).")
+
+        def failed(exc):
+            self._queue_refresh_running = False
+            self._render_queue([], error=str(exc))
+
+        self._bg("Refreshing SLURM queue" if manual else "", work, done, failed, quiet=not manual)
+
+    def _show_text_dialog(self, title: str, content: str):
+        win = tk.Toplevel(self.main_frame.winfo_toplevel())
+        win.title(title)
+        win.geometry("760x480")
+        win.transient(self.main_frame.winfo_toplevel())
+        wrap = ttk.Frame(win, padding=10)
+        wrap.pack(fill=tk.BOTH, expand=True)
+        txt = tk.Text(wrap, wrap="none", font=("Consolas", 9))
+        ysb = ttk.Scrollbar(wrap, orient=tk.VERTICAL, command=txt.yview)
+        xsb = ttk.Scrollbar(wrap, orient=tk.HORIZONTAL, command=txt.xview)
+        txt.configure(yscrollcommand=ysb.set, xscrollcommand=xsb.set)
+        xsb.pack(side=tk.BOTTOM, fill=tk.X)
+        txt.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        ysb.pack(side=tk.LEFT, fill=tk.Y)
+        txt.insert("1.0", content)
+        txt.configure(state=tk.DISABLED)
+        ttk.Button(win, text="Close", command=win.destroy).pack(pady=(0, 8))
+
+    def _browse_selected_queue_job(self):
+        job = self._selected_queue_job()
+        if not job:
+            return
+        if job.work_dir:
+            self.browse(job.work_dir)
+        else:
+            self._show_selected_queue_details()
+
+    def _view_selected_queue_log(self):
+        job = self._selected_queue_job()
+        prof = self._selected_profile()
+        if not job or not prof:
+            return
+
+        def work():
+            conn = self._conn(prof)
+            log_path = hb.find_job_log_path(conn, prof, job.job_id, work_dir=job.work_dir)
+            return log_path
+
+        def done(log_path):
+            if log_path:
+                target_dir = job.work_dir or posixpath.dirname(log_path)
+                self.browse(target_dir, then_preview=log_path)
+            elif job.work_dir:
+                self.browse(job.work_dir)
+                self.status_var.set(f"No .out/.log file found yet in {job.work_dir}.")
+            else:
+                messagebox.showinfo("View log", f"Could not determine a log file for job {job.job_id}.",
+                                    parent=self.main_frame.winfo_toplevel())
+
+        self._bg(f"Finding log for job {job.job_id}", work, done)
+
+    def _open_local_in_output_viewer(self, filepath: str):
+        if not filepath or not os.path.isfile(filepath):
+            messagebox.showinfo("Output Viewer", f"File not found locally:\n{filepath}",
+                                parent=self.main_frame.winfo_toplevel())
+            return
+        top = self.main_frame.winfo_toplevel()
+        app = getattr(top, "_orca_app", None)
+        modules = getattr(app, "modules", {}) if app else {}
+        ov = modules.get("Output Viewer")
+        if app is None or ov is None or not hasattr(ov, "load_file"):
+            messagebox.showerror("Output Viewer", "Output Viewer module is not available.",
+                                 parent=top)
+            return
+        app._switch_module("Output Viewer")
+        ov.load_file(filepath)
+
+    def _open_selected_queue_in_ov(self):
+        job = self._selected_queue_job()
+        prof = self._selected_profile()
+        if not job or not prof:
+            return
+        if prof.connection != "local":
+            messagebox.showinfo(
+                "Open in Output Viewer",
+                "This cluster is connected over SSH. Use 'View log / output' or download the .out file first.",
+                parent=self.main_frame.winfo_toplevel(),
+            )
+            return
+
+        def work():
+            conn = self._conn(prof)
+            return hb.find_job_log_path(conn, prof, job.job_id, work_dir=job.work_dir)
+
+        def done(log_path):
+            if log_path:
+                self._open_local_in_output_viewer(log_path)
+            else:
+                messagebox.showinfo("Output Viewer", f"No output file found for job {job.job_id}.",
+                                    parent=self.main_frame.winfo_toplevel())
+
+        self._bg(f"Locating output for job {job.job_id}", work, done)
+
+    def _show_selected_queue_details(self):
+        job = self._selected_queue_job()
+        prof = self._selected_profile()
+        if not job or not prof:
+            return
+        self._bg(
+            f"Fetching details for job {job.job_id}",
+            lambda: hb.get_slurm_job_details(self._conn(prof), prof, job.job_id),
+            done=lambda txt: self._show_text_dialog(f"SLURM Job {job.job_id} ({job.name})", txt),
+        )
+
+    def _cancel_selected_queue_job(self):
+        job = self._selected_queue_job()
+        prof = self._selected_profile()
+        if not job or not prof:
+            return
+        if not messagebox.askyesno(
+            "Cancel SLURM job",
+            f"Cancel job {job.job_id} ('{job.name}') on {prof.name}?",
+            parent=self.main_frame.winfo_toplevel(),
+        ):
+            return
+        self._bg(
+            f"Cancelling {job.job_id}",
+            lambda: hb.cancel_scheduler_job(self._conn(prof), prof, job.job_id, store=self.jobs),
+            done=lambda _r: (self._render_jobs(), self.refresh_queue(manual=False)),
+        )
+
+    def _show_cluster_summary(self):
+        prof = self._selected_profile()
+        if not prof:
+            return
+        if prof.scheduler != "SLURM":
+            messagebox.showinfo("Partitions (sinfo)",
+                                f"Cluster '{prof.name}' uses {prof.scheduler}, not SLURM.",
+                                parent=self.main_frame.winfo_toplevel())
+            return
+        self._bg(
+            f"Reading partitions on {prof.name}",
+            lambda: hb.get_slurm_cluster_summary(self._conn(prof), prof),
+            done=lambda txt: self._show_text_dialog(f"SLURM Partitions — {prof.name}", txt),
+        )
+
+    def _browse_cwd(self):
+        prof = self._selected_profile()
+        if not prof:
+            return
+        if prof.connection == "local":
+            self.browse(os.getcwd())
+        else:
+            self.browse("~")
+
+    def _open_preview_in_ov(self):
+        prof = self._selected_profile()
+        if not prof:
+            return
+        if prof.connection != "local":
+            messagebox.showinfo(
+                "Open in Output Viewer",
+                "This cluster is connected over SSH. Download the file first to open it in Output Viewer.",
+                parent=self.main_frame.winfo_toplevel(),
+            )
+            return
+        target = self._preview_path
+        if not target:
+            sel = self.files_tree.selection()
+            entry = self._file_entries.get(sel[0]) if sel else None
+            if entry and not entry.is_dir:
+                target = entry.path
+        if not target:
+            messagebox.showinfo("Output Viewer", "Preview or select a file first.",
+                                parent=self.main_frame.winfo_toplevel())
+            return
+        self._open_local_in_output_viewer(target)
+
+    def _submit_selected_file_inplace(self):
+        prof = self._selected_profile()
+        if not prof:
+            return
+        sel = self.files_tree.selection()
+        if not sel or sel[0] not in self._file_entries:
+            messagebox.showinfo("Submit script", "Select a batch script in the file list first.",
+                                parent=self.main_frame.winfo_toplevel())
+            return
+        entry = self._file_entries[sel[0]]
+        if entry.is_dir:
+            messagebox.showinfo("Submit script", "Select a script file, not a folder.",
+                                parent=self.main_frame.winfo_toplevel())
+            return
+        folder = posixpath.dirname(entry.path) if "/" in entry.path else os.path.dirname(entry.path)
+        if not entry.name.lower().endswith(SCRIPT_EXTS):
+            if not messagebox.askyesno(
+                "Submit script",
+                f"'{entry.name}' does not have a usual batch script extension ({', '.join(SCRIPT_EXTS)}).\n\n"
+                f"Submit it anyway on {prof.name}?",
+                parent=self.main_frame.winfo_toplevel(),
+            ):
+                return
+        if not messagebox.askyesno(
+            "Submit script in-place",
+            f"Submit '{entry.name}' directly from:\n{folder}\n\non {prof.name} ({prof.scheduler})?",
+            parent=self.main_frame.winfo_toplevel(),
+        ):
+            return
+
+        def work():
+            return hb.submit_existing_script(self._conn(prof), prof, self.jobs, folder, entry.name)
+
+        def done(rec):
+            self._render_jobs()
+            self.status_var.set(f"Submitted '{rec.script}' in-place as job {rec.scheduler_id}.")
+            if prof.scheduler == "SLURM":
+                self.refresh_queue(manual=False)
+
+        self._bg(f"Submitting {entry.name}", work, done)
 
     def _browse_selected_job(self):
         rec = self._selected_job()
@@ -682,6 +1093,8 @@ class JobManagerModule(BaseModule):
             self.jobs_tree.selection_set(rec.id)
             self.jobs_tree.see(rec.id)
         self.browse(rec.remote_dir)
+        if rec.scheduler == "SLURM":
+            self.refresh_queue(manual=False)
         self.status_var.set(f"Submitted '{rec.name}' as job {rec.scheduler_id} on {rec.profile}.")
 
 
@@ -984,7 +1397,11 @@ class SubmitDialog(tk.Toplevel):
         self.profile_combo["values"] = names
         pre = self.ssh_prefill
         match = store.find(pre.get("host", ""), pre.get("username", "")) if pre.get("host") else None
-        choice = select or (match.name if match else None) or self.manager.profile_var.get()
+        local_name = getattr(self.manager, "_local_profile_name", None)
+        if not pre.get("host") and local_name and local_name in names and not select:
+            choice = self.manager.profile_var.get() or local_name
+        else:
+            choice = select or (match.name if match else None) or self.manager.profile_var.get()
         self.profile_var.set(choice if choice in names else (names[0] if names else ""))
         if not names:
             self.hint_var.set("No cluster yet - click 'Add cluster' and enter your HPC address.")

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import base64
 import datetime as _dt
+import getpass
 import hashlib
 import json
 import os
@@ -111,6 +112,165 @@ def safe_name(text: str, fallback: str = "job") -> str:
     """Folder/file friendly name: letters, digits, dot, dash, underscore."""
     cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", (text or "").strip()).strip("._")
     return cleaned[:80] or fallback
+
+
+# --------------------------------------------------------------------------
+# Local cluster auto-detection
+# --------------------------------------------------------------------------
+
+@dataclass
+class LocalClusterInfo:
+    is_cluster: bool = False
+    scheduler: str = ""
+    hostname: str = ""
+    cluster_name: str = ""
+    username: str = ""
+    squeue_path: str = ""
+    sbatch_path: str = ""
+    scancel_path: str = ""
+    scontrol_path: str = ""
+    sinfo_path: str = ""
+    slurm_version: str = ""
+    has_slurm_conf: bool = False
+    in_slurm_job: bool = False
+    profile_name: str = ""
+
+
+def _find_slurm_tool(name: str) -> str:
+    found = shutil.which(name)
+    if found:
+        return found
+    if os.name == "nt":
+        return ""
+    for d in ("/usr/bin", "/usr/local/bin", "/opt/slurm/bin", "/usr/local/slurm/bin"):
+        cand = os.path.join(d, name)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return ""
+
+
+def _quick_cmd(args: Sequence[str], timeout: float = 2.0) -> str:
+    try:
+        proc = subprocess.run(
+            list(args),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            universal_newlines=True,
+            timeout=timeout,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            return proc.stdout
+    except Exception:
+        pass
+    return ""
+
+
+def detect_local_cluster(probe_commands: bool = True) -> LocalClusterInfo:
+    """Detect whether AutoChemy is running directly on a SLURM cluster node."""
+    hostname = ""
+    try:
+        hostname = socket.gethostname().split(".")[0]
+    except Exception:
+        hostname = "localhost"
+
+    try:
+        username = os.environ.get("USER") or getpass.getuser() or ""
+    except Exception:
+        username = ""
+
+    squeue = _find_slurm_tool("squeue")
+    sbatch = _find_slurm_tool("sbatch")
+    scancel = _find_slurm_tool("scancel")
+    scontrol = _find_slurm_tool("scontrol")
+    sinfo = _find_slurm_tool("sinfo")
+
+    slurm_conf_env = os.environ.get("SLURM_CONF", "")
+    has_slurm_conf = bool(
+        (slurm_conf_env and os.path.isfile(slurm_conf_env))
+        or os.path.isfile("/etc/slurm/slurm.conf")
+        or os.path.isfile("/etc/slurm-llnl/slurm.conf")
+    )
+    in_slurm_job = bool(os.environ.get("SLURM_JOB_ID"))
+
+    is_cluster = bool((squeue and sbatch) or (squeue and (has_slurm_conf or in_slurm_job)))
+
+    info = LocalClusterInfo(
+        is_cluster=is_cluster,
+        scheduler="SLURM" if is_cluster else "",
+        hostname=hostname,
+        cluster_name=hostname if is_cluster else "",
+        username=username,
+        squeue_path=squeue,
+        sbatch_path=sbatch,
+        scancel_path=scancel,
+        scontrol_path=scontrol,
+        sinfo_path=sinfo,
+        has_slurm_conf=has_slurm_conf,
+        in_slurm_job=in_slurm_job,
+    )
+
+    if not is_cluster:
+        return info
+
+    if probe_commands:
+        if sinfo:
+            ver_out = _quick_cmd([sinfo, "--version"], timeout=2.0).strip()
+            if ver_out:
+                info.slurm_version = ver_out.splitlines()[0].strip()
+        if scontrol:
+            cfg_out = _quick_cmd([scontrol, "show", "config"], timeout=2.0)
+            m = re.search(r"^\s*ClusterName\s*=\s*(\S+)", cfg_out, re.M)
+            if m and m.group(1):
+                info.cluster_name = m.group(1).strip()
+
+    label_host = info.cluster_name or info.hostname or "SLURM"
+    info.profile_name = f"Local Cluster ({label_host})"
+    return info
+
+
+def ensure_local_cluster_profile(
+    store: "ProfileStore",
+    info: Optional[LocalClusterInfo] = None,
+) -> Optional["ClusterProfile"]:
+    """Ensure a local SLURM ClusterProfile exists in store when running on a cluster."""
+    if info is None:
+        info = detect_local_cluster()
+    if not info.is_cluster:
+        return None
+    with store._lock:
+        for prof in store.profiles.values():
+            if prof.connection == "local" and prof.scheduler == "SLURM":
+                return prof
+    note_detail = info.slurm_version or info.hostname
+    prof = ClusterProfile(
+        name=info.profile_name or f"Local Cluster ({info.hostname or 'SLURM'})",
+        host=info.hostname,
+        username=info.username,
+        scheduler="SLURM",
+        remote_base_dir="~/autochemy_jobs",
+        connection="local",
+        notes=f"Auto-detected local SLURM cluster ({note_detail})",
+    )
+    store.upsert(prof)
+    return prof
+
+
+@dataclass
+class QueueJob:
+    job_id: str
+    name: str = ""
+    state: str = UNKNOWN
+    raw_state: str = ""
+    partition: str = ""
+    elapsed: str = ""
+    time_limit: str = ""
+    nodes: str = ""
+    cpus: str = ""
+    nodelist: str = ""
+    work_dir: str = ""
+    reason: str = ""
+    user: str = ""
+    profile: str = ""
 
 
 # --------------------------------------------------------------------------
@@ -849,6 +1009,98 @@ class SlurmScheduler(Scheduler):
     def cancel_command(self, job_id):
         return f"scancel {shlex.quote(job_id)}"
 
+    @staticmethod
+    def extract_scontrol_fields(text: str) -> Dict[str, str]:
+        """Parse Key=Value fields from `scontrol show job` output."""
+        fields: Dict[str, str] = {}
+        if not text:
+            return fields
+        # Capture Key=Value where Value stops before the next whitespace + Key= token or EOL
+        for m in re.finditer(r"([A-Za-z][A-Za-z0-9_/]*)=([^\r\n]*?)(?=\s+[A-Za-z][A-Za-z0-9_/]*=|$)", text):
+            key = m.group(1).strip()
+            val = m.group(2).strip()
+            if key and key not in fields:
+                fields[key] = val
+        return fields
+
+    def list_queue(self, conn: Connection, user: Optional[str] = None,
+                   all_users: bool = False) -> List[QueueJob]:
+        """Query live SLURM queue via squeue and return normalized QueueJob records."""
+        fmt = "%i|%j|%T|%P|%M|%l|%D|%C|%N|%u|%r|%Z"
+        if all_users:
+            user_flag = ""
+        elif user and user.strip():
+            user_flag = f"-u {shlex.quote(user.strip())} "
+        else:
+            user_flag = '-u "$USER" '
+        cmd = f"squeue {user_flag}-h -o {shlex.quote(fmt)} 2>/dev/null"
+        rc, out, err = conn.run(self._wrap(cmd), timeout=60)
+        if rc != 0 and not out.strip():
+            msg = (err or "").strip()
+            if msg:
+                raise HPCError(f"Could not read SLURM queue:\n{msg}")
+            return []
+        jobs: List[QueueJob] = []
+        for line in out.splitlines():
+            line = line.strip()
+            if not line or "|" not in line:
+                continue
+            parts = line.split("|", 11)
+            if len(parts) < 3:
+                continue
+            parts.extend([""] * (12 - len(parts)))
+            jid, name, raw_st, part, elapsed, tlim, nodes, cpus, nodelist, juser, reason, wdir = parts
+            jid = jid.strip()
+            if not jid:
+                continue
+            raw_st = raw_st.strip()
+            jobs.append(QueueJob(
+                job_id=jid,
+                name=name.strip(),
+                state=self.map_state(raw_st),
+                raw_state=raw_st,
+                partition=part.strip(),
+                elapsed=elapsed.strip(),
+                time_limit=tlim.strip(),
+                nodes=nodes.strip(),
+                cpus=cpus.strip(),
+                nodelist=nodelist.strip(),
+                work_dir=wdir.strip(),
+                reason=reason.strip(),
+                user=juser.strip(),
+                profile=self.profile.name,
+            ))
+        return jobs
+
+    def job_details(self, conn: Connection, job_id: str) -> str:
+        """Return detailed job info from scontrol (with sacct fallback for finished jobs)."""
+        jid = (job_id or "").strip()
+        if not jid:
+            raise HPCError("No job ID provided.")
+        rc, out, err = conn.run(self._wrap(f"scontrol show job {shlex.quote(jid)} 2>&1"), timeout=60)
+        txt = (out or err or "").strip()
+        if rc == 0 and txt and "Invalid job id" not in txt:
+            return txt
+        rc2, out2, err2 = conn.run(
+            self._wrap(
+                f"sacct -j {shlex.quote(jid)} -X "
+                "--format=JobID,JobName,Partition,State,Elapsed,MaxRSS,NodeList,WorkDir -P 2>&1"
+            ),
+            timeout=60,
+        )
+        txt2 = (out2 or err2 or "").strip()
+        if rc2 == 0 and txt2:
+            return txt2
+        return txt or txt2 or f"No details available for job {jid}."
+
+    def cluster_summary(self, conn: Connection) -> str:
+        """Return partition/node availability summary via `sinfo -s`."""
+        rc, out, err = conn.run(self._wrap("sinfo -s 2>&1"), timeout=60)
+        txt = (out or err or "").strip()
+        if rc != 0 and not txt:
+            raise HPCError("Could not run sinfo (command failed with no output).")
+        return txt
+
 
 class PBSScheduler(Scheduler):
     """Torque, PBS Pro and OpenPBS."""
@@ -1282,6 +1534,142 @@ def cancel_job(conn: Connection, profile: ClusterProfile, store: JobStore, rec: 
     rec.updated_at = rec.finished_at = _now()
     store.upsert(rec)
     return reply
+
+
+def _slurm_scheduler(profile: ClusterProfile) -> SlurmScheduler:
+    return SlurmScheduler(profile)
+
+
+def list_slurm_queue(
+    conn: Connection,
+    profile: ClusterProfile,
+    user: Optional[str] = None,
+    all_users: bool = False,
+) -> List[QueueJob]:
+    """List live jobs from a SLURM cluster."""
+    return _slurm_scheduler(profile).list_queue(conn, user=user, all_users=all_users)
+
+
+def get_slurm_job_details(conn: Connection, profile: ClusterProfile, job_id: str) -> str:
+    """Fetch `scontrol show job` (or `sacct`) details for a SLURM job."""
+    return _slurm_scheduler(profile).job_details(conn, job_id)
+
+
+def get_slurm_cluster_summary(conn: Connection, profile: ClusterProfile) -> str:
+    """Fetch `sinfo -s` partition summary for a SLURM cluster."""
+    return _slurm_scheduler(profile).cluster_summary(conn)
+
+
+def find_job_log_path(
+    conn: Connection,
+    profile: ClusterProfile,
+    job_id: str,
+    work_dir: str = "",
+    preferred_output: str = "",
+) -> Optional[str]:
+    """Locate the most likely live output/log file for a SLURM job."""
+    jid = (job_id or "").strip()
+    scontrol_workdir = ""
+    if jid and profile.scheduler == "SLURM":
+        try:
+            details = _slurm_scheduler(profile).job_details(conn, jid)
+            fields = SlurmScheduler.extract_scontrol_fields(details)
+            stdout_path = (fields.get("StdOut") or "").strip()
+            scontrol_workdir = (fields.get("WorkDir") or "").strip()
+            if stdout_path and stdout_path not in ("/dev/null", "(null)") and "%" not in stdout_path:
+                return stdout_path
+        except Exception:
+            pass
+
+    target_dir = (work_dir or scontrol_workdir or "").strip()
+    if not target_dir:
+        return None
+    try:
+        entries = conn.listdir(target_dir)
+    except Exception:
+        return None
+
+    files = [e for e in entries if not e.is_dir]
+    if not files:
+        return None
+
+    by_name = {e.name: e for e in files}
+    if preferred_output and preferred_output in by_name:
+        return by_name[preferred_output].path
+    if jid:
+        for cand in (f"slurm-{jid}.out", f"slurm-{jid}.log"):
+            if cand in by_name:
+                return by_name[cand].path
+
+    out_files = [e for e in files if e.name.lower().endswith(".out")]
+    if out_files:
+        out_files.sort(key=lambda e: e.mtime, reverse=True)
+        return out_files[0].path
+
+    log_files = [e for e in files if e.name.lower().endswith(".log")]
+    if log_files:
+        log_files.sort(key=lambda e: e.mtime, reverse=True)
+        return log_files[0].path
+
+    return None
+
+
+def cancel_scheduler_job(
+    conn: Connection,
+    profile: ClusterProfile,
+    job_id: str,
+    store: Optional[JobStore] = None,
+) -> str:
+    """Cancel any scheduler job ID directly and update matching JobStore record(s) if present."""
+    jid = (job_id or "").strip()
+    if not jid:
+        raise HPCError("No job ID provided.")
+    reply = get_scheduler(profile).cancel(conn, jid)
+    if store is not None:
+        now_ts = _now()
+        for rec in store.all():
+            if rec.profile == profile.name and rec.scheduler_id == jid and not rec.is_terminal:
+                rec.state, rec.raw_state = CANCELLED, "cancel requested"
+                rec.updated_at = rec.finished_at = now_ts
+                store.upsert(rec)
+    return reply
+
+
+def submit_existing_script(
+    conn: Connection,
+    profile: ClusterProfile,
+    store: JobStore,
+    remote_dir: str,
+    script_name: str,
+    job_name: str = "",
+) -> JobRecord:
+    """Submit a batch script already present in remote_dir in-place (no copy/upload)."""
+    target_dir = conn.expand((remote_dir or "").strip())
+    sname = posixpath.basename((script_name or "").strip())
+    if not target_dir or not sname:
+        raise HPCError("Both the job folder and script filename are required.")
+    sched = get_scheduler(profile)
+    name = (job_name or "").strip() or posixpath.splitext(sname)[0] or sname
+    sched_id, reply = sched.submit(conn, target_dir, sname)
+    now_ts = _now()
+    rec = JobRecord(
+        id=uuid.uuid4().hex[:12],
+        name=name,
+        profile=profile.name,
+        scheduler=profile.scheduler,
+        remote_dir=target_dir,
+        script=sname,
+        files=[sname],
+        output_file=guess_output_file([sname]),
+        scheduler_id=sched_id,
+        state=QUEUED,
+        raw_state="submitted",
+        submitted_at=now_ts,
+        updated_at=now_ts,
+        note=reply[:500],
+    )
+    store.upsert(rec)
+    return rec
 
 
 def list_remote_dir(conn: Connection, path: str) -> List[RemoteEntry]:
