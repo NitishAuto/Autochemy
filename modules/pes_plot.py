@@ -7,6 +7,7 @@ import math
 import os
 import re
 import sys
+from collections import deque
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog, colorchooser
 from fractions import Fraction
@@ -634,6 +635,19 @@ class PESPlotModule(BaseModule):
         self._flow_clipboard = None
         self._flow_paste_seq = 0
         self._flow_draw_scheduled = False
+        self._flow_draw_after_id = None
+        self._flow_bg_dots_after_id = None
+        self._flow_fast_drag = False
+        self._flow_node_boxes = {}
+        self._flow_add_btn_widgets = []
+        self._flow_zoom_vars = []
+
+    @staticmethod
+    def _flow_ui_font(size: int = 10, bold: bool = False) -> tuple[str, int, str]:
+        """Return a valid platform-native Tk font tuple."""
+        sz = max(6, int(round(size)))
+        fam = "Helvetica Neue" if sys.platform == "darwin" else ("Segoe UI" if sys.platform.startswith("win") else "DejaVu Sans")
+        return (fam, sz, "bold" if bold else "normal")
 
     def _alloc_species_id(self) -> int:
         sid = self._next_species_id
@@ -1445,7 +1459,7 @@ class PESPlotModule(BaseModule):
             p1 = (sx2 + k, my_s)
             p2 = (dx1 - k, my_d)
             px, py = (sx2 + dx1) * 0.5, (my_s + my_d) * 0.5
-            flat = self._cubic_bezier_flat(p0, p1, p2, p3, n=180)
+            flat = self._cubic_bezier_flat(p0, p1, p2, p3, n=28)
             return flat, px, py
         if dx2 < sx1:
             p0 = (sx1, my_s)
@@ -1455,7 +1469,7 @@ class PESPlotModule(BaseModule):
             p1 = (sx1 - k, my_s)
             p2 = (dx2 + k, my_d)
             px, py = (sx1 + dx2) * 0.5, (my_s + my_d) * 0.5
-            flat = self._cubic_bezier_flat(p0, p1, p2, p3, n=180)
+            flat = self._cubic_bezier_flat(p0, p1, p2, p3, n=28)
             return flat, px, py
         if dy1 > sy2:
             p0 = (mx_s, sy2)
@@ -1465,7 +1479,7 @@ class PESPlotModule(BaseModule):
             p1 = (mx_s, sy2 + k)
             p2 = (mx_d, dy1 - k)
             px, py = (mx_s + mx_d) * 0.5, (sy2 + dy1) * 0.5
-            flat = self._cubic_bezier_flat(p0, p1, p2, p3, n=180)
+            flat = self._cubic_bezier_flat(p0, p1, p2, p3, n=28)
             return flat, px, py
 
         coords = (
@@ -1475,7 +1489,7 @@ class PESPlotModule(BaseModule):
             mx_d, dy2,
         )
         px, py = (mx_s + mx_d) * 0.5, (sy1 + dy2) * 0.5
-        return self._densify_polyline_coords(coords, per_seg=42), px, py
+        return self._densify_polyline_coords(coords, per_seg=8), px, py
 
     @staticmethod
     def _flow_canvas_edge_draw(
@@ -1489,20 +1503,13 @@ class PESPlotModule(BaseModule):
         _is_dark: bool,
         faded: bool = False,
     ):
-        """Thin strokes; curved paths are dense Bézier samples (no halo — avoids double-thick look)."""
+        """Crisp edge strokes using sampled Bézier vertices (fast, no spline tessellation lag)."""
         zm = max(float(z), _FLOW_ZOOM_EPS)
         _aw = max(4, int(round(max(7 * zm, 2.5 + 12 * math.sqrt(zm)))))
         _ah = max(5, int(round(max(9 * zm, 3.5 + 15 * math.sqrt(zm)))))
         _ar = max(2, int(round(max(3 * zm, 1.8 + 5 * math.sqrt(zm)))))
         ash = (_aw, _ah, _ar)
         ew_eff = max(0.5, ew * 0.5 * (0.82 if faded else 1.0))
-        line_kw = dict(
-            smooth=True,
-            splinesteps=36,
-            tags=(edge_tag,),
-            capstyle=tk.ROUND,
-            joinstyle=tk.ROUND,
-        )
         dash_kw = {"dash": (5, 5)} if faded else {}
         if straight:
             canvas.create_line(
@@ -1522,8 +1529,11 @@ class PESPlotModule(BaseModule):
             arrow=tk.LAST,
             width=ew_eff,
             fill=stroke,
+            smooth=False,
+            capstyle=tk.ROUND,
+            joinstyle=tk.ROUND,
             arrowshape=ash,
-            **line_kw,
+            tags=(edge_tag,),
             **dash_kw,
         )
 
@@ -1531,6 +1541,12 @@ class PESPlotModule(BaseModule):
         valid_ids = {sp.get("id") for sp in self.species}
         cleaned = {}
         for edge_idx, payload in self.edge_links.items():
+            try:
+                src_s, dst_s = str(edge_idx).split("_", 1)
+                if int(src_s) not in valid_ids or int(dst_s) not in valid_ids:
+                    continue
+            except Exception:
+                continue
             add_terms = self._normalize_edge_bucket(payload.get("add", {}), valid_ids)
             rem_terms = self._normalize_edge_bucket(payload.get("remove", {}), valid_ids)
             cleaned[edge_idx] = {"add": add_terms, "remove": rem_terms}
@@ -1664,18 +1680,25 @@ class PESPlotModule(BaseModule):
         ttk.Label(head, text="Potential Energy Plot Maker").pack(side=tk.LEFT)
 
         btns = ttk.Frame(self.main_frame)
-        btns.pack(fill=tk.X, pady=(0, 10), ipady=2)
+        btns.pack(fill=tk.X, pady=(0, 8), ipady=2)
         self._plot_btn_top = self._create_animated_plot_button(btns)
         self._plot_btn_top.pack(side=tk.RIGHT, padx=(10, 0))
-        ttk.Button(btns, text="Quick Add Intermediate", command=lambda: self._quick_add("Intermediate"), style="PESAction.TButton").pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(btns, text="Add TS", command=lambda: self._quick_add("TS"), style="PESAction.TButton").pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(btns, text="Add Normal", command=lambda: self._quick_add("Normal"), style="PESAction.TButton").pack(side=tk.LEFT, padx=(0, 10))
-        ttk.Button(btns, text="Edit selected", command=self._edit_selected, style="PESAction.TButton").pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(btns, text="Remove selected", command=self._remove_selected, style="PESAction.TButton").pack(side=tk.LEFT, padx=(0, 10))
-        ttk.Button(btns, text="Recompute", command=self._recompute, style="PESAction.TButton").pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(btns, text="Clear Panel", command=self._clear_panel_with_prompt, style="PESAction.TButton").pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Button(btns, text="CSV...", command=self._csv_action_prompt, style="PESAction.TButton").pack(side=tk.LEFT, padx=(8, 4))
-        ttk.Button(btns, text="Manual Plot...", command=self._open_manual_plot, style="PESAction.TButton").pack(side=tk.LEFT, padx=(4, 4))
+        ttk.Button(btns, text="+ Intermediate", command=lambda: self._quick_add("Intermediate"), style="PESAction.TButton").pack(side=tk.LEFT, padx=(0, 5))
+        ttk.Button(btns, text="+ TS", command=lambda: self._quick_add("TS"), style="PESAction.TButton").pack(side=tk.LEFT, padx=(0, 5))
+        ttk.Button(btns, text="+ Normal", command=lambda: self._quick_add("Normal"), style="PESAction.TButton").pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Button(btns, text="Edit", command=self._edit_selected, style="PESAction.TButton").pack(side=tk.LEFT, padx=(0, 5))
+        ttk.Button(btns, text="Remove", command=self._remove_selected, style="PESAction.TButton").pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Button(btns, text="Recompute", command=lambda: self._recompute(force_reload=True), style="PESAction.TButton").pack(side=tk.LEFT, padx=(0, 6))
+
+        tools_mb = ttk.Menubutton(btns, text="Tools")
+        tools_menu = tk.Menu(tools_mb, tearoff=0)
+        tools_menu.add_command(label="Import CSV...", command=self._import_csv)
+        tools_menu.add_command(label="Export CSV...", command=self._export_csv)
+        tools_menu.add_command(label="Manual Plot...", command=self._open_manual_plot)
+        tools_menu.add_separator()
+        tools_menu.add_command(label="Clear Panel...", command=self._clear_panel_with_prompt)
+        tools_mb["menu"] = tools_menu
+        tools_mb.pack(side=tk.LEFT, padx=(2, 4))
 
         ref_row = ttk.Frame(self.main_frame)
         ref_row.pack(fill=tk.X, pady=(0, 8))
@@ -1840,86 +1863,29 @@ class PESPlotModule(BaseModule):
         self.bottom_split = tk.PanedWindow(self.main_split, orient=tk.VERTICAL, sashrelief=tk.RAISED, sashwidth=8)
         flow_outer = ttk.LabelFrame(self.bottom_split, text="Reaction flow diagram", padding=6)
         self._flow_outer = flow_outer
+        flow_canvas_wrap = ttk.Frame(flow_outer)
+        flow_canvas_wrap.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         self.flow_canvas = tk.Canvas(
-            flow_outer, height=320, bg="#ffffff", highlightthickness=0,
+            flow_canvas_wrap, height=320, bg="#ffffff", highlightthickness=0,
             bd=0, relief="flat", insertborderwidth=0,
         )
         self._flow_canvas_embedded = self.flow_canvas
-        self.flow_canvas.bind("<Button-1>", self._on_flow_press)
-        self.flow_canvas.bind("<B1-Motion>", self._on_flow_drag)
-        self.flow_canvas.bind("<ButtonRelease-1>", self._on_flow_release)
-        self.flow_canvas.bind("<Motion>", self._on_flow_motion)
-        self.flow_canvas.bind("<ButtonPress-3>", self._on_flow_right_click)
-        self.flow_canvas.bind("<B3-Motion>", self._on_flow_right_drag)
-        self.flow_canvas.bind("<ButtonRelease-3>", self._on_flow_right_release)
-        self.flow_canvas.bind("<Configure>", lambda _e: self._schedule_draw_flow())
-        
-        self.flow_canvas.bind("<MouseWheel>", self._on_flow_vscroll)
-        self.flow_canvas.bind("<Button-4>", self._on_flow_vscroll)
-        self.flow_canvas.bind("<Button-5>", self._on_flow_vscroll)
-        self.flow_canvas.bind("<Shift-MouseWheel>", self._on_flow_hscroll)
-        self.flow_canvas.bind("<Shift-Button-4>", self._on_flow_hscroll)
-        self.flow_canvas.bind("<Shift-Button-5>", self._on_flow_hscroll)
-        self.flow_canvas.bind("<Control-MouseWheel>", self._on_flow_zoom)
-        self.flow_canvas.bind("<Control-Button-4>", self._on_flow_zoom)
-        self.flow_canvas.bind("<Control-Button-5>", self._on_flow_zoom)
-        self.flow_canvas.bind("<Control-z>", self._flow_undo)
-        self.flow_canvas.bind("<Control-Z>", self._flow_undo)
-        self.flow_canvas.bind("<Control-c>", self._flow_copy_selection)
-        self.flow_canvas.bind("<Control-C>", self._flow_copy_selection)
-        self.flow_canvas.bind("<Control-v>", self._flow_paste_selection)
-        self.flow_canvas.bind("<Control-V>", self._flow_paste_selection)
-        self.flow_canvas.bind("<Delete>", self._delete_flow_multi_selection)
-        self.flow_canvas.bind("<BackSpace>", self._delete_flow_multi_selection)
-        
+        self._bind_flow_canvas_events(self.flow_canvas)
+
         # Panning scrollbars
-        self.flow_hscroll = ttk.Scrollbar(flow_outer, orient=tk.HORIZONTAL, command=self.flow_canvas.xview)
-        self.flow_hscroll.pack(side=tk.BOTTOM, fill=tk.X)
-        
-        flow_edit = ttk.Frame(flow_outer)
-        flow_edit.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
-        
-        self.flow_vscroll = ttk.Scrollbar(flow_outer, orient=tk.VERTICAL, command=self.flow_canvas.yview)
+        self.flow_vscroll = ttk.Scrollbar(flow_canvas_wrap, orient=tk.VERTICAL, command=self._on_flow_vscrollbar)
         self.flow_vscroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.flow_hscroll = ttk.Scrollbar(flow_outer, orient=tk.HORIZONTAL, command=self._on_flow_hscrollbar)
+        self.flow_hscroll.pack(side=tk.BOTTOM, fill=tk.X, before=flow_canvas_wrap)
+
+        flow_edit = ttk.Frame(flow_outer)
+        flow_edit.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0), before=self.flow_hscroll)
+
         self.flow_canvas.configure(xscrollcommand=self.flow_hscroll.set, yscrollcommand=self.flow_vscroll.set)
-        
         self.flow_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self._attach_flow_add_overlay(flow_canvas_wrap)
 
-        flow_row2 = ttk.Frame(flow_edit)
-        flow_row2.pack(fill=tk.X, pady=(0, 0))
-
-        act_right = ttk.Frame(flow_row2)
-        act_right.pack(side=tk.RIGHT)
-
-        self._flow_detach_btn = self._flow_chrome_btn(
-            act_right, text="Detach Flow Panel", command=self._toggle_flow_detach, primary=True, font_px=9
-        )
-        self._flow_detach_btn.pack(side=tk.RIGHT, padx=(6, 0))
-
-        tk.Label(act_right, text="(Ctrl + wheel zoom)", foreground="#64748b").pack(
-            side=tk.RIGHT, padx=(4, 8)
-        )
-        self._flow_chrome_btn(act_right, text="Unfade", command=self._flow_restore_faded_selection_on_pes).pack(
-            side=tk.RIGHT, padx=(6, 0)
-        )
-        self._flow_chrome_btn(act_right, text="Fade", command=self._flow_hide_faded_selection_from_pes).pack(
-            side=tk.RIGHT, padx=(6, 0)
-        )
-        self._flow_chrome_btn(act_right, text="Undo", command=self._flow_undo).pack(side=tk.RIGHT, padx=(6, 0))
-
-        act_left = ttk.Frame(flow_row2)
-        act_left.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-        def _toggle_dark_mode():
-            self._dark_mode.set(self.switch_dark.is_on)
-            self._draw_flow()
-
-        ttk.Checkbutton(act_left, text="Rel G labels", variable=self._show_flow_rel_g, command=self._draw_flow).pack(
-            side=tk.LEFT, padx=(0, 10)
-        )
-        ttk.Label(act_left, text="Dark Mode").pack(side=tk.LEFT, padx=(0, 4))
-        self.switch_dark = ModernSwitch(act_left, command=_toggle_dark_mode, bg_color="#e5e7eb")
-        self.switch_dark.pack(side=tk.LEFT, padx=(0, 4))
+        self._build_flow_toolbar_controls(flow_edit, is_detached=False)
 
         self.bottom_split.add(flow_outer, minsize=300)
 
@@ -1937,6 +1903,17 @@ class PESPlotModule(BaseModule):
 
     @staticmethod
     def _extract_model_from_out(path: str) -> str:
+        if not hasattr(PESPlotModule._extract_model_from_out, "cache"):
+            PESPlotModule._extract_model_from_out.cache = {}
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            return ""
+        cache = PESPlotModule._extract_model_from_out.cache
+        cached = cache.get(path)
+        if cached is not None and cached[0] == mtime:
+            return cached[1]
+        model = ""
         try:
             with open(path, "r", encoding="utf-8", errors="ignore") as f:
                 for _ in range(240):
@@ -1946,7 +1923,8 @@ class PESPlotModule(BaseModule):
                     if line.strip().startswith("!"):
                         toks = [t for t in re.split(r"\s+", line.strip()[1:].strip()) if t]
                         if not toks:
-                            return ""
+                            model = ""
+                            break
                         # Heuristic: return first two model-like tokens
                         pick = []
                         for t in toks:
@@ -1955,10 +1933,12 @@ class PESPlotModule(BaseModule):
                             pick.append(t)
                             if len(pick) >= 2:
                                 break
-                        return "/".join(pick) if pick else toks[0]
+                        model = "/".join(pick) if pick else toks[0]
+                        break
         except Exception:
-            pass
-        return ""
+            model = ""
+        cache[path] = (mtime, model)
+        return model
 
     def _pick_out(self, target_var):
         import os
@@ -2471,8 +2451,9 @@ class PESPlotModule(BaseModule):
         except Exception:
             return default
 
-    def _species_dialog(self, row=None):
-        top = tk.Toplevel(self.main_frame.winfo_toplevel())
+    def _species_dialog(self, row=None, default_kind: str = "Intermediate"):
+        parent_win = self._flow_dialog_parent() if hasattr(self, "_flow_dialog_parent") else self.main_frame.winfo_toplevel()
+        top = tk.Toplevel(parent_win)
         top.title("Edit species" if row else "Add species / TS")
         top.geometry("760x400")
         top.minsize(680, 360)
@@ -2480,13 +2461,22 @@ class PESPlotModule(BaseModule):
         body.pack(fill=tk.BOTH, expand=True)
 
         d = row or {}
-        name_v = tk.StringVar(value=d.get("name", f"S{len(self.species)+1}"))
-        kind_v = tk.StringVar(value=d.get("kind", "Intermediate"))
+        if row:
+            def_name = d.get("name", f"S{len(self.species)+1}")
+            def_kind = d.get("kind", "Intermediate")
+            def_plot = bool(d.get("plot", True))
+        else:
+            def_kind = default_kind if default_kind in ("Intermediate", "TS", "Normal") else "Intermediate"
+            prefix = "M" if def_kind == "Normal" else ("TS" if def_kind == "TS" else "S")
+            def_name = f"{prefix}_{len(self.species)+1}"
+            def_plot = def_kind != "Normal"
+        name_v = tk.StringVar(value=def_name)
+        kind_v = tk.StringVar(value=def_kind)
         main_v = tk.StringVar(value=d.get("main_out", ""))
         sp_v = tk.StringVar(value=d.get("sp_out", ""))
         img_v = tk.StringVar(value=d.get("image_path", ""))
         scale_v = tk.StringVar(value=str(d.get("stoich", d.get("scale", 1.0))))
-        plot_v = tk.BooleanVar(value=bool(d.get("plot", True)))
+        plot_v = tk.BooleanVar(value=def_plot)
 
         r0 = ttk.Frame(body); r0.pack(fill=tk.X, pady=4)
         ttk.Label(r0, text="Species name:", width=18).pack(side=tk.LEFT)
@@ -2557,7 +2547,7 @@ class PESPlotModule(BaseModule):
 
         ttk.Button(bar, text="Cancel", command=top.destroy).pack(side=tk.RIGHT)
         ttk.Button(bar, text="Save", command=_ok).pack(side=tk.RIGHT, padx=(0, 8))
-        top.transient(self.main_frame.winfo_toplevel())
+        top.transient(parent_win)
         top.grab_set()
         top.wait_window()
         return out["row"]
@@ -2609,28 +2599,6 @@ class PESPlotModule(BaseModule):
             
         self._refresh_ref_values()
         self._recompute()
-
-    def _check_species_violations(self, sp) -> list[str]:
-        reasons = []
-        if sp.get("normal_term") == "No":
-            reasons.append("Not normal termination")
-        s2_dev = sp.get("s2_dev")
-        if s2_dev is not None:
-            try:
-                if abs(float(s2_dev)) > 0.5:
-                    reasons.append(f"Spin contamination (> 0.5 deviation): {s2_dev}")
-            except ValueError: pass
-        kind = sp.get("kind", "")
-        imag = sp.get("imag_modes")
-        if imag is not None:
-            try:
-                i_val = int(imag)
-                if kind == "TS" and i_val != 1:
-                    reasons.append(f"TS should have 1 imaginary mode (found {i_val})")
-                elif kind != "TS" and i_val > 0:
-                    reasons.append(f"Non-TS should have 0 imaginary modes (found {i_val})")
-            except ValueError: pass
-        return reasons
 
     def _edit_selected(self):
         sel = self.tree.selection()
@@ -2835,7 +2803,12 @@ class PESPlotModule(BaseModule):
                 ans[k] = sp.get(k)
         return ans
 
-    def _recompute(self):
+    def _recompute(self, force_reload: bool = False):
+        if force_reload:
+            if hasattr(PESPlotModule._parse_out_thermo, "cache"):
+                PESPlotModule._parse_out_thermo.cache.clear()
+            if hasattr(PESPlotModule._extract_model_from_out, "cache"):
+                PESPlotModule._extract_model_from_out.cache.clear()
         self._ensure_species_ids()
         self.species = [sp for sp in self.species if sp.get("kind") != "Normal"] + [sp for sp in self.species if sp.get("kind") == "Normal"]
         self._prune_edge_links()
@@ -2868,120 +2841,74 @@ class PESPlotModule(BaseModule):
             sp["g_step_corr"] = sp.get("g_corr")
             sp["h_step_corr"] = sp.get("h_corr")
 
-        # DAG traversal for computing energies
+        # DAG/graph traversal for computing stoichiometric energy shifts in O(V + E)
         plotted = [s for s in self.species if s.get("plot", True)]
+        id_to_plotted = {s["id"]: s for s in plotted}
         normal_lookup = {s.get("id"): s for s in self.species if not s.get("plot", True)}
-        
-        adj_fwd = {s["id"]: [] for s in plotted}
-        adj_bck = {s["id"]: [] for s in plotted}
-        
+
+        adj_fwd = {sid: [] for sid in id_to_plotted}
+        adj_bck = {sid: [] for sid in id_to_plotted}
+
         for e_key, data in self.edge_links.items():
             try:
                 src, dst = map(int, str(e_key).split("_"))
                 if src in adj_fwd and dst in adj_fwd:
-                    add_g = sum((normal_lookup.get(sid, {}).get("g_corr") or 0.0) * c for sid, c in data.get("add", {}).items())
-                    rem_g = sum((normal_lookup.get(sid, {}).get("g_corr") or 0.0) * c for sid, c in data.get("remove", {}).items())
-                    add_e = sum((normal_lookup.get(sid, {}).get("e_corr") or 0.0) * c for sid, c in data.get("add", {}).items())
-                    rem_e = sum((normal_lookup.get(sid, {}).get("e_corr") or 0.0) * c for sid, c in data.get("remove", {}).items())
-                    add_h = sum((normal_lookup.get(sid, {}).get("h_corr") or 0.0) * c for sid, c in data.get("add", {}).items())
-                    rem_h = sum((normal_lookup.get(sid, {}).get("h_corr") or 0.0) * c for sid, c in data.get("remove", {}).items())
+                    add_items = data.get("add", {}).items()
+                    rem_items = data.get("remove", {}).items()
+                    add_g = sum((normal_lookup.get(sid, {}).get("g_corr") or 0.0) * c for sid, c in add_items)
+                    rem_g = sum((normal_lookup.get(sid, {}).get("g_corr") or 0.0) * c for sid, c in rem_items)
+                    add_e = sum((normal_lookup.get(sid, {}).get("e_corr") or 0.0) * c for sid, c in add_items)
+                    rem_e = sum((normal_lookup.get(sid, {}).get("e_corr") or 0.0) * c for sid, c in rem_items)
+                    add_h = sum((normal_lookup.get(sid, {}).get("h_corr") or 0.0) * c for sid, c in add_items)
+                    rem_h = sum((normal_lookup.get(sid, {}).get("h_corr") or 0.0) * c for sid, c in rem_items)
                     delta_g = rem_g - add_g
                     delta_e = rem_e - add_e
                     delta_h = rem_h - add_h
                     adj_fwd[src].append((dst, delta_g, delta_e, delta_h))
                     adj_bck[dst].append((src, delta_g, delta_e, delta_h))
-            except: pass
-            
+            except Exception:
+                pass
+
         ref_name = self._ref_name.get().strip()
         ref_sp = next((s for s in plotted if s.get("name") == ref_name), plotted[0] if plotted else None)
-        
-        if ref_sp and ref_sp.get("g_corr") is not None:
+
+        def _bfs_shifts(corr_key: str, delta_idx: int):
+            if not ref_sp or ref_sp.get(corr_key) is None:
+                return
+            step_key = corr_key.replace("_corr", "_step_corr")
             visited = set()
-            queue = [ref_sp["id"]]
-            base_shifts = {ref_sp["id"]: 0.0}
-            
-            while queue:
-                curr_id = queue.pop(0)
-                if curr_id in visited: continue
+            q = deque([ref_sp["id"]])
+            shifts = {ref_sp["id"]: 0.0}
+            while q:
+                curr_id = q.popleft()
+                if curr_id in visited:
+                    continue
                 visited.add(curr_id)
-                c_shift = base_shifts.get(curr_id, 0.0)
-                
-                for nxt, delta_g, delta_e, delta_h in adj_fwd[curr_id]:
+                c_shift = shifts.get(curr_id, 0.0)
+                for edge_info in adj_fwd[curr_id]:
+                    nxt = edge_info[0]
                     if nxt not in visited:
-                        ns = next((s for s in plotted if s["id"] == nxt), None)
-                        if ns and ns.get("g_corr") is not None:
-                            base_shifts[nxt] = c_shift + delta_g
-                            queue.append(nxt)
-                for prv, delta_g, delta_e, delta_h in adj_bck[curr_id]:
+                        ns = id_to_plotted.get(nxt)
+                        if ns and ns.get(corr_key) is not None:
+                            shifts[nxt] = c_shift + edge_info[delta_idx]
+                            q.append(nxt)
+                for edge_info in adj_bck[curr_id]:
+                    prv = edge_info[0]
                     if prv not in visited:
-                        ps = next((s for s in plotted if s["id"] == prv), None)
-                        if ps and ps.get("g_corr") is not None:
-                            base_shifts[prv] = c_shift - delta_g
-                            queue.append(prv)
-
+                        ps = id_to_plotted.get(prv)
+                        if ps and ps.get(corr_key) is not None:
+                            shifts[prv] = c_shift - edge_info[delta_idx]
+                            q.append(prv)
             for s in plotted:
-                if s["id"] in base_shifts and s.get("g_corr") is not None:
-                    s["g_step_corr"] = s["g_corr"] + base_shifts[s["id"]]
+                sid = s["id"]
+                if sid in shifts and s.get(corr_key) is not None:
+                    s[step_key] = s[corr_key] + shifts[sid]
                 else:
-                    s["g_step_corr"] = None
+                    s[step_key] = None
 
-        if ref_sp and ref_sp.get("e_corr") is not None:
-            visited_e = set()
-            queue_e = [ref_sp["id"]]
-            base_shifts_e = {ref_sp["id"]: 0.0}
-
-            while queue_e:
-                curr_id = queue_e.pop(0)
-                if curr_id in visited_e:
-                    continue
-                visited_e.add(curr_id)
-                c_shift_e = base_shifts_e.get(curr_id, 0.0)
-                for nxt, delta_g, delta_e, delta_h in adj_fwd[curr_id]:
-                    if nxt not in visited_e:
-                        ns = next((s for s in plotted if s["id"] == nxt), None)
-                        if ns and ns.get("e_corr") is not None:
-                            base_shifts_e[nxt] = c_shift_e + delta_e
-                            queue_e.append(nxt)
-                for prv, delta_g, delta_e, delta_h in adj_bck[curr_id]:
-                    if prv not in visited_e:
-                        ps = next((s for s in plotted if s["id"] == prv), None)
-                        if ps and ps.get("e_corr") is not None:
-                            base_shifts_e[prv] = c_shift_e - delta_e
-                            queue_e.append(prv)
-            for s in plotted:
-                if s["id"] in base_shifts_e and s.get("e_corr") is not None:
-                    s["e_step_corr"] = s["e_corr"] + base_shifts_e[s["id"]]
-                else:
-                    s["e_step_corr"] = None
-
-        if ref_sp and ref_sp.get("h_corr") is not None:
-            visited_h = set()
-            queue_h = [ref_sp["id"]]
-            base_shifts_h = {ref_sp["id"]: 0.0}
-
-            while queue_h:
-                curr_id = queue_h.pop(0)
-                if curr_id in visited_h:
-                    continue
-                visited_h.add(curr_id)
-                c_shift_h = base_shifts_h.get(curr_id, 0.0)
-                for nxt, delta_g, delta_e, delta_h in adj_fwd[curr_id]:
-                    if nxt not in visited_h:
-                        ns = next((s for s in plotted if s["id"] == nxt), None)
-                        if ns and ns.get("h_corr") is not None:
-                            base_shifts_h[nxt] = c_shift_h + delta_h
-                            queue_h.append(nxt)
-                for prv, delta_g, delta_e, delta_h in adj_bck[curr_id]:
-                    if prv not in visited_h:
-                        ps = next((s for s in plotted if s["id"] == prv), None)
-                        if ps and ps.get("h_corr") is not None:
-                            base_shifts_h[prv] = c_shift_h - delta_h
-                            queue_h.append(prv)
-            for s in plotted:
-                if s["id"] in base_shifts_h and s.get("h_corr") is not None:
-                    s["h_step_corr"] = s["h_corr"] + base_shifts_h[s["id"]]
-                else:
-                    s["h_step_corr"] = None
+        _bfs_shifts("g_corr", 1)
+        _bfs_shifts("e_corr", 2)
+        _bfs_shifts("h_corr", 3)
 
         ref_e = ref_sp.get("e_step_corr") if ref_sp else None
         ref_g = ref_sp.get("g_step_corr") if ref_sp else None
@@ -3116,70 +3043,249 @@ class PESPlotModule(BaseModule):
         self._schedule_draw_flow()
 
     def _schedule_draw_flow(self, event=None):
-        if getattr(self, "_draw_flow_after_id", None):
+        host = getattr(self, "flow_canvas", None) or getattr(self, "main_frame", None)
+        if getattr(self, "_draw_flow_after_id", None) and host is not None:
             try:
-                self.frame.after_cancel(self._draw_flow_after_id)
+                host.after_cancel(self._draw_flow_after_id)
             except Exception:
                 pass
-        if getattr(self, "frame", None):
-            self._draw_flow_after_id = self.frame.after(10, self._draw_flow)
-        else:
-            self._draw_flow()
+            self._draw_flow_after_id = None
+        if host is not None:
+            try:
+                self._draw_flow_after_id = host.after(16, self._draw_flow)
+                return
+            except Exception:
+                pass
+        self._draw_flow()
+
+    def _schedule_bg_dot_refresh(self):
+        host = getattr(self, "flow_canvas", None) or getattr(self, "main_frame", None)
+        if host is None:
+            return
+        if getattr(self, "_flow_bg_dots_after_id", None):
+            try:
+                host.after_cancel(self._flow_bg_dots_after_id)
+            except Exception:
+                pass
+            self._flow_bg_dots_after_id = None
+        try:
+            self._flow_bg_dots_after_id = host.after(30, self._refresh_viewport_bg_dots)
+        except Exception:
+            pass
+
+    def _refresh_viewport_bg_dots(self):
+        self._flow_bg_dots_after_id = None
+        c = getattr(self, "flow_canvas", None)
+        if c is None:
+            return
+        try:
+            if not c.winfo_exists():
+                return
+            c.delete("bg_dot")
+            is_dark = bool(getattr(self, "_dark_mode", None) and self._dark_mode.get())
+            z = self._flow_clamp_zoom(getattr(self, "_flow_zoom", 1.0))
+            self._draw_dotted_background(c, 0, 0, is_dark=is_dark, z=z)
+            c.tag_lower("bg_dot")
+        except Exception:
+            pass
+
+    def _update_zoom_readout(self):
+        pct = f"{int(round(self._flow_clamp_zoom(getattr(self, '_flow_zoom', 1.0)) * 100))}%"
+        alive = []
+        for var in getattr(self, "_flow_zoom_vars", ()) or ():
+            try:
+                var.set(pct)
+                alive.append(var)
+            except Exception:
+                pass
+        self._flow_zoom_vars = alive
+
+    def _attach_flow_add_overlay(self, container) -> tk.Button:
+        """Create a real overlaid '+ Add' button pinned at top-left without triggering canvas rebuilds."""
+        is_dark = bool(getattr(self, "_dark_mode", None) and self._dark_mode.get())
+        btn = tk.Button(
+            container,
+            text="+ Add ▾",
+            font=self._flow_ui_font(10, bold=True),
+            bg="#4f46e5" if is_dark else "#4f46e5",
+            fg="#ffffff",
+            activebackground="#4338ca",
+            activeforeground="#ffffff",
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground="#4338ca",
+            padx=11,
+            pady=4,
+            cursor="hand2",
+            takefocus=False,
+        )
+        btn.configure(command=lambda b=btn: self._show_flow_add_menu(b))
+        btn.place(x=12, y=12)
+        btn.lift()
+        self._flow_add_btn_widgets = [w for w in getattr(self, "_flow_add_btn_widgets", []) if w is not None]
+        self._flow_add_btn_widgets.append(btn)
+        return btn
+
+    def _show_flow_add_menu(self, anchor_widget=None):
+        c = getattr(self, "flow_canvas", None)
+        if c is None:
+            return
+        try:
+            cx = c.canvasx(max(40, c.winfo_width() * 0.4))
+            cy = c.canvasy(max(40, c.winfo_height() * 0.35))
+        except Exception:
+            cx, cy = 120.0, 120.0
+        m = tk.Menu(self._flow_dialog_parent(), tearoff=0)
+        m.add_command(label="Add Intermediate", command=lambda: self._quick_add("Intermediate"))
+        m.add_command(label="Add Transition State (TS)", command=lambda: self._quick_add("TS"))
+        m.add_command(label="Add Normal Molecule", command=lambda: self._quick_add("Normal"))
+        m.add_separator()
+        m.add_command(label="Add Text Note...", command=lambda: self._add_flow_text_overlay(cx, cy))
+        m.add_command(label="Add Image...", command=lambda: self._add_flow_image_overlay(cx, cy))
+        sm = tk.Menu(m, tearoff=0)
+        sm.add_command(label="Circle", command=lambda: self._add_flow_shape_overlay(cx, cy, "circle"))
+        sm.add_command(label="Rectangle", command=lambda: self._add_flow_shape_overlay(cx, cy, "rectangle"))
+        sm.add_command(label="Diamond", command=lambda: self._add_flow_shape_overlay(cx, cy, "diamond"))
+        m.add_cascade(label="Add Shape", menu=sm)
+        try:
+            if anchor_widget is not None and anchor_widget.winfo_exists():
+                rx = anchor_widget.winfo_rootx()
+                ry = anchor_widget.winfo_rooty() + anchor_widget.winfo_height() + 2
+                m.tk_popup(rx, ry)
+                return
+        except Exception:
+            pass
+        m.tk_popup(c.winfo_rootx() + 16, c.winfo_rooty() + 48)
+
+    def _format_edge_reagent_summary(self, bucket: dict, id_to_name: dict, prefix: str, max_len: int = 26) -> str:
+        if not isinstance(bucket, dict) or not bucket:
+            return ""
+        parts = []
+        for sid, coeff in bucket.items():
+            try:
+                isid = int(sid)
+            except Exception:
+                continue
+            nm = id_to_name.get(isid)
+            if not nm:
+                continue
+            try:
+                cf = float(coeff)
+            except Exception:
+                cf = 1.0
+            if cf <= 0:
+                continue
+            fmt_nm = self._chem_text(str(nm))
+            parts.append(f"{cf:g} {fmt_nm}" if abs(cf - 1.0) > 1e-12 else fmt_nm)
+        if not parts:
+            return ""
+        joined = f"{prefix} " + ", ".join(parts)
+        if len(joined) > max_len:
+            return joined[: max(8, max_len - 1)].rstrip() + "…"
+        return joined
+
+    def _draw_flow_hover_handles(self):
+        c = getattr(self, "flow_canvas", None)
+        if c is None:
+            return
+        try:
+            if not c.winfo_exists():
+                return
+            c.delete("flow_handle")
+        except Exception:
+            return
+        if getattr(self, "_drag_state", None) is not None:
+            return
+        sid = getattr(self, "_hovered_node", None)
+        if sid is None:
+            return
+        box = getattr(self, "_flow_node_boxes", {}).get(sid)
+        if not box:
+            return
+        x, y, sp_w, box_h = box
+        z = self._flow_clamp_zoom(getattr(self, "_flow_zoom", 1.0))
+        zn = max(float(z), _FLOW_ZOOM_EPS)
+        vis_r = max(4.0, min(14.0, max(5.0 * zn, 5.2 + 4.5 * math.sqrt(zn))))
+        hit_r = vis_r + 3.0
+        mx, my = x + sp_w * 0.5, y + box_h * 0.5
+        htag = f"handle_{sid}"
+        for hx, hy in ((mx, y), (mx, y + box_h), (x, my), (x + sp_w, my)):
+            c.create_oval(
+                hx - hit_r, hy - hit_r, hx + hit_r, hy + hit_r,
+                fill="", outline="", width=0, tags=("flow_handle", "flow_handle_hit"),
+            )
+            c.create_oval(
+                hx - vis_r, hy - vis_r, hx + vis_r, hy + vis_r,
+                fill="#ef4444", outline="#991b1b", width=max(1, int(1.2 * z)),
+                tags=(htag, "flow_handle"),
+            )
+            c.create_line(hx - vis_r * 0.42, hy, hx + vis_r * 0.42, hy, fill="#ffffff", tags=(htag, "flow_handle"))
+            c.create_line(hx, hy - vis_r * 0.42, hx, hy + vis_r * 0.42, fill="#ffffff", tags=(htag, "flow_handle"))
+        try:
+            c.tag_raise("flow_handle")
+        except tk.TclError:
+            pass
 
     def _draw_flow(self):
+        self._draw_flow_after_id = None
         c = self.flow_canvas
         c.delete("all")
         self._flow_overlay_tkimgs = {}
         self._flow_handle_hit = []
+        self._flow_node_boxes = {}
+        self._update_zoom_readout()
         win_width = max(100, c.winfo_width())
         height = max(120, c.winfo_height())
-        
+        fast_drag = bool(getattr(self, "_flow_fast_drag", False))
+
         plotted = [(i, sp) for i, sp in enumerate(self.species) if self._species_on_flow_canvas(sp)]
         id_to_name = {sp.get("id"): _sanitize_math_text(sp.get("name", "")) for sp in self.species}
-        
-        z = getattr(self, "_flow_zoom", 1.0)
-        
+
+        z = self._flow_clamp_zoom(getattr(self, "_flow_zoom", 1.0))
+
+        is_dark = bool(getattr(self, "_dark_mode", None) and self._dark_mode.get())
+        c.configure(bg="#0f1419" if is_dark else "#ffffff")
+
         if not plotted:
             self._flow_handle_hit = []
-            self._draw_dotted_background(c, win_width, height, False)
-            c.configure(bg="#ffffff")
+            c.configure(scrollregion=(0, 0, win_width, height))
+            self._draw_dotted_background(c, win_width, height, is_dark, z=z)
             c.create_text(
-                12, 28, anchor="w",
-                text="Click + Add species/TS to start reaction flow.",
-                
-                fill="#64748b",
+                win_width * 0.5, max(96, height * 0.45), anchor="center",
+                text="Click '+ Add ▾' above or 'Quick Add Intermediate' to start your reaction flow.",
+                font=self._flow_ui_font(11, bold=False),
+                fill="#94a3b8" if is_dark else "#64748b",
             )
             return
-            
-        zt_all = self._flow_text_zoom(z)
+
         show_split_energy = bool(self._show_flow_rel_g.get())
 
-        arrow_width = max(1.0, 2.6 * z)
-        circ_r = max(4, int(13 * z))
-        circ_width = max(1.0, 1.7 * z)
-        circ_dy = max(6, int(24 * z))
-        text_dy = max(20, int(86 * z))
-        
-        min_x, max_x = 0, win_width
-        min_y, max_y = 0, height
+        min_x, max_x = 0.0, float(win_width)
+        min_y, max_y = 0.0, float(height)
 
-        # Find bounds mapping
-        for _, sp in plotted:
-            sx = sp.get("x", 50) * z
-            sy = sp.get("y", 100) * z
+        node_rects = {}
+        for _i, sp in plotted:
+            sid = sp.get("id")
+            sx = float(sp.get("x", 50)) * z
+            sy = float(sp.get("y", 100)) * z
             dyn_w, box_h_i = self._flow_box_dims(sp, z)
-            max_x = max(max_x, sx + dyn_w + 100)
-            max_y = max(max_y, sy + box_h_i + 100)
-            min_x = min(min_x, sx - 100)
-            min_y = min(min_y, sy - 100)
+            node_rects[sid] = (sx, sy, sx + dyn_w, sy + box_h_i)
+            max_x = max(max_x, sx + dyn_w + 120.0)
+            max_y = max(max_y, sy + box_h_i + 120.0)
+            min_x = min(min_x, sx - 120.0)
+            min_y = min(min_y, sy - 120.0)
 
-        draw_width = max_x - min(0, min_x)
-        draw_height = max_y - min(0, min_y)
-        
-        # Apply dark mode background (light canvas is cooler gray so white cards read clearly)
-        is_dark = getattr(self, "_dark_mode", None) and self._dark_mode.get()
-        c.configure(bg="#0f1419" if is_dark else "#ffffff")
-        
+        for ov in getattr(self, "_flow_overlays", []) or []:
+            ox0, oy0, ox1, oy1 = self._flow_overlay_bbox(ov, z)
+            min_x = min(min_x, ox0 - 80.0)
+            min_y = min(min_y, oy0 - 80.0)
+            max_x = max(max_x, ox1 + 80.0)
+            max_y = max(max_y, oy1 + 80.0)
+
+        # Configure scrollregion BEFORE viewport-only background dot pass so canvasx/canvasy map accurately
+        c.configure(scrollregion=(min(0.0, min_x), min(0.0, min_y), max(float(win_width), max_x), max(float(height), max_y)))
+
         edge_stroke = "#e2e8f0" if is_dark else "#1e293b"
         z_vis = max(float(z), _FLOW_ZOOM_EPS)
         _ew_base = max(1.0, min(1.85, 0.88 * z_vis + 0.35))
@@ -3187,128 +3293,138 @@ class PESPlotModule(BaseModule):
             _ew_base = max(_ew_base, 1.05 + 1.35 * math.sqrt(z_vis))
         edge_width = 2.0 * _ew_base
         use_straight_edges = str(self._flow_edge_style.get() or "curve").strip().lower() == "straight"
-        
-        self._draw_dotted_background(c, draw_width, draw_height, is_dark)
-        
-        # Draw edges from self.edge_links
-        node_rects = {}
-        for i, (real_idx, sp) in enumerate(plotted):
-            sid = sp.get("id")
-            px = sp.get("x", 50) * z
-            py = sp.get("y", 100) * z
-            sp_w, bh_i = self._flow_box_dims(sp, z)
-            node_rects[sid] = (px, py, px + sp_w, py + bh_i)
+
+        self._draw_dotted_background(c, max_x - min_x, max_y - min_y, is_dark, z=z)
 
         id_to_sp = {int(s.get("id")): s for s in self.species if s.get("id") is not None}
 
+        # Count incoming edges per destination so species-level legacy added_text doesn't leak across multiple incoming edges
+        incoming_count: dict[int, int] = {}
+        for ek in self.edge_links:
+            try:
+                _s, _d = map(int, str(ek).split("_", 1))
+                if _s in node_rects and _d in node_rects:
+                    incoming_count[_d] = incoming_count.get(_d, 0) + 1
+            except Exception:
+                pass
+
         for edge_key, data in list(self.edge_links.items()):
             try:
-                src_id, dst_id = map(int, str(edge_key).split("_"))
-                if src_id in node_rects and dst_id in node_rects:
-                    sx1, sy1, sx2, sy2 = node_rects[src_id]
-                    dx1, dy1, dx2, dy2 = node_rects[dst_id]
-                    
-                    edge_tag = f"flow_edge_{edge_key}"
-                    poly, px, py = self._flow_connection_polyline(
-                        sx1, sy1, sx2, sy2, dx1, dy1, dx2, dy2, use_straight_edges,
-                    )
-                    s_sp = id_to_sp.get(src_id)
-                    d_sp = id_to_sp.get(dst_id)
-                    edge_faded = self._species_flow_faded(s_sp) or self._species_flow_faded(d_sp)
-                    estroke = (
-                        "#64748b"
-                        if edge_faded and not is_dark
-                        else ("#57534e" if edge_faded and is_dark else edge_stroke)
-                    )
-                    self._flow_canvas_edge_draw(
-                        c, poly, edge_tag, use_straight_edges, edge_width, estroke, z_vis, is_dark, faded=edge_faded,
-                    )
-                    
-                    hit_w = max(8.5, min(52.0, 12.0 + 148.0 * math.sqrt(z_vis)))
-                    c.create_line(
-                        sx2 if dx1 > sx2 else sx1, (sy1 + sy2) / 2, dx1 if dx1 > sx2 else dx2, (dy1 + dy2) / 2,
-                        width=hit_w, fill="", tags=(edge_tag,),
-                    )
-                    
-                    add_terms = data.get("add", {})
-                    rem_terms = data.get("remove", {})
-                    add_names = [f"{coeff:g} {id_to_name[sid]}" if abs(coeff - 1.0) > 1e-12 else f"{id_to_name[sid]}" for sid, coeff in add_terms.items() if sid in id_to_name]
-                    rem_names = [f"{coeff:g} {id_to_name[sid]}" if abs(coeff - 1.0) > 1e-12 else f"{id_to_name[sid]}" for sid, coeff in rem_terms.items() if sid in id_to_name]
-                    
-                    nxt = next((s for s in self.species if s.get("id") == dst_id), {})
-                    add_text = nxt.get("added_text") or self._format_edge_species_block(add_names)
-                    rem_text = nxt.get("removed_text") or self._format_edge_species_block(rem_names)
+                src_id, dst_id = map(int, str(edge_key).split("_", 1))
+                if src_id not in node_rects or dst_id not in node_rects:
+                    continue
+                sx1, sy1, sx2, sy2 = node_rects[src_id]
+                dx1, dy1, dx2, dy2 = node_rects[dst_id]
 
-                    if not hasattr(self, "_bubble_states"):
-                        self._bubble_states = {}
-                    is_expanded = self._bubble_states.get(edge_key, False)
+                edge_tag = f"flow_edge_{edge_key}"
+                poly, px, py = self._flow_connection_polyline(
+                    sx1, sy1, sx2, sy2, dx1, dy1, dx2, dy2, use_straight_edges,
+                )
+                s_sp = id_to_sp.get(src_id)
+                d_sp = id_to_sp.get(dst_id)
+                edge_faded = self._species_flow_faded(s_sp) or self._species_flow_faded(d_sp)
+                estroke = (
+                    "#64748b"
+                    if edge_faded and not is_dark
+                    else ("#57534e" if edge_faded and is_dark else edge_stroke)
+                )
+                self._flow_canvas_edge_draw(
+                    c, poly, edge_tag, use_straight_edges, edge_width, estroke, z_vis, is_dark, faded=edge_faded,
+                )
 
-                    if is_expanded:
-                        has_mo = bool(add_text or rem_text)
-                        lines = len(add_text.split('\n')) if add_text else 0
-                        lines += len(rem_text.split('\n')) if rem_text else 0
-                        
-                        card_w = max(160, int(170*z))
-                        card_h = max(110, int(100*z)) + lines * max(14, int(16*z))
-                        
-                        # Background card
-                        self._draw_rounded_rect(c, px - card_w/2, py - card_h/2, px + card_w/2, py + card_h/2, r=max(6, int(8*z)), fill="#ffffff", outline="#94a3b8", width=max(1.0, 1.5*z), tags=(f"expand_{edge_key}", "expanded_popup"))
-                        
-                        # Hide (Close) button at top right
-                        hx, hy = px + card_w/2 - 14*z, py - card_h/2 + 14*z
-                        c.create_oval(hx-10*z, hy-10*z, hx+10*z, hy+10*z, fill="#f1f5f9", outline="#cbd5e1", tags=(f"hide_{edge_key}", "expanded_popup"))
-                        c.create_text(hx, hy, text="Remove",  fill="#475569", tags=(f"hide_{edge_key}", "expanded_popup"))
-                        
-                        # Clear all button (Trash icon) at top left (opposite side)
-                        tx, ty = px - card_w/2 + 14*z, py - card_h/2 + 14*z
-                        c.create_oval(tx-10*z, ty-10*z, tx+10*z, ty+10*z, fill="#fee2e2", outline="#fecaca", tags=(f"clear_{edge_key}", "expanded_popup"))
-                        c.create_text(tx, ty, text="",  fill="#b91c1c", tags=(f"clear_{edge_key}", "expanded_popup"))
-                        
-                        # Add Normal section (Top part of card)
-                        ay = py - card_h/2 + max(34, int(38*z))
-                        c.create_rectangle(px - card_w/2 + 12*z, ay - 12*z, px - card_w/2 + 32*z, ay + 8*z, fill="#d1fae5", outline="#34d399", tags=(f"add_{edge_key}", "expanded_popup"))
-                        c.create_text(px - card_w/2 + 22*z, ay - 2*z, text="Add",  fill="#059669", tags=(f"add_{edge_key}", "expanded_popup"))
-                        c.create_text(px - card_w/2 + 38*z, ay - 2*z, text="Add Molecules",  fill="#059669", anchor="w", tags=(f"add_{edge_key}", "expanded_popup"))
-                        
-                        curr_y = ay + max(16, int(20 * z))
-                        if add_text:
-                            for line in add_text.split('\n'):
-                                c.create_text(px - card_w/2 + 16*z, curr_y, text=line,  fill="#1e293b", anchor="w", tags=(f"expand_{edge_key}", "expanded_popup"))
-                                curr_y += max(14, int(16 * z))
-                        else:
-                            curr_y += max(8, int(10 * z))
-                                
-                        # Remove Normal section (Middle/Bottom part of card)
-                        ry = curr_y + max(20, int(24 * z))
-                        c.create_rectangle(px - card_w/2 + 12*z, ry - 12*z, px - card_w/2 + 32*z, ry + 8*z, fill="#ffe4e6", outline="#fb7185", tags=(f"rem_{edge_key}", "expanded_popup"))
-                        c.create_text(px - card_w/2 + 22*z, ry - 2*z, text="Delete",  fill="#e11d48", tags=(f"rem_{edge_key}", "expanded_popup"))
-                        c.create_text(px - card_w/2 + 38*z, ry - 2*z, text="Remove Molecules",  fill="#e11d48", anchor="w", tags=(f"rem_{edge_key}", "expanded_popup"))
-                        
-                        curr_y = ry + max(16, int(20 * z))
-                        if rem_text:
-                            for line in rem_text.split('\n'):
-                                c.create_text(px - card_w/2 + 16*z, curr_y, text=line,  fill="#1e293b", anchor="w", tags=(f"expand_{edge_key}", "expanded_popup"))
-                                curr_y += max(14, int(16 * z))
-                                
-                    else:
-                        # Original circular badging without text clutter, colorized if MOs exist
-                        b_r = max(6, int(9*z))
-                        off_y = max(8, int(10*z))
-                        
-                        # Plus Badge
-                        bg_add = "#10b981" if add_text else "#ffffff"
-                        fg_add = "#ffffff" if add_text else "#10b981"
-                        
-                        c.create_oval(px - b_r, py - off_y - b_r, px + b_r, py - off_y + b_r, fill=bg_add, outline="#a7f3d0", width=max(1.0, 1.5*z), tags=(f"expand_{edge_key}",))
-                        c.create_text(px, py - off_y - max(1, 1*z), text="Add",  fill=fg_add, tags=(f"expand_{edge_key}",))
-                        
-                        # Minus Badge
-                        bg_rem = "#f43f5e" if rem_text else "#ffffff"
-                        fg_rem = "#ffffff" if rem_text else "#f43f5e"
-                        
-                        c.create_oval(px - b_r, py + off_y - b_r, px + b_r, py + off_y + b_r, fill=bg_rem, outline="#fecdd3", width=max(1.0, 1.5*z), tags=(f"expand_{edge_key}",))
-                        c.create_text(px, py + off_y - max(1, 1*z), text="Delete",  fill=fg_rem, tags=(f"expand_{edge_key}",))
-            except: pass
+                # Hit target follows the actual drawn polyline
+                hit_w = max(8.0, min(28.0, 10.0 + 16.0 * math.sqrt(z_vis)))
+                c.create_line(*poly, width=hit_w, fill="", tags=(edge_tag, "flow_edge_hit"))
+
+                add_terms = data.get("add", {}) or {}
+                rem_terms = data.get("remove", {}) or {}
+                add_label = self._format_edge_reagent_summary(add_terms, id_to_name, "+")
+                rem_label = self._format_edge_reagent_summary(rem_terms, id_to_name, "−")
+                if not add_label and not rem_label:
+                    edge_atxt = str(data.get("added_text") or "").strip()
+                    edge_rtxt = str(data.get("removed_text") or "").strip()
+                    if edge_atxt:
+                        add_label = "+ " + edge_atxt.replace("\n+\n", ", ").replace("\n", " ")
+                    if edge_rtxt:
+                        rem_label = "− " + edge_rtxt.replace("\n+\n", ", ").replace("\n", " ")
+                if not add_label and not rem_label and incoming_count.get(dst_id, 0) == 1:
+                    nxt = id_to_sp.get(dst_id, {})
+                    leg_add = str(nxt.get("added_text") or "").strip()
+                    leg_rem = str(nxt.get("removed_text") or "").strip()
+                    if leg_add:
+                        add_label = "+ " + leg_add.replace("\n+\n", ", ").replace("\n", " ")
+                    if leg_rem:
+                        rem_label = "− " + leg_rem.replace("\n+\n", ", ").replace("\n", " ")
+
+                if z >= 0.45 and (add_label or rem_label):
+                    # Draw crisp compact pill chips on the arrow
+                    p_fs = max(7, min(11, int(round(9.5 * min(1.25, max(0.75, z))))))
+                    p_font = self._flow_ui_font(p_fs, bold=True)
+                    pill_h = max(16, int(p_fs * 1.75))
+                    pills = []
+                    if add_label:
+                        bg_a = "#064e3b" if is_dark else "#ecfdf5"
+                        ol_a = "#10b981"
+                        fg_a = "#a7f3d0" if is_dark else "#065f46"
+                        pills.append((add_label, bg_a, ol_a, fg_a, f"add_{edge_key}"))
+                    if rem_label:
+                        bg_r = "#4c0519" if is_dark else "#fff1f2"
+                        ol_r = "#f43f5e"
+                        fg_r = "#fecdd3" if is_dark else "#9f1239"
+                        pills.append((rem_label, bg_r, ol_r, fg_r, f"rem_{edge_key}"))
+                    gap_y = 3
+                    total_h = len(pills) * pill_h + (len(pills) - 1) * gap_y
+                    y_cursor = py - total_h * 0.5
+                    for txt_p, fill_p, ol_p, fg_p, mode_tag in pills:
+                        pw = max(32, int(len(txt_p) * p_fs * 0.62 + 16))
+                        x0_p, y0_p = px - pw * 0.5, y_cursor
+                        x1_p, y1_p = px + pw * 0.5, y_cursor + pill_h
+                        pts_p = self._flow_true_rounded_rect_coords(x0_p, y0_p, x1_p, y1_p, pill_h * 0.45, segs=6)
+                        c.create_polygon(
+                            *pts_p, fill=fill_p, outline=ol_p, width=1.2, smooth=False,
+                            tags=(mode_tag, f"edit_reag_{edge_key}", "edge_badge"),
+                        )
+                        c.create_text(
+                            px, y0_p + pill_h * 0.5, text=txt_p, fill=fg_p, font=p_font,
+                            tags=(mode_tag, f"edit_reag_{edge_key}", "edge_badge"),
+                        )
+                        y_cursor += pill_h + gap_y
+                else:
+                    # Compact circular '+' and '−' action badges side-by-side (crisp at any zoom)
+                    b_r = max(5.5, min(10.0, 9.0 * max(0.6, z)))
+                    sep_x = b_r + 1.5
+                    b_fs = max(7, min(11, int(round(b_r * 1.15))))
+                    b_font = self._flow_ui_font(b_fs, bold=True)
+
+                    has_a = bool(add_label)
+                    bg_add = "#10b981" if has_a else ("#0f172a" if is_dark else "#ffffff")
+                    fg_add = "#ffffff" if has_a else ("#34d399" if is_dark else "#059669")
+                    ol_add = "#059669" if has_a else "#10b981"
+                    c.create_oval(
+                        px - sep_x - b_r, py - b_r, px - sep_x + b_r, py + b_r,
+                        fill=bg_add, outline=ol_add, width=1.2,
+                        tags=(f"add_{edge_key}", f"edit_reag_{edge_key}", "edge_badge"),
+                    )
+                    c.create_text(
+                        px - sep_x, py, text="+", fill=fg_add, font=b_font,
+                        tags=(f"add_{edge_key}", f"edit_reag_{edge_key}", "edge_badge"),
+                    )
+
+                    has_r = bool(rem_label)
+                    bg_rem = "#f43f5e" if has_r else ("#0f172a" if is_dark else "#ffffff")
+                    fg_rem = "#ffffff" if has_r else ("#fb7185" if is_dark else "#e11d48")
+                    ol_rem = "#e11d48" if has_r else "#f43f5e"
+                    c.create_oval(
+                        px + sep_x - b_r, py - b_r, px + sep_x + b_r, py + b_r,
+                        fill=bg_rem, outline=ol_rem, width=1.2,
+                        tags=(f"rem_{edge_key}", f"edit_reag_{edge_key}", "edge_badge"),
+                    )
+                    c.create_text(
+                        px + sep_x, py, text="−", fill=fg_rem, font=b_font,
+                        tags=(f"rem_{edge_key}", f"edit_reag_{edge_key}", "edge_badge"),
+                    )
+            except Exception:
+                pass
 
         # Draw drag line if active
         if getattr(self, "_drag_edge", None):
@@ -3330,40 +3446,28 @@ class PESPlotModule(BaseModule):
         for i, (real_idx, sp) in enumerate(plotted):
             tag = f"sp_{sp['id']}"
             is_ts = sp.get("kind", "").upper().startswith("TS")
-            x = float(sp.get("x", 50) * z)
-            y = float(sp.get("y", 100) * z)
+            x, y, xf2, yf2 = node_rects[sp["id"]]
+            sp_w = xf2 - x
+            box_h = yf2 - y
+            self._flow_node_boxes[sp["id"]] = (x, y, sp_w, box_h)
             bs_i = self._flow_effective_box_scale(sp)
-            sp_w, box_h = self._flow_box_dims(sp, z, bs_i)
             rg0 = sp.get("rel_energy")
             ev_fit = self._flow_rel_energy_display(rg0)
             fn_fit, fe_fit, _ = self._flow_capsule_fit_fonts(
                 sp, box_h, sp_w, z, bs_i, show_split_energy, ev_fit
             )
-            pt_ev_split = 0
-            if show_split_energy:
-                pt_ev_split = max(5, int(fe_fit or 10))
-            xf2 = x + sp_w
-            yf2 = y + box_h
-            cx = x + sp_w / 2
-            cy_mid = y + box_h / 2
+            cx = x + sp_w * 0.5
+            cy_mid = y + box_h * 0.5
             faded = self._species_flow_faded(sp)
 
             if is_dark:
                 outline_col = "#cbd5e1"
-                divider_col = "#94a3b8"
-                top_normal = "#475569"
-                top_ts = "#78350f"
-                bot_fill = "#1e293b"
                 single_normal = "#475569"
                 single_ts = "#78350f"
                 txt_main = "#f8fafc"
                 txt_energy = "#f1f5f9"
             else:
                 outline_col = "#1e293b"
-                divider_col = "#0f172a"
-                top_normal = "#dce7f5"
-                top_ts = "#fde8dc"
-                bot_fill = "#ffffff"
                 single_normal = "#dce7f5"
                 single_ts = "#fde8dc"
                 txt_main = "#0f172a"
@@ -3371,100 +3475,81 @@ class PESPlotModule(BaseModule):
 
             if faded:
                 if is_dark:
-                    outline_col, divider_col = "#64748b", "#78716c"
-                    top_normal, top_ts = "#3f4f5f", "#5c4033"
-                    bot_fill = "#1c2433"
+                    outline_col = "#64748b"
                     single_normal, single_ts = "#3f4f5f", "#5c4033"
                     txt_main = "#a8b0bd"
                     txt_energy = "#a8b0bd"
                 else:
-                    outline_col, divider_col = "#9ca3af", "#94a3b8"
-                    top_normal, top_ts = "#e8ecf4", "#f3ece8"
-                    bot_fill = "#f8fafc"
+                    outline_col = "#9ca3af"
                     single_normal, single_ts = "#e8ecf4", "#f3ece8"
                     txt_main = "#64748b"
                     txt_energy = "#64748b"
 
-            pastel_top = top_ts if is_ts else top_normal
             pastel_single = single_ts if is_ts else single_normal
             r_corner = max(4.0, 8.0 * z)
-            rect_pts = self._flow_true_rounded_rect_coords(x, y, xf2, yf2, r_corner)
-            ow = max(1.4, 1.32 * z * bs_i + 0.50)
+            rect_pts = self._flow_true_rounded_rect_coords(x, y, xf2, yf2, r_corner, segs=10)
+            ow = max(1.2, 1.32 * z * bs_i + 0.45)
             if faded:
                 ow = max(1.0, ow * 0.9)
 
-            self._draw_flow_stadium_drop_shadow(c, x, y, xf2, yf2, r=r_corner, tags=(), is_dark=is_dark)
+            if not fast_drag:
+                self._draw_flow_stadium_drop_shadow(c, x, y, xf2, yf2, r=r_corner, tags=("flow_shadow",), is_dark=is_dark)
 
-            # Draw the single rounded rect
-            c.create_polygon(*rect_pts, fill=pastel_single, outline="", smooth=True, splinesteps=36, tags=(tag,))
+            # Fast smooth=False rounded rect body + crisp outline
+            c.create_polygon(*rect_pts, fill=pastel_single, outline=outline_col, width=ow, smooth=False, tags=(tag,))
 
-            c.create_polygon(
-                *rect_pts,
-                fill="",
-                outline=outline_col,
-                width=ow,
-                smooth=True,
-                splinesteps=36,
-                tags=(tag, f"{tag}_outline"),
+            c.create_text(
+                cx, cy_mid,
+                text=sp.get("plot_name_override") or sp["name"],
+                fill=txt_main,
+                font=self._flow_ui_font(fn_fit, bold=True),
+                tags=(tag,),
             )
 
-            # Name is ALWAYS centered inside the rect
-            c.create_text(cx, cy_mid, text=sp.get("plot_name_override") or sp["name"], fill=txt_main,  tags=(tag,))
-
             if show_split_energy:
-                y_e_val = yf2 + max(10.0, 14.0 * z * bs_i)
-                c.create_text(cx, y_e_val, text=ev_fit, fill=txt_energy,  tags=(tag,))
+                y_e_val = yf2 + max(9.0, 13.0 * z * bs_i)
+                e_fs = fe_fit if fe_fit is not None else max(6, fn_fit - 2)
+                c.create_text(
+                    cx, y_e_val,
+                    text=ev_fit,
+                    fill=txt_energy,
+                    font=self._flow_ui_font(e_fs, bold=False),
+                    tags=(tag,),
+                )
 
             if f"sp:{sp['id']}" in self._flow_multi_selected:
-                sel_pad = max(4, int(5 * z * bs_i))
+                sel_pad = max(3, int(5 * z * bs_i))
                 sx0, sy0 = x - sel_pad, y - sel_pad
                 sx1, sy1 = xf2 + sel_pad, yf2 + sel_pad
-                sel_pts = self._flow_true_rounded_rect_coords(float(sx0), float(sy0), float(sx1), float(sy1), r_corner + sel_pad)
+                sel_pts = self._flow_true_rounded_rect_coords(float(sx0), float(sy0), float(sx1), float(sy1), r_corner + sel_pad, segs=8)
                 c.create_polygon(
                     *sel_pts,
                     outline="#818cf8",
                     width=max(1.5, int(2 * z)),
                     dash=(6, 4),
                     fill="",
-                    smooth=True,
-                    splinesteps=36,
+                    smooth=False,
                     tags=(tag,),
                 )
             self._flow_boxes.append((x, y, x + sp_w, y + box_h, i))
 
-            # Connector-handle geometry (always registered for reliable clicks; visuals only on hover)
-            # Small visible ports; hit zone only slightly larger (large radii steal node drags)
             zn = max(float(z), _FLOW_ZOOM_EPS)
-            vis_r = max(4.0, min(26.0, max(5.5 * zn, 5.8 + 5.8 * math.sqrt(zn))))
-            hit_r = max(vis_r + 2.0, min(32.0, max(8.5 * zn, 8.8 + 6.9 * math.sqrt(zn))))
-            mx, my = x + sp_w / 2, y + box_h / 2
-            handle_pts = [
-                (mx, y, f"handle_{sp['id']}"),
-                (mx, y + box_h, f"handle_{sp['id']}"),
-                (x, my, f"handle_{sp['id']}"),
-                (x + sp_w, my, f"handle_{sp['id']}"),
-            ]
-            for hx, hy, _ht in handle_pts:
+            vis_r = max(4.0, min(14.0, max(5.0 * zn, 5.2 + 4.5 * math.sqrt(zn))))
+            hit_r = vis_r + 3.0
+            mx, my = x + sp_w * 0.5, y + box_h * 0.5
+            for hx, hy in ((mx, y), (mx, y + box_h), (x, my), (x + sp_w, my)):
                 self._flow_handle_hit.append((int(sp["id"]), hx, hy, float(hit_r)))
 
-            if getattr(self, "_hovered_node", None) == sp["id"]:
-                for hx, hy, htag in handle_pts:
-                    c.create_oval(
-                        hx - hit_r, hy - hit_r, hx + hit_r, hy + hit_r,
-                        fill="", outline="", width=0, tags=("flow_handle", "flow_handle_hit"),
-                    )
-                    c.create_oval(
-                        hx - vis_r, hy - vis_r, hx + vis_r, hy + vis_r,
-                        fill="#f87171", outline="#b91c1c", width=max(1, int(1.25 * z)),
-                        tags=(htag, "flow_handle"),
-                    )
-                    c.create_line(hx - vis_r * 0.45, hy, hx + vis_r * 0.45, hy, fill="white", tags=(htag, "flow_handle"))
-                    c.create_line(hx, hy - vis_r * 0.45, hx, hy + vis_r * 0.45, fill="white", tags=(htag, "flow_handle"))
+        # Draw hover handles only on hovered node
+        self._draw_flow_hover_handles()
 
-        # Raise the expanded popups so they always float ABOVE nodes/connections
-        c.tag_raise("expanded_popup")
+        # Raise edge badges above edge lines so they are cleanly clickable and readable
+        try:
+            c.tag_raise("edge_badge")
+        except tk.TclError:
+            pass
 
-        # Draw flow text/image overlays
+        # Draw flow text/image/shape overlays
         for i, ov in enumerate(getattr(self, "_flow_overlays", []) or []):
             kind = str(ov.get("kind", "")).lower()
             ox = float(ov.get("x", 40.0)) * z
@@ -3472,13 +3557,15 @@ class PESPlotModule(BaseModule):
             tag = f"flow_ov_{i}"
             if kind == "text":
                 txt = str(ov.get("text", "Text"))
-                fs = max(8, int(float(ov.get("size", 12.0)) * z))
+                fs = max(7, int(float(ov.get("size", 12.0)) * z))
                 tcol = str(ov.get("color", "#111827") or "#111827")
-                c.create_text(ox, oy, text=txt,  fill=tcol, anchor="nw", tags=(tag, "flow_overlay"))
+                if is_dark and tcol.lower() in ("#111827", "#000000", "black"):
+                    tcol = "#e2e8f0"
+                c.create_text(ox, oy, text=txt, font=self._flow_ui_font(fs, bold=False), fill=tcol, anchor="nw", tags=(tag, "flow_overlay"))
             elif kind == "image":
                 pth = str(ov.get("path", "") or "").strip()
                 if not pth or not os.path.isfile(pth):
-                    c.create_text(ox, oy, text="[image missing]",  fill="#991b1b", anchor="nw", tags=(tag, "flow_overlay"))
+                    c.create_text(ox, oy, text="[image missing]", font=self._flow_ui_font(9), fill="#991b1b", anchor="nw", tags=(tag, "flow_overlay"))
                     continue
                 try:
                     if str(pth).lower().endswith((".png", ".gif", ".ppm", ".pgm")):
@@ -3494,7 +3581,7 @@ class PESPlotModule(BaseModule):
                     self._flow_overlay_tkimgs[i] = img
                     c.create_image(ox, oy, image=img, anchor="nw", tags=(tag, "flow_overlay"))
                 except Exception:
-                    c.create_text(ox, oy, text="[image error]",  fill="#991b1b", anchor="nw", tags=(tag, "flow_overlay"))
+                    c.create_text(ox, oy, text="[image error]", font=self._flow_ui_font(9), fill="#991b1b", anchor="nw", tags=(tag, "flow_overlay"))
             elif kind == "shape":
                 shp = str(ov.get("shape", "rectangle")).lower()
                 sc = max(0.4, float(ov.get("size", 1.0)))
@@ -3508,72 +3595,84 @@ class PESPlotModule(BaseModule):
                     pts = [ox + bw * 0.5, oy, ox + bw, oy + bh * 0.5, ox + bw * 0.5, oy + bh, ox, oy + bh * 0.5]
                     c.create_polygon(pts, fill=fill_col, outline=out_col, width=max(1, int(2 * z)), tags=(tag, "flow_overlay"))
                 else:
-                    self._draw_rounded_rect(c, ox, oy, ox + bw, oy + bh, r=max(8, int(10 * z)), fill=fill_col, outline=out_col, width=max(1, int(2 * z)), tags=(tag, "flow_overlay"))
+                    pts_s = self._flow_true_rounded_rect_coords(ox, oy, ox + bw, oy + bh, max(6.0, 10.0 * z), segs=8)
+                    c.create_polygon(*pts_s, fill=fill_col, outline=out_col, width=max(1, int(2 * z)), smooth=False, tags=(tag, "flow_overlay"))
             if f"ov:{i}" in self._flow_multi_selected:
                 x0, y0, x1, y1 = self._flow_overlay_bbox(ov, z)
-                c.create_rectangle(x0 - 4, y0 - 4, x1 + 4, y1 + 4, outline="#7c3aed", width=max(1, int(2*z)), dash=(4, 2))
+                c.create_rectangle(x0 - 4, y0 - 4, x1 + 4, y1 + 4, outline="#7c3aed", width=max(1, int(2 * z)), dash=(4, 2))
 
         if self._flow_rsel_rect:
             x0, y0, x1, y1 = self._flow_rsel_rect
             c.create_rectangle(x0, y0, x1, y1, outline="#818cf8", width=max(1, int(1.75 * z)), dash=(6, 4))
-
-        # Draw a floating Add button fixed to the top left of the view
-        c_x0 = c.canvasx(16)
-        c_y0 = c.canvasy(16)
-        ab_w, ab_h = 116, 36
-        self._draw_flow_card_drop_shadow(c, c_x0, c_y0, c_x0 + ab_w, c_y0 + ab_h, r=11, tags=(), is_dark=is_dark)
-        btn_fill = "#4f46e5" if is_dark else "#6366f1"
-        btn_outline = "#4338ca" if is_dark else "#4f46e5"
-        self._draw_rounded_rect(c, c_x0, c_y0, c_x0 + ab_w, c_y0 + ab_h, r=11, fill=btn_fill, outline=btn_outline, width=1, tags=("canvas_add_btn",), splinesteps=28)
-        c.create_text(c_x0 + ab_w / 2, c_y0 + ab_h / 2 + 0.5, text="Add", fill="#fafafa",  tags=("canvas_add_btn",))
 
         try:
             c.tag_raise("flow_handle")
         except tk.TclError:
             pass
 
-        c.configure(scrollregion=(min(0, min_x), min(0, min_y), max(win_width, max_x), max(height, max_y)))
-
     @staticmethod
-    def _draw_dotted_background(canvas, width, height, is_dark=False):
-        step = 22
-        r = 0.85
-        if is_dark:
-            dot_color = "#475569"
-            for yy in range(12, int(height) + 1, step):
-                for xx in range(12, int(width) + 1, step):
-                    canvas.create_oval(xx - r, yy - r, xx + r, yy + r, fill=dot_color, outline="")
+    def _draw_dotted_background(canvas, width, height, is_dark=False, z: float = 1.0):
+        """Draw a lightweight dotted grid strictly over the visible viewport (max ~450 dots)."""
+        try:
+            zf = float(z)
+        except Exception:
+            zf = 1.0
+        if zf < 0.35:
             return
-        dot_color = "#e5e7eb"
-        for yy in range(12, int(height) + 1, step):
-            for xx in range(12, int(width) + 1, step):
-                canvas.create_oval(xx - r, yy - r, xx + r, yy + r, fill=dot_color, outline="")
+        try:
+            vw = max(120, int(canvas.winfo_width()))
+            vh = max(100, int(canvas.winfo_height()))
+            vx0 = float(canvas.canvasx(0))
+            vy0 = float(canvas.canvasy(0))
+            vx1 = float(canvas.canvasx(vw))
+            vy1 = float(canvas.canvasy(vh))
+        except Exception:
+            vx0, vy0 = 0.0, 0.0
+            vx1, vy1 = max(200.0, float(width)), max(200.0, float(height))
+
+        step = max(22.0, 22.0 * zf)
+        span_w = max(1.0, vx1 - vx0)
+        span_h = max(1.0, vy1 - vy0)
+        while (span_w / step) * (span_h / step) > 450.0:
+            step *= 2.0
+
+        dot_color = "#334155" if is_dark else "#e2e8f0"
+        r = 0.9
+        start_x = math.floor(vx0 / step) * step + 12.0
+        start_y = math.floor(vy0 / step) * step + 12.0
+        y = start_y
+        while y <= vy1 + step:
+            x = start_x
+            while x <= vx1 + step:
+                canvas.create_oval(x - r, y - r, x + r, y + r, fill=dot_color, outline="", tags=("bg_dot",))
+                x += step
+            y += step
+        try:
+            canvas.tag_lower("bg_dot")
+        except tk.TclError:
+            pass
 
     @staticmethod
     def _draw_flow_card_drop_shadow(canvas, x, y, x2, y2, r, tags=(), is_dark=False):
-        """Layered rounded rects behind nodes for a soft lifted-card look (Tk-friendly)."""
-        if is_dark:
-            layers = [(4, 5, "#020617"), (2, 3, "#0f172a"), (1, 1, "#1e293b")]
-        else:
-            layers = [(5, 7, "#e8ecf2"), (3, 4, "#eef1f6"), (1, 2, "#f4f6f9")]
-        tw = tags if isinstance(tags, tuple) else (tags,)
-        for ox, oy, col in layers:
-            pts = PESPlotModule._flow_true_rounded_rect_coords(
-                x + ox, y + oy, x2 + ox, y2 + oy, r, segs=18,
-            )
-            canvas.create_polygon(*pts, fill=col, outline="", smooth=False, tags=tw if tw else ())
+        """Lightweight single-pass drop shadow behind cards."""
+        col = "#020617" if is_dark else "#e5eaf1"
+        tw = tuple(tags) if isinstance(tags, (tuple, list)) else ((tags,) if tags else ())
+        if "flow_shadow" not in tw:
+            tw = tw + ("flow_shadow",)
+        ox, oy = 3, 4
+        pts = PESPlotModule._flow_true_rounded_rect_coords(x + ox, y + oy, x2 + ox, y2 + oy, r, segs=8)
+        canvas.create_polygon(*pts, fill=col, outline="", smooth=False, tags=tw)
 
     @staticmethod
     def _draw_flow_stadium_drop_shadow(canvas, x1: float, y1: float, x2: float, y2: float, r: float = 8.0, tags=(), is_dark=False):
-        """Rounded rectangle shadow matching reaction-flow nodes."""
-        if is_dark:
-            layers = [(4, 5, "#020617"), (2, 3, "#0f172a"), (1, 1, "#1e293b")]
-        else:
-            layers = [(5, 7, "#e8ecf2"), (3, 4, "#eef1f6"), (1, 2, "#f4f6f9")]
-        tw = tags if isinstance(tags, tuple) else (tags,)
-        for ox, oy, col in layers:
-            pts = PESPlotModule._flow_true_rounded_rect_coords(x1 + ox, y1 + oy, x2 + ox, y2 + oy, r=r, segs=16)
-            canvas.create_polygon(*pts, fill=col, outline="", smooth=True, splinesteps=12, tags=tw if tw else ())
+        """Lightweight single-pass rounded rectangle shadow for flow nodes."""
+        col = "#020617" if is_dark else "#e5eaf1"
+        tw = tuple(tags) if isinstance(tags, (tuple, list)) else ((tags,) if tags else ())
+        if "flow_shadow" not in tw:
+            tw = tw + ("flow_shadow",)
+        ox, oy = 3, 4
+        pts = PESPlotModule._flow_true_rounded_rect_coords(x1 + ox, y1 + oy, x2 + ox, y2 + oy, r=r, segs=8)
+        canvas.create_polygon(*pts, fill=col, outline="", smooth=False, tags=tw)
 
     @staticmethod
     def _draw_rounded_rect(canvas, x1, y1, x2, y2, r=12, **kwargs):
@@ -3659,35 +3758,221 @@ class PESPlotModule(BaseModule):
                 out.append(ch)
         return "".join(out)
 
+    def _bind_flow_canvas_events(self, canvas: tk.Canvas):
+        """Bind unified cross-platform mouse, scroll, zoom, and keyboard shortcuts on a flow canvas."""
+        canvas.bind("<Button-1>", self._on_flow_press)
+        canvas.bind("<Double-Button-1>", self._on_flow_double_click)
+        canvas.bind("<B1-Motion>", self._on_flow_drag)
+        canvas.bind("<ButtonRelease-1>", self._on_flow_release)
+        canvas.bind("<Motion>", self._on_flow_motion)
+        canvas.bind("<Configure>", lambda _e: self._schedule_draw_flow())
+
+        # Right-click & drag-marquee (Linux/Windows Button-3 + macOS Button-2 / Ctrl+Click)
+        for p_ev, d_ev, r_ev in (
+            ("<ButtonPress-3>", "<B3-Motion>", "<ButtonRelease-3>"),
+            ("<ButtonPress-2>", "<B2-Motion>", "<ButtonRelease-2>"),
+        ):
+            canvas.bind(p_ev, self._on_flow_right_click)
+            canvas.bind(d_ev, self._on_flow_right_drag)
+            canvas.bind(r_ev, self._on_flow_right_release)
+        canvas.bind("<Control-ButtonPress-1>", self._on_flow_right_click)
+        canvas.bind("<Control-B1-Motion>", self._on_flow_right_drag)
+        canvas.bind("<Control-ButtonRelease-1>", self._on_flow_right_release)
+
+        # Scroll & Zoom
+        canvas.bind("<MouseWheel>", self._on_flow_vscroll)
+        canvas.bind("<Button-4>", self._on_flow_vscroll)
+        canvas.bind("<Button-5>", self._on_flow_vscroll)
+        canvas.bind("<Shift-MouseWheel>", self._on_flow_hscroll)
+        canvas.bind("<Shift-Button-4>", self._on_flow_hscroll)
+        canvas.bind("<Shift-Button-5>", self._on_flow_hscroll)
+        canvas.bind("<Control-MouseWheel>", self._on_flow_zoom)
+        canvas.bind("<Command-MouseWheel>", self._on_flow_zoom)
+        canvas.bind("<Control-Button-4>", self._on_flow_zoom)
+        canvas.bind("<Control-Button-5>", self._on_flow_zoom)
+
+        # Shortcuts (Windows/Linux Control + macOS Command)
+        for seq in ("<Control-z>", "<Control-Z>", "<Command-z>", "<Command-Z>"):
+            canvas.bind(seq, self._flow_undo)
+        for seq in ("<Control-c>", "<Control-C>", "<Command-c>", "<Command-C>"):
+            canvas.bind(seq, self._flow_copy_selection)
+        for seq in ("<Control-v>", "<Control-V>", "<Command-v>", "<Command-V>"):
+            canvas.bind(seq, self._flow_paste_selection)
+        for seq in ("<Control-0>", "<Command-0>"):
+            canvas.bind(seq, lambda _e: self._flow_fit_zoom_view())
+        canvas.bind("<Delete>", self._delete_flow_multi_selection)
+        canvas.bind("<BackSpace>", self._delete_flow_multi_selection)
+
+    def _build_flow_toolbar_controls(self, parent_frame, is_detached: bool = False):
+        """Build clean, matching flow toolbar controls for embedded or detached flow panel."""
+        row = ttk.Frame(parent_frame)
+        row.pack(fill=tk.X, pady=(0, 0))
+
+        act_right = ttk.Frame(row)
+        act_right.pack(side=tk.RIGHT)
+
+        if is_detached:
+            self._flow_chrome_btn(act_right, text="PLOT", command=self._render_plot, primary=True, font_px=10).pack(
+                side=tk.RIGHT, padx=(8, 0)
+            )
+            self._flow_chrome_btn(act_right, text="Reattach", command=self._toggle_flow_detach, font_px=9).pack(
+                side=tk.RIGHT, padx=(6, 0)
+            )
+        else:
+            self._flow_detach_btn = self._flow_chrome_btn(
+                act_right, text="Detach Flow Panel", command=self._toggle_flow_detach, primary=True, font_px=9
+            )
+            self._flow_detach_btn.pack(side=tk.RIGHT, padx=(6, 0))
+
+        self._flow_chrome_btn(act_right, text="Unfade", command=self._flow_restore_faded_selection_on_pes).pack(
+            side=tk.RIGHT, padx=(4, 0)
+        )
+        self._flow_chrome_btn(act_right, text="Fade", command=self._flow_hide_faded_selection_from_pes).pack(
+            side=tk.RIGHT, padx=(4, 0)
+        )
+        self._flow_chrome_btn(act_right, text="Undo", command=self._flow_undo).pack(side=tk.RIGHT, padx=(4, 6))
+
+        # Compact zoom bar
+        z_frame = ttk.Frame(act_right)
+        z_frame.pack(side=tk.RIGHT, padx=(4, 8))
+        self._flow_chrome_btn(z_frame, text="−", command=lambda: self._flow_zoom_by(1.0 / 1.18), font_px=9).pack(side=tk.LEFT, padx=(0, 2))
+        z_var = tk.StringVar(value=f"{int(round(self._flow_clamp_zoom(self._flow_zoom) * 100))}%")
+        self._flow_zoom_vars.append(z_var)
+        z_lbl = tk.Label(
+            z_frame, textvariable=z_var, width=5, cursor="hand2",
+            font=self._flow_ui_font(9, bold=True), fg="#334155", bg="#f1f5f9",
+        )
+        z_lbl.bind("<Button-1>", lambda _e: self._flow_zoom_reset())
+        z_lbl.pack(side=tk.LEFT, padx=2)
+        self._flow_chrome_btn(z_frame, text="+", command=lambda: self._flow_zoom_by(1.18), font_px=9).pack(side=tk.LEFT, padx=(2, 4))
+        self._flow_chrome_btn(z_frame, text="Fit", command=self._flow_fit_zoom_view, font_px=9).pack(side=tk.LEFT)
+
+        act_left = ttk.Frame(row)
+        act_left.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        ttk.Checkbutton(act_left, text="Rel G", variable=self._show_flow_rel_g, command=self._draw_flow).pack(
+            side=tk.LEFT, padx=(0, 8)
+        )
+
+        curved_var = getattr(self, "_flow_curved_bool_var", None)
+        if curved_var is None:
+            curved_var = tk.BooleanVar(value=(str(self._flow_edge_style.get() or "curve").lower() != "straight"))
+            self._flow_curved_bool_var = curved_var
+        else:
+            curved_var.set(str(self._flow_edge_style.get() or "curve").lower() != "straight")
+
+        def _toggle_edge_style():
+            self._flow_edge_style.set("curve" if curved_var.get() else "straight")
+            self._draw_flow()
+
+        ttk.Checkbutton(act_left, text="Curved arrows", variable=curved_var, command=_toggle_edge_style).pack(
+            side=tk.LEFT, padx=(0, 8)
+        )
+
+        def _toggle_dark_mode():
+            self._dark_mode.set(sw_dark.is_on)
+            self._draw_flow()
+
+        ttk.Label(act_left, text="Dark").pack(side=tk.LEFT, padx=(0, 4))
+        sw_dark = ModernSwitch(act_left, command=_toggle_dark_mode, bg_color="#e5e7eb")
+        if self._dark_mode.get():
+            sw_dark.is_on = True
+            sw_dark.draw()
+        sw_dark.pack(side=tk.LEFT, padx=(0, 4))
+        if not is_detached:
+            self.switch_dark = sw_dark
+
+    def _on_flow_vscrollbar(self, *args):
+        c = getattr(self, "flow_canvas", None)
+        if c is not None:
+            c.yview(*args)
+            self._schedule_bg_dot_refresh()
+
+    def _on_flow_hscrollbar(self, *args):
+        c = getattr(self, "flow_canvas", None)
+        if c is not None:
+            c.xview(*args)
+            self._schedule_bg_dot_refresh()
+
+    @staticmethod
+    def _flow_wheel_steps(event) -> int:
+        num = getattr(event, "num", None)
+        if num == 4:
+            return -1
+        if num == 5:
+            return 1
+        delta = int(getattr(event, "delta", 0) or 0)
+        if delta == 0:
+            return 0
+        if abs(delta) >= 120:
+            return int(-delta / 120)
+        return -1 if delta > 0 else 1
+
     def _on_flow_hscroll(self, event):
-        if event.state & 0x1:  # Check if shift is held (standard way for multi platform, although bind handles it)
-            pass
-        if event.num == 4 or event.delta > 0:
-            self.flow_canvas.xview_scroll(-1, "units")
-        elif event.num == 5 or event.delta < 0:
-            self.flow_canvas.xview_scroll(1, "units")
-        self._draw_flow()
+        steps = self._flow_wheel_steps(event)
+        if steps != 0:
+            self.flow_canvas.xview_scroll(steps, "units")
+            self._schedule_bg_dot_refresh()
 
     def _on_flow_vscroll(self, event):
-        if getattr(event, "state", 0) & 0x1: # Shift held -> route to hscroll
+        if getattr(event, "state", 0) & 0x1:  # Shift held -> horizontal scroll
             self._on_flow_hscroll(event)
             return
-        if event.num == 4 or event.delta > 0:
-            self.flow_canvas.yview_scroll(-1, "units")
-        elif event.num == 5 or event.delta < 0:
-            self.flow_canvas.yview_scroll(1, "units")
+        steps = self._flow_wheel_steps(event)
+        if steps != 0:
+            self.flow_canvas.yview_scroll(steps, "units")
+            self._schedule_bg_dot_refresh()
+
+    def _flow_zoom_by(self, factor: float, anchor_xy: tuple[float, float] | None = None):
+        c = getattr(self, "flow_canvas", None)
+        cur = self._flow_clamp_zoom(getattr(self, "_flow_zoom", 1.0))
+        nz = self._flow_clamp_zoom(cur * float(factor))
+        if abs(nz - cur) < 1e-12:
+            return
+        # Record world coords under cursor so zoom anchors cleanly
+        wx = wy = ax = ay = None
+        if c is not None and anchor_xy is not None:
+            try:
+                ax, ay = float(anchor_xy[0]), float(anchor_xy[1])
+                wx = float(c.canvasx(ax)) / cur
+                wy = float(c.canvasy(ay)) / cur
+            except Exception:
+                wx = wy = None
+        self._flow_zoom = nz
+        self._draw_flow()
+        if c is not None and wx is not None and wy is not None and ax is not None and ay is not None:
+            try:
+                sr = tuple(map(float, str(c.cget("scrollregion")).split()))
+                vw = max(1.0, float(c.winfo_width()))
+                vh = max(1.0, float(c.winfo_height()))
+                if len(sr) == 4:
+                    srx0, sry0, srx1, sry1 = sr
+                    if srx1 - srx0 > vw:
+                        tx = (wx * nz - ax - srx0) / max(1e-9, (srx1 - srx0) - vw)
+                        c.xview_moveto(max(0.0, min(1.0, tx)))
+                    if sry1 - sry0 > vh:
+                        ty = (wy * nz - ay - sry0) / max(1e-9, (sry1 - sry0) - vh)
+                        c.yview_moveto(max(0.0, min(1.0, ty)))
+            except Exception:
+                pass
+            self._schedule_bg_dot_refresh()
+
+    def _flow_zoom_reset(self):
+        self._flow_zoom = 1.0
         self._draw_flow()
 
     def _on_flow_zoom(self, event):
-        cur = self._flow_clamp_zoom(getattr(self, "_flow_zoom", 1.0))
-        if event.num == 4 or event.delta > 0:
-            nz = cur * 1.1
-        elif event.num == 5 or event.delta < 0:
-            nz = cur / 1.1
+        steps = self._flow_wheel_steps(event)
+        if steps < 0:
+            factor = 1.12
+        elif steps > 0:
+            factor = 1.0 / 1.12
         else:
-            nz = cur
-        self._flow_zoom = self._flow_clamp_zoom(nz)
-        self._draw_flow()
+            return
+        ax = getattr(event, "x", None)
+        ay = getattr(event, "y", None)
+        anchor = (float(ax), float(ay)) if (ax is not None and ay is not None) else None
+        self._flow_zoom_by(factor, anchor_xy=anchor)
 
     def _toggle_flow_detach(self):
         if not getattr(self, "_flow_detached", False):
@@ -3712,54 +3997,19 @@ class PESPlotModule(BaseModule):
             wrap = ttk.Frame(top, padding=6)
             wrap.pack(fill=tk.BOTH, expand=True)
             detached_canvas = tk.Canvas(wrap, bg="#ffffff", highlightthickness=0, bd=0, relief="flat")
-            detached_canvas.pack(fill=tk.BOTH, expand=True, side=tk.LEFT)
-            d_vscroll = ttk.Scrollbar(wrap, orient=tk.VERTICAL, command=detached_canvas.yview)
+            d_vscroll = ttk.Scrollbar(wrap, orient=tk.VERTICAL, command=self._on_flow_vscrollbar)
             d_vscroll.pack(side=tk.RIGHT, fill=tk.Y)
-            d_hscroll = ttk.Scrollbar(top, orient=tk.HORIZONTAL, command=detached_canvas.xview)
+            d_hscroll = ttk.Scrollbar(top, orient=tk.HORIZONTAL, command=self._on_flow_hscrollbar)
             d_hscroll.pack(side=tk.BOTTOM, fill=tk.X)
+            detached_canvas.pack(fill=tk.BOTH, expand=True, side=tk.LEFT)
             detached_canvas.configure(xscrollcommand=d_hscroll.set, yscrollcommand=d_vscroll.set)
 
-            # Rebind flow handlers to detached canvas
-            detached_canvas.bind("<Button-1>", self._on_flow_press)
-            detached_canvas.bind("<B1-Motion>", self._on_flow_drag)
-            detached_canvas.bind("<ButtonRelease-1>", self._on_flow_release)
-            detached_canvas.bind("<Motion>", self._on_flow_motion)
-            detached_canvas.bind("<ButtonPress-3>", self._on_flow_right_click)
-            detached_canvas.bind("<B3-Motion>", self._on_flow_right_drag)
-            detached_canvas.bind("<ButtonRelease-3>", self._on_flow_right_release)
-            detached_canvas.bind("<Configure>", lambda _e: self._schedule_draw_flow())
-            detached_canvas.bind("<MouseWheel>", self._on_flow_vscroll)
-            detached_canvas.bind("<Button-4>", self._on_flow_vscroll)
-            detached_canvas.bind("<Button-5>", self._on_flow_vscroll)
-            detached_canvas.bind("<Shift-MouseWheel>", self._on_flow_hscroll)
-            detached_canvas.bind("<Shift-Button-4>", self._on_flow_hscroll)
-            detached_canvas.bind("<Shift-Button-5>", self._on_flow_hscroll)
-            detached_canvas.bind("<Control-MouseWheel>", self._on_flow_zoom)
-            detached_canvas.bind("<Control-Button-4>", self._on_flow_zoom)
-            detached_canvas.bind("<Control-Button-5>", self._on_flow_zoom)
-            detached_canvas.bind("<Control-z>", self._flow_undo)
-            detached_canvas.bind("<Control-Z>", self._flow_undo)
-            detached_canvas.bind("<Control-c>", self._flow_copy_selection)
-            detached_canvas.bind("<Control-C>", self._flow_copy_selection)
-            detached_canvas.bind("<Control-v>", self._flow_paste_selection)
-            detached_canvas.bind("<Control-V>", self._flow_paste_selection)
-            detached_canvas.bind("<Delete>", self._delete_flow_multi_selection)
-            detached_canvas.bind("<BackSpace>", self._delete_flow_multi_selection)
+            self._bind_flow_canvas_events(detached_canvas)
+            self._attach_flow_add_overlay(wrap)
 
-            bar = tk.Frame(top, bg="#eef2f7", highlightthickness=1, highlightbackground="#cbd5e1")
-            bar.pack(fill=tk.X, side=tk.BOTTOM)
-            bpp = tk.Frame(bar, bg="#eef2f7")
-            bpp.pack(side=tk.RIGHT, padx=10, pady=8)
-            self._flow_chrome_btn(bpp, text="PLOT", command=self._render_plot, primary=True, font_px=11).pack(
-                side=tk.RIGHT, padx=(10, 0)
-            )
-            self._flow_chrome_btn(bpp, text="Unfade", command=self._flow_restore_faded_selection_on_pes).pack(
-                side=tk.RIGHT, padx=(8, 0)
-            )
-            self._flow_chrome_btn(bpp, text="Fade", command=self._flow_hide_faded_selection_from_pes).pack(
-                side=tk.RIGHT, padx=(8, 0)
-            )
-            self._flow_chrome_btn(bpp, text="Reattach to panel", command=self._toggle_flow_detach).pack(side=tk.RIGHT, padx=(0, 0))
+            bar = ttk.Frame(top, padding=(10, 6))
+            bar.pack(fill=tk.X, side=tk.BOTTOM, before=d_hscroll)
+            self._build_flow_toolbar_controls(bar, is_detached=True)
 
             self._flow_detached_win = top
             self.flow_canvas = detached_canvas
@@ -3801,13 +4051,114 @@ class PESPlotModule(BaseModule):
     def _on_flow_pan(self, event):
         if getattr(self, "_pan_start", None):
             c = self.flow_canvas
-            c.xview_scroll(int((self._pan_start[0] - event.x)/5), "units")
-            c.yview_scroll(int((self._pan_start[1] - event.y)/5), "units")
+            c.xview_scroll(int((self._pan_start[0] - event.x) / 5), "units")
+            c.yview_scroll(int((self._pan_start[1] - event.y) / 5), "units")
             self._pan_start = (event.x, event.y)
-            self._draw_flow()
         else:
             self.flow_canvas.scan_dragto(event.x, event.y, gain=1)
-            self._draw_flow()
+        self._schedule_bg_dot_refresh()
+
+    @staticmethod
+    def _flow_hit_tags(canvas: tk.Canvas, cx: float, cy: float, radius: float = 6.0) -> tuple[str, ...]:
+        """Return tags of the highest-priority interactive item under (cx, cy), ignoring background/shadows."""
+        r = max(2.0, float(radius))
+        items = canvas.find_overlapping(cx - r, cy - r, cx + r, cy + r)
+        if not items:
+            return ()
+        by_prio: dict[int, list[str]] = {}
+        for iid in reversed(items):
+            tags = tuple(canvas.gettags(iid) or ())
+            if not tags or "bg_dot" in tags or "flow_shadow" in tags:
+                continue
+            if "edge_badge" in tags or any(t.startswith(("edit_reag_", "add_", "rem_")) for t in tags):
+                prio = 0
+            elif "flow_handle" in tags or any(t.startswith("handle_") for t in tags):
+                prio = 1
+            elif any(t.startswith("sp_") for t in tags):
+                prio = 2
+            elif any(t.startswith("flow_ov_") for t in tags):
+                prio = 3
+            elif any(t.startswith("flow_edge_") for t in tags):
+                prio = 4
+            else:
+                prio = 5
+            if prio not in by_prio:
+                by_prio[prio] = list(tags)
+        if not by_prio:
+            return ()
+        return tuple(by_prio[min(by_prio.keys())])
+
+    def _on_flow_double_click(self, event):
+        c = self.flow_canvas
+        cx, cy = c.canvasx(event.x), c.canvasy(event.y)
+        tags = self._flow_hit_tags(c, cx, cy, radius=7.0)
+        for t in tags:
+            if t.startswith("edit_reag_") or t.startswith("add_") or t.startswith("rem_") or t.startswith("flow_edge_"):
+                ek = t.split("_")[-2] + "_" + t.split("_")[-1] if t.count("_") >= 2 else ""
+                if t.startswith("flow_edge_"):
+                    ek = t.split("flow_edge_", 1)[1]
+                elif t.startswith("edit_reag_"):
+                    ek = t.split("edit_reag_", 1)[1]
+                elif t.startswith("add_") or t.startswith("rem_"):
+                    ek = t.split("_", 1)[1]
+                if ek in self.edge_links:
+                    self._edit_edge_reagents_dialog(ek)
+                return
+            if t.startswith("sp_"):
+                sid = int(t.split("_", 1)[1])
+                self._edit_flow_box(sid)
+                return
+
+    def _flow_edge_context_menu(self, event, edge_key: str):
+        parts = str(edge_key).split("_", 1)
+        if len(parts) != 2:
+            return
+        u, v = parts
+        id_to_name = {str(sp.get("id")): _sanitize_math_text(sp.get("name", "")) for sp in self.species}
+        name_u = id_to_name.get(u, u)
+        name_v = id_to_name.get(v, v)
+
+        m = tk.Menu(self._flow_dialog_parent(), tearoff=0)
+        m.add_command(
+            label=f"Edit + / − Reagents ({name_u} → {name_v})...",
+            command=lambda k=edge_key: self._edit_edge_reagents_dialog(k),
+        )
+        m.add_command(
+            label="Clear Step Reagents",
+            command=lambda k=edge_key: self._clear_normals_for_edge(k),
+        )
+        m.add_separator()
+
+        def _reverse_edge():
+            if edge_key not in self.edge_links:
+                return
+            rev_key = f"{v}_{u}"
+            if rev_key in self.edge_links:
+                messagebox.showinfo("Reverse Arrow", f"An arrow from {name_v} → {name_u} already exists.", parent=self._flow_dialog_parent())
+                return
+            self._push_flow_undo()
+            payload = self.edge_links.pop(edge_key)
+            # Reversing step swaps + added and - removed molecules
+            self.edge_links[rev_key] = {
+                "add": dict(payload.get("remove", {}) or {}),
+                "remove": dict(payload.get("add", {}) or {}),
+            }
+            self._recompute()
+
+        def _delete_edge():
+            if messagebox.askyesno(
+                "Delete Connection",
+                f"Delete connection arrow from {name_u} → {name_v}?",
+                parent=self._flow_dialog_parent(),
+            ):
+                if edge_key in self.edge_links:
+                    self._push_flow_undo()
+                    del self.edge_links[edge_key]
+                    self._recompute()
+
+        m.add_command(label="Reverse Arrow Direction", command=_reverse_edge)
+        m.add_command(label="Delete Arrow", command=_delete_edge)
+        m.tk_popup(event.x_root, event.y_root)
 
     def _on_flow_right_click(self, event):
         c = self.flow_canvas
@@ -3820,7 +4171,7 @@ class PESPlotModule(BaseModule):
         self._flow_rsel_start = (cx, cy)
         self._flow_rsel_rect = None
         self._flow_rsel_moved = False
-        self._flow_rc_tags = c.gettags(c.find_closest(cx, cy, halo=5))
+        self._flow_rc_tags = self._flow_hit_tags(c, cx, cy, radius=7.0)
         self._flow_rc_xy = (cx, cy)
         self._flow_rdrag_group = None
         self._flow_rdrag_copy = False
@@ -4185,7 +4536,7 @@ class PESPlotModule(BaseModule):
             parent,
             text=text,
             command=command,
-            
+            font=self._flow_ui_font(font_px, bold=primary),
             bg=bg,
             fg=fg,
             activebackground=abg,
@@ -4193,51 +4544,37 @@ class PESPlotModule(BaseModule):
             relief="flat",
             bd=0,
             highlightthickness=0,
-            padx=max(12, font_px + 7),
-            pady=max(5, font_px // 2 + 2),
+            padx=max(10, font_px + 5),
+            pady=max(4, font_px // 2 + 2),
             cursor="hand2",
             takefocus=False,
             highlightbackground=pbg,
         )
 
     def _create_animated_plot_button(self, parent):
-        holder = tk.Frame(parent, bg="#2563eb", bd=0, highlightthickness=0)
+        holder = tk.Frame(parent, bg="#1d4ed8", bd=0, highlightthickness=0)
         btn = tk.Button(
             holder,
             text="PLOT",
             command=self._render_plot,
-            
+            font=self._flow_ui_font(11, bold=True),
             bg="#2563eb",
             fg="white",
             activebackground="#1d4ed8",
             activeforeground="white",
             relief="flat",
             bd=0,
-            padx=24,
-            pady=7,
+            padx=22,
+            pady=6,
             cursor="hand2",
         )
-        btn.pack(padx=3, pady=3)
+        btn.pack(padx=2, pady=2)
         self._plot_anim_holder = holder
-        self._plot_anim_phase = 0
-        self._animate_plot_button_border()
         return holder
 
     def _animate_plot_button_border(self):
-        holder = getattr(self, "_plot_anim_holder", None)
-        if holder is None:
-            return
-        try:
-            if not holder.winfo_exists():
-                return
-            # Match intro splash gradient family (green -> yellow -> orange/red).
-            palette = ["#16a34a", "#84cc16", "#eab308", "#f59e0b", "#ef4444", "#f59e0b", "#eab308", "#84cc16"]
-            i = int(getattr(self, "_plot_anim_phase", 0)) % len(palette)
-            holder.configure(bg=palette[i])
-            self._plot_anim_phase = i + 1
-            holder.after(140, self._animate_plot_button_border)
-        except Exception:
-            return
+        # Kept as no-op for backward compatibility without continuous timer CPU overhead.
+        return
 
     def _csv_action_prompt(self):
         parent = self.main_frame.winfo_toplevel()
@@ -4756,20 +5093,29 @@ class PESPlotModule(BaseModule):
             messagebox.showerror("Export Error", f"Failed to export JSON:\n{e}")
 
     def _on_flow_motion(self, event):
+        c = getattr(self, "flow_canvas", None)
+        if c is None:
+            return
         z = getattr(self, "_flow_zoom", 1.0)
-        x, y = self.flow_canvas.canvasx(event.x), self.flow_canvas.canvasy(event.y)
+        x, y = c.canvasx(event.x), c.canvasy(event.y)
         hovered = None
-        # Tighten vs box+handle size so neighbor drags are not mis-attributed to this node
-        pad = max(8, int(10 * z))
-        for i, sp in enumerate(s for s in self.species if self._species_on_flow_canvas(s)):
-            sx, sy = sp.get("x", 50) * z, sp.get("y", 100) * z
-            bw, bh = self._flow_box_dims(sp, z)
-            if sx - pad <= x <= sx + bw + pad and sy - pad <= y <= sy + bh + pad:
-                hovered = sp["id"]
-                break
+        pad = max(6.0, min(14.0, 10.0 * z))
+        boxes = getattr(self, "_flow_node_boxes", None)
+        if boxes:
+            for sid, (sx, sy, bw, bh) in boxes.items():
+                if sx - pad <= x <= sx + bw + pad and sy - pad <= y <= sy + bh + pad:
+                    hovered = sid
+                    break
+        else:
+            for sp in (s for s in self.species if self._species_on_flow_canvas(s)):
+                sx, sy = sp.get("x", 50) * z, sp.get("y", 100) * z
+                bw, bh = self._flow_box_dims(sp, z)
+                if sx - pad <= x <= sx + bw + pad and sy - pad <= y <= sy + bh + pad:
+                    hovered = sp["id"]
+                    break
         if hovered != self._hovered_node:
             self._hovered_node = hovered
-            self._queue_flow_draw()
+            self._draw_flow_hover_handles()
 
     def _queue_flow_draw(self):
         if getattr(self, "_flow_draw_scheduled", False):
@@ -4780,7 +5126,7 @@ class PESPlotModule(BaseModule):
             self._flow_draw_scheduled = False
             return
         try:
-            canvas.after_idle(self._run_flow_draw)
+            canvas.after(16, self._run_flow_draw)
         except Exception:
             self._flow_draw_scheduled = False
             self._draw_flow()
@@ -4949,6 +5295,7 @@ class PESPlotModule(BaseModule):
 
     def _on_flow_right_drag(self, event):
         if self._flow_rdrag_group:
+            self._flow_fast_drag = True
             cx, cy = self.flow_canvas.canvasx(event.x), self.flow_canvas.canvasy(event.y)
             dx = (cx - float(self._flow_rdrag_group["startx"])) / self._flow_zoom
             dy = (cy - float(self._flow_rdrag_group["starty"])) / self._flow_zoom
@@ -4976,6 +5323,7 @@ class PESPlotModule(BaseModule):
         self._queue_flow_draw()
 
     def _on_flow_right_release(self, event):
+        self._flow_fast_drag = False
         if not self._flow_rsel_start:
             return
         cx, cy = self.flow_canvas.canvasx(event.x), self.flow_canvas.canvasy(event.y)
@@ -5049,7 +5397,7 @@ class PESPlotModule(BaseModule):
                     
                     idx_for_sid = next((i for i, s in enumerate(self.species) if s["id"] == sid), -1)
                     if idx_for_sid != -1:
-                        m.add_command(label="Open Structure / Info ()", command=lambda idx=idx_for_sid, ev=event: self._show_path_popup(idx, ev.x_root, ev.y_root))
+                        m.add_command(label="Open Structure / Info...", command=lambda idx=idx_for_sid, ev=event: self._show_path_popup(idx, ev.x_root, ev.y_root))
                         
                         v_menu = tk.Menu(m, tearoff=0)
                         v_menu.add_command(label="ACYView", command=lambda s=sid: self._open_external_3d(s, "ACYView"))
@@ -5082,17 +5430,19 @@ class PESPlotModule(BaseModule):
                         m.add_command(label="Delete Selected", command=self._delete_flow_multi_selection)
                     m.tk_popup(event.x_root, event.y_root)
                 else:
-                    edge_key = next((t.split("flow_edge_")[1] for t in tags if "flow_edge_" in t), None)
+                    edge_key = None
+                    for t in tags:
+                        if t.startswith("flow_edge_"):
+                            edge_key = t.split("flow_edge_", 1)[1]
+                            break
+                        if t.startswith("edit_reag_"):
+                            edge_key = t.split("edit_reag_", 1)[1]
+                            break
+                        if t.startswith("add_") or t.startswith("rem_"):
+                            edge_key = t.split("_", 1)[1]
+                            break
                     if edge_key:
-                        u, v = edge_key.split("_")
-                        id_to_name = {str(sp.get("id")): _sanitize_math_text(sp.get("name", "")) for sp in self.species}
-                        name_u = id_to_name.get(u, u)
-                        name_v = id_to_name.get(v, v)
-                        if messagebox.askyesno("Delete Connection", f"Do you want to permanently delete the connection flow from {name_u} ➔ {name_v}?", parent=self._flow_dialog_parent()):
-                            if edge_key in self.edge_links:
-                                self._push_flow_undo()
-                                del self.edge_links[edge_key]
-                                self._recompute()
+                        self._flow_edge_context_menu(event, edge_key)
                     elif self._flow_multi_selected:
                         m = tk.Menu(self._flow_dialog_parent(), tearoff=0)
                         faded_ids = self._flow_faded_restore_ids_from_selection(self._flow_multi_selected)
@@ -5128,22 +5478,21 @@ class PESPlotModule(BaseModule):
         except Exception:
             pass
         cx, cy = c.canvasx(event.x), c.canvasy(event.y)
-        tags = c.gettags(c.find_closest(cx, cy))
+        tags = self._flow_hit_tags(c, cx, cy, radius=7.0)
         ctrl = bool(getattr(event, "state", 0) & 0x4)
-        
-        # Clicked floating Add button
-        if "canvas_add_btn" in tags:
-            m = tk.Menu(self._flow_dialog_parent(), tearoff=0)
-            m.add_command(label="Add Node", command=lambda: self._quick_add("Intermediate"))
-            m.add_command(label="Add Text", command=lambda: self._add_flow_text_overlay(cx, cy))
-            m.add_command(label="Add Image", command=lambda: self._add_flow_image_overlay(cx, cy))
-            sm = tk.Menu(m, tearoff=0)
-            sm.add_command(label="Circle", command=lambda: self._add_flow_shape_overlay(cx, cy, "circle"))
-            sm.add_command(label="Rectangle", command=lambda: self._add_flow_shape_overlay(cx, cy, "rectangle"))
-            sm.add_command(label="Other (Diamond)", command=lambda: self._add_flow_shape_overlay(cx, cy, "diamond"))
-            m.add_cascade(label="Add Shape", menu=sm)
-            m.tk_popup(event.x_root, event.y_root)
-            return
+
+        # Edge '+ / -' reagent badge / pill takes priority over handles & nodes
+        for t in tags:
+            if t.startswith("add_") or t.startswith("rem_") or t.startswith("edit_reag_"):
+                if t.startswith("edit_reag_"):
+                    key = t.split("edit_reag_", 1)[1]
+                    mode = "remove" if any(x.startswith("rem_") for x in tags) else "add"
+                else:
+                    key = t.split("_", 1)[1]
+                    mode = "add" if t.startswith("add_") else "remove"
+                if key in self.edge_links:
+                    self._edit_edge_reagents_dialog(key, initial_focus=mode)
+                return
 
         best_h = None
         best_d2 = None
@@ -5187,47 +5536,27 @@ class PESPlotModule(BaseModule):
                         self._flow_multi_selected = {f"ov:{oi}"}
                         self._drag_state = {"type": "overlay", "idx": oi, "offx": cx - float(ov.get("x", 0.0)) * self._flow_zoom, "offy": cy - float(ov.get("y", 0.0)) * self._flow_zoom}
                     return
-            
-        # Handle toggling the chat-like popup bubbles
-        if not hasattr(self, "_bubble_states"):
-            self._bubble_states = {}
-            
+
         for t in tags:
-            if t.startswith("expand_"):
-                key = t.split("_", 1)[1]
-                self._bubble_states[key] = True
-                self._draw_flow()
-                return
-            elif t.startswith("hide_"):
-                key = t.split("_", 1)[1]
-                self._bubble_states[key] = False
-                self._draw_flow()
-                return
-        
-        # Clicked add/remove normal molecules on expanded badge
-        for t in tags:
-            if t.startswith("add_") or t.startswith("rem_"):
-                key = t.split("_", 1)[1]
-                mode = "add" if t.startswith("add_") else "remove"
-                self._pick_normals_for_edge(key, mode)
-                return
-            elif t.startswith("clear_"):
+            if t.startswith("clear_"):
                 key = t.split("_", 1)[1]
                 self._clear_normals_for_edge(key)
                 return
-                
+
         # Clicked a node handle
         for t in tags:
             if t.startswith("handle_"):
                 sid = int(t.split("_")[1])
                 self._drag_state = {"type": "edge", "source": sid, "x": cx, "y": cy}
                 return
-                
+
         # Clicked a node itself
         for t in tags:
             if t.startswith("sp_"):
                 sid = int(t.split("_")[1])
-                sp = next(s for s in self.species if s["id"] == sid)
+                sp = next((s for s in self.species if s.get("id") == sid), None)
+                if sp is None:
+                    return
                 if ctrl:
                     self._push_flow_undo()
                     clone = dict(sp)
@@ -5259,7 +5588,7 @@ class PESPlotModule(BaseModule):
                     self._drag_state = {"type": "group", "startx": cx, "starty": cy, "orig": origin}
                 else:
                     self._flow_multi_selected = {f"sp:{sid}"}
-                    self._drag_state = {"type": "node", "id": sid, "offx": cx - sp.get("x",0)*self._flow_zoom, "offy": cy - sp.get("y",0)*self._flow_zoom}
+                    self._drag_state = {"type": "node", "id": sid, "offx": cx - sp.get("x", 0) * self._flow_zoom, "offy": cy - sp.get("y", 0) * self._flow_zoom}
                 # Select in table
                 idx = self.species.index(sp)
                 iid = f"sp_{idx}"
@@ -5268,15 +5597,18 @@ class PESPlotModule(BaseModule):
                     self.tree.see(iid)
                     self._set_flow_selection(idx)
                 return
+
         if self._flow_multi_selected:
             self._flow_multi_selected = set()
             self._set_flow_selection(None)
             self._draw_flow()
 
     def _on_flow_drag(self, event):
-        if not self._drag_state: return
+        if not self._drag_state:
+            return
         cx, cy = self.flow_canvas.canvasx(event.x), self.flow_canvas.canvasy(event.y)
         if self._drag_state["type"] == "node":
+            self._flow_fast_drag = True
             sp = next(s for s in self.species if s["id"] == self._drag_state["id"])
             sp["x"] = (cx - self._drag_state["offx"]) / self._flow_zoom
             sp["y"] = (cy - self._drag_state["offy"]) / self._flow_zoom
@@ -5285,12 +5617,14 @@ class PESPlotModule(BaseModule):
             self._drag_edge = (self._drag_state["x"], self._drag_state["y"], cx, cy)
             self._queue_flow_draw()
         elif self._drag_state["type"] == "overlay":
+            self._flow_fast_drag = True
             oi = int(self._drag_state["idx"])
             if 0 <= oi < len(self._flow_overlays):
                 self._flow_overlays[oi]["x"] = (cx - self._drag_state["offx"]) / self._flow_zoom
                 self._flow_overlays[oi]["y"] = (cy - self._drag_state["offy"]) / self._flow_zoom
                 self._queue_flow_draw()
         elif self._drag_state["type"] == "group":
+            self._flow_fast_drag = True
             dx = (cx - float(self._drag_state["startx"])) / self._flow_zoom
             dy = (cy - float(self._drag_state["starty"])) / self._flow_zoom
             for tok, (ox, oy) in self._drag_state.get("orig", {}).items():
@@ -5308,6 +5642,7 @@ class PESPlotModule(BaseModule):
             self._queue_flow_draw()
 
     def _on_flow_release(self, event):
+        self._flow_fast_drag = False
         cx, cy = self.flow_canvas.canvasx(event.x), self.flow_canvas.canvasy(event.y)
         if self._drag_state and self._drag_state["type"] == "edge":
             source_id = self._drag_state["source"]
@@ -5408,12 +5743,14 @@ class PESPlotModule(BaseModule):
         self._set_flow_selection(idx)
 
     def _clear_normals_for_edge(self, edge_key: str):
-        if not messagebox.askyesno("Confirm Delete", "Are you sure you want to delete all added and removed molecules for this step?", parent=self.main_frame.winfo_toplevel()):
+        parent = self._flow_dialog_parent()
+        if not messagebox.askyesno("Clear Step Reagents", "Clear all added and removed molecules for this step?", parent=parent):
             return
+        self._push_flow_undo()
         if edge_key in self.edge_links:
             self.edge_links[edge_key] = {"add": {}, "remove": {}}
         try:
-            src, dst = map(int, str(edge_key).split("_"))
+            _src, dst = map(int, str(edge_key).split("_", 1))
             for sp in self.species:
                 if sp.get("id") == dst:
                     sp["added_text"] = ""
@@ -5424,103 +5761,271 @@ class PESPlotModule(BaseModule):
         self._recompute()
         self._draw_flow()
 
-    def _pick_normals_for_edge(self, edge_key: str, mode: str):
-        normals_info = [(i, s) for i, s in enumerate(self.species) if not s.get("plot", True)]
-        if not normals_info:
-            messagebox.showinfo("PES Plot", "Add Normal molecule rows first.")
-            return
-        top = tk.Toplevel(self.main_frame.winfo_toplevel())
-        top.title("Select normal molecules")
-        top.geometry("520x360")
-        body = ttk.Frame(top, padding=10)
-        body.pack(fill=tk.BOTH, expand=True)
-        lbl_text = f"Choose normal molecules to {mode} on connection {edge_key.replace('_', ' to ')}:"
-        ttk.Label(body, text=lbl_text).pack(anchor="w", pady=(0, 8))
-        
-        main_content = ttk.Frame(body)
-        main_content.pack(fill=tk.BOTH, expand=True)
-        
-        lb_frame = ttk.Frame(main_content)
-        lb_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        lb = tk.Listbox(lb_frame, selectmode=tk.MULTIPLE)
-        lb.pack(fill=tk.BOTH, expand=True)
-        
-        btn_frame = ttk.Frame(main_content)
-        btn_frame.pack(side=tk.RIGHT, fill=tk.Y, padx=(10, 0))
-        
-        normal_ids = []
-        for real_idx, n in normals_info:
-            sid = n.get("id")
-            normal_ids.append(sid)
-            lb.insert(tk.END, n.get("name", ""))
-            
-        existing = set(self.edge_links.get(edge_key, {}).get("add" if mode == "add" else "remove", []))
-        for i, sid in enumerate(normal_ids):
-            if sid in existing:
-                lb.selection_set(i)
+    def _edge_normal_candidates(self, edge_key: str) -> list[dict]:
+        """Return real Normal molecules (not faded pathway Intermediates/TSs), plus any IDs already on this edge."""
+        payload = self.edge_links.get(edge_key, {}) or {}
+        attached_ids = set((payload.get("add") or {}).keys()) | set((payload.get("remove") or {}).keys())
+        out = []
+        for sp in self.species:
+            sid = sp.get("id")
+            if sid in attached_ids:
+                out.append(sp)
+            elif not sp.get("plot", True) and not sp.get("flow_faded", False) and str(sp.get("kind", "")).lower() == "normal":
+                out.append(sp)
+        return out
 
-        def _edit_mo():
-            sel = lb.curselection()
-            if not sel: return
-            i = sel[0]
-            real_idx = normals_info[i][0]
-            row = self._species_dialog(self.species[real_idx])
-            if row:
-                self.species[real_idx].update(row)
-                self._refresh_ref_values()
-                self._recompute()
-                top.destroy()
-                self._pick_normals_for_edge(edge_key, mode)
+    def _apply_edge_reagents(self, edge_key: str, add_map: dict[int, float], rem_map: dict[int, float]):
+        """Commit new + / − reagent dictionaries for an edge with Undo + recompute."""
+        self._push_flow_undo()
+        clean_add = {int(k): float(v) for k, v in (add_map or {}).items() if float(v) > 0}
+        clean_rem = {int(k): float(v) for k, v in (rem_map or {}).items() if float(v) > 0}
+        self.edge_links[edge_key] = {"add": clean_add, "remove": clean_rem}
+        # Clear legacy dst added_text/removed_text if single incoming edge
+        try:
+            _src, dst = map(int, str(edge_key).split("_", 1))
+            incoming = sum(1 for ek in self.edge_links if str(ek).endswith(f"_{dst}"))
+            if incoming <= 1:
+                for sp in self.species:
+                    if sp.get("id") == dst:
+                        sp["added_text"] = ""
+                        sp["removed_text"] = ""
+                        break
+        except Exception:
+            pass
+        self._recompute()
 
-        def _delete_mo():
-            sel = lb.curselection()
-            if not sel: return
-            if not messagebox.askyesno("Confirm", "Delete this normal molecule completely from the project?"):
+    def _edit_edge_reagents_dialog(self, edge_key: str, initial_focus: str | None = None):
+        """Unified one-shot dialog for editing + Added and − Subtracted reagents & stoichiometry on a step."""
+        parent = self._flow_dialog_parent()
+        parts = str(edge_key).split("_", 1)
+        src_name, dst_name = edge_key, ""
+        if len(parts) == 2:
+            id_to_sp = {int(sp.get("id")): sp for sp in self.species if sp.get("id") is not None}
+            try:
+                src_name = str(id_to_sp.get(int(parts[0]), {}).get("name", parts[0]))
+                dst_name = str(id_to_sp.get(int(parts[1]), {}).get("name", parts[1]))
+            except Exception:
+                pass
+
+        payload = self.edge_links.get(edge_key, {}) or {}
+        cur_add = {int(k): float(v) for k, v in (payload.get("add") or {}).items()}
+        cur_rem = {int(k): float(v) for k, v in (payload.get("remove") or {}).items()}
+
+        top = tk.Toplevel(parent)
+        top.title(f"Step Reagents (+ Add / − Subtract) — {src_name} → {dst_name}")
+        top.geometry("680x500")
+        top.minsize(580, 400)
+        try:
+            top.transient(parent)
+            top.grab_set()
+        except Exception:
+            pass
+
+        outer = ttk.Frame(top, padding=12)
+        outer.pack(fill=tk.BOTH, expand=True)
+
+        # Header
+        hdr = ttk.Frame(outer)
+        hdr.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(hdr, text=f"Step:  {src_name}  →  {dst_name}", font=self._flow_ui_font(11, bold=True)).pack(anchor="w")
+        summary_var = tk.StringVar(value="")
+        shift_lbl = tk.Label(
+            hdr, textvariable=summary_var, font=self._flow_ui_font(9, bold=False),
+            fg="#1e293b", bg="#f1f5f9", anchor="w", padx=8, pady=5,
+        )
+        shift_lbl.pack(fill=tk.X, pady=(6, 0))
+
+        # Search filter
+        flt_row = ttk.Frame(outer)
+        flt_row.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(flt_row, text="Filter:").pack(side=tk.LEFT, padx=(0, 6))
+        search_var = tk.StringVar(value="")
+        search_ent = ttk.Entry(flt_row, textvariable=search_var)
+        search_ent.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        focus_hint = "Default action on click: + Add" if initial_focus != "remove" else "Default action on click: − Remove"
+        ttk.Label(flt_row, text=focus_hint, foreground="#64748b").pack(side=tk.RIGHT, padx=(10, 0))
+
+        # Scrollable rows table
+        list_wrap = ttk.Frame(outer)
+        list_wrap.pack(fill=tk.BOTH, expand=True)
+        list_canvas = tk.Canvas(list_wrap, highlightthickness=1, highlightbackground="#cbd5e1", bg="#ffffff")
+        vbar = ttk.Scrollbar(list_wrap, orient=tk.VERTICAL, command=list_canvas.yview)
+        list_canvas.configure(yscrollcommand=vbar.set)
+        vbar.pack(side=tk.RIGHT, fill=tk.Y)
+        list_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        inner_rows = ttk.Frame(list_canvas, padding=6)
+        win_id = list_canvas.create_window((0, 0), window=inner_rows, anchor="nw")
+        list_canvas.bind("<Configure>", lambda e: list_canvas.itemconfigure(win_id, width=e.width))
+        inner_rows.bind("<Configure>", lambda _e: list_canvas.configure(scrollregion=list_canvas.bbox("all")))
+
+        row_state: dict[int, tuple[tk.StringVar, tk.StringVar]] = {}
+
+        def _unit_factor() -> tuple[str, float]:
+            u = str(self._energy_unit.get() or "kcal/mol")
+            if u == "eV":
+                return "eV", EH_TO_EV
+            if u == "kJ/mol":
+                return "kJ/mol", EH_TO_KJ
+            if u == "Hartree":
+                return "Eh", 1.0
+            return "kcal/mol", EH_TO_KCAL
+
+        def _update_summary(*_args):
+            unit_lbl, fac = _unit_factor()
+            sp_map = {int(s.get("id")): s for s in self.species if s.get("id") is not None}
+            adds, rems = [], []
+            delta_eh = 0.0
+            for sid, (mode_v, coeff_v) in row_state.items():
+                m = mode_v.get()
+                if m == "off":
+                    continue
+                try:
+                    c_val = float(coeff_v.get() or 1.0)
+                except Exception:
+                    c_val = 1.0
+                if c_val <= 0:
+                    continue
+                sp = sp_map.get(sid, {})
+                nm = str(sp.get("name", sid))
+                tag = f"{c_val:g} {nm}" if abs(c_val - 1.0) > 1e-12 else nm
+                g_val = sp.get("g_corr")
+                g_num = float(g_val) * c_val if g_val is not None else 0.0
+                if m == "add":
+                    adds.append(tag)
+                    delta_eh -= g_num
+                elif m == "remove":
+                    rems.append(tag)
+                    delta_eh += g_num
+            expr_parts = []
+            if adds:
+                expr_parts.append("+ " + ", ".join(adds))
+            if rems:
+                expr_parts.append("− " + ", ".join(rems))
+            expr = "   |   ".join(expr_parts) if expr_parts else "(no reagents added or removed on this step)"
+            delta_u = delta_eh * fac
+            summary_var.set(f"{expr}    •    Net ΔG shift: {delta_u:+.2f} {unit_lbl}")
+
+        def _populate_rows(*_args):
+            for w in inner_rows.winfo_children():
+                w.destroy()
+            q = search_var.get().strip().lower()
+            candidates = self._edge_normal_candidates(edge_key)
+            if not candidates:
+                ttk.Label(
+                    inner_rows,
+                    text="No Normal molecules yet. Click '+ New Normal Molecule...' below to add one.",
+                    foreground="#64748b",
+                ).pack(anchor="w", padx=8, pady=12)
+                _update_summary()
                 return
-            i = sel[0]
-            real_idx = normals_info[i][0]
-            del self.species[real_idx]
+
+            hdr_row = ttk.Frame(inner_rows)
+            hdr_row.pack(fill=tk.X, pady=(0, 4))
+            ttk.Label(hdr_row, text="Normal Molecule", font=self._flow_ui_font(9, bold=True), width=26).pack(side=tk.LEFT, padx=(4, 6))
+            ttk.Label(hdr_row, text="G (Eh)", font=self._flow_ui_font(9, bold=True), width=14).pack(side=tk.LEFT, padx=(0, 6))
+            ttk.Label(hdr_row, text="Action", font=self._flow_ui_font(9, bold=True), width=22).pack(side=tk.LEFT, padx=(0, 6))
+            ttk.Label(hdr_row, text="Stoich", font=self._flow_ui_font(9, bold=True)).pack(side=tk.LEFT)
+
+            for sp in candidates:
+                sid = int(sp.get("id"))
+                nm = str(sp.get("name", f"M_{sid}"))
+                if q and q not in nm.lower():
+                    continue
+                if sid not in row_state:
+                    if sid in cur_add:
+                        init_m, init_c = "add", f"{cur_add[sid]:g}"
+                    elif sid in cur_rem:
+                        init_m, init_c = "remove", f"{cur_rem[sid]:g}"
+                    else:
+                        init_m, init_c = "off", "1"
+                    mv = tk.StringVar(value=init_m)
+                    cv = tk.StringVar(value=init_c)
+                    mv.trace_add("write", _update_summary)
+                    cv.trace_add("write", _update_summary)
+                    row_state[sid] = (mv, cv)
+                else:
+                    mv, cv = row_state[sid]
+
+                rf = ttk.Frame(inner_rows)
+                rf.pack(fill=tk.X, pady=2)
+                ttk.Label(rf, text=nm, width=26, anchor="w").pack(side=tk.LEFT, padx=(4, 6))
+                g_val = sp.get("g_corr")
+                g_str = f"{float(g_val):.5f}" if g_val is not None else "no energy"
+                g_col = "#334155" if g_val is not None else "#b91c1c"
+                tk.Label(rf, text=g_str, width=14, anchor="w", fg=g_col, bg="#ffffff", font=self._flow_ui_font(9)).pack(side=tk.LEFT, padx=(0, 6))
+
+                acts = ttk.Frame(rf)
+                acts.pack(side=tk.LEFT, padx=(0, 8))
+                ttk.Radiobutton(acts, text="Off", variable=mv, value="off").pack(side=tk.LEFT, padx=2)
+                tk.Radiobutton(acts, text="+ Add", variable=mv, value="add", fg="#047857", bg="#ffffff", selectcolor="#d1fae5").pack(side=tk.LEFT, padx=2)
+                tk.Radiobutton(acts, text="− Sub", variable=mv, value="remove", fg="#be123c", bg="#ffffff", selectcolor="#ffe4e6").pack(side=tk.LEFT, padx=2)
+
+                spn = tk.Spinbox(rf, from_=0.25, to=20.0, increment=0.5, textvariable=cv, width=6)
+                spn.pack(side=tk.LEFT)
+            _update_summary()
+
+        search_var.trace_add("write", _populate_rows)
+        _populate_rows()
+
+        def _add_new_normal():
+            row = self._species_dialog(None, default_kind="Normal")
+            if not row:
+                return
+            row["kind"] = "Normal"
+            row["plot"] = False
+            row.setdefault("id", self._alloc_species_id())
+            self._push_flow_undo()
+            self.species.append(row)
             self._refresh_ref_values()
             self._recompute()
-            top.destroy()
-            self._pick_normals_for_edge(edge_key, mode)
+            sid_new = int(row["id"])
+            mv = tk.StringVar(value="remove" if initial_focus == "remove" else "add")
+            cv = tk.StringVar(value="1")
+            mv.trace_add("write", _update_summary)
+            cv.trace_add("write", _update_summary)
+            row_state[sid_new] = (mv, cv)
+            _populate_rows()
 
-        ttk.Button(btn_frame, text="Edit MO", command=_edit_mo).pack(fill=tk.X, pady=(0, 5))
-        ttk.Button(btn_frame, text="Delete Completely", command=_delete_mo).pack(fill=tk.X, pady=(0, 5))
+        def _clear_all():
+            for mv, _cv in row_state.values():
+                mv.set("off")
+            _update_summary()
 
-        def _save():
-            picked = {}
-            for i in lb.curselection():
-                if not (0 <= i < len(normal_ids)):
+        def _apply():
+            new_add: dict[int, float] = {}
+            new_rem: dict[int, float] = {}
+            for sid, (mv, cv) in row_state.items():
+                m = mv.get()
+                if m == "off":
                     continue
-                sid = normal_ids[i]
-                nm = normals_info[i][1].get("name", f"ID {sid}")
-                prev = self.edge_links.get(edge_key, {}).get("add" if mode == "add" else "remove", {}).get(sid, 1.0)
-                coeff = simpledialog.askfloat(
-                    "Stoichiometry",
-                    f"Stoichiometry for '{nm}' on this step:",
-                    parent=top,
-                    minvalue=0.0,
-                    initialvalue=float(prev),
-                )
-                if coeff is None:
+                try:
+                    c_val = float(cv.get() or 1.0)
+                except Exception:
+                    c_val = 1.0
+                if c_val <= 0:
                     continue
-                if coeff > 0:
-                    picked[sid] = float(coeff)
-            if edge_key not in self.edge_links:
-                self.edge_links[edge_key] = {"add": {}, "remove": {}}
-            self.edge_links[edge_key]["add" if mode == "add" else "remove"] = picked
+                if m == "add":
+                    new_add[sid] = c_val
+                elif m == "remove":
+                    new_rem[sid] = c_val
             top.destroy()
-            self._recompute()
+            self._apply_edge_reagents(edge_key, new_add, new_rem)
 
-        bar = ttk.Frame(body)
-        bar.pack(fill=tk.X, pady=(8, 0))
-        ttk.Button(bar, text="Cancel", command=top.destroy).pack(side=tk.RIGHT)
-        ttk.Button(bar, text="Save Selection", command=_save).pack(side=tk.RIGHT, padx=(0, 8))
-        
-        top.transient(self.main_frame.winfo_toplevel())
-        top.grab_set()
-        top.wait_window()
+        bar = ttk.Frame(outer)
+        bar.pack(fill=tk.X, pady=(10, 0))
+        ttk.Button(bar, text="+ New Normal Molecule...", command=_add_new_normal).pack(side=tk.LEFT)
+        ttk.Button(bar, text="Clear All", command=_clear_all).pack(side=tk.LEFT, padx=(8, 0))
+        self._flow_chrome_btn(bar, text="Apply", command=_apply, primary=True, font_px=10).pack(side=tk.RIGHT)
+        ttk.Button(bar, text="Cancel", command=top.destroy).pack(side=tk.RIGHT, padx=(0, 8))
+
+        top.bind("<Return>", lambda _e: _apply())
+        top.bind("<Escape>", lambda _e: top.destroy())
+        search_ent.focus_set()
+        parent.wait_window(top)
+
+    def _pick_normals_for_edge(self, edge_key: str, mode: str = "add"):
+        self._edit_edge_reagents_dialog(edge_key, initial_focus=mode)
 
     def _on_tree_press(self, event):
         iid = self.tree.identify_row(event.y)
@@ -8208,7 +8713,7 @@ class PESPlotModule(BaseModule):
         
         res_frame = ttk.LabelFrame(main_frame, text="Result", padding=15)
         res_frame.pack(fill=tk.BOTH, expand=True, pady=10)
-        ttk.Label(res_frame, textvariable=result_text,  justify=tk.CENTER).pack(anchor=tk.CENTER, expand=True)
+        ttk.Label(res_frame, textvariable=result_text, font=self._flow_ui_font(10, bold=True), justify=tk.CENTER).pack(anchor=tk.CENTER, expand=True)
         
         _update_calc()
         
