@@ -1088,13 +1088,26 @@ class ConformationalSamplingModule(BaseModule):
         self.run_queue.put(("log", f"\n[xTB pre-opt] Working dir: {preopt_dir}\n$ {cmd_display}\n"))
         res_out = os.path.join(preopt_dir, "res.out")
         try:
+            try:
+                from modules.xtb_installer import build_xtb_subprocess_env
+                pre_env = build_xtb_subprocess_env(xtb_exe)
+            except Exception:
+                pre_env = dict(os.environ)
+            popen_kw = {
+                "cwd": preopt_dir,
+                "stdout": None,
+                "stderr": subprocess.STDOUT,
+                "env": pre_env,
+            }
+            if os.name == "nt":
+                si = subprocess.STARTUPINFO()
+                si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                popen_kw["startupinfo"] = si
+                if hasattr(subprocess, "CREATE_NO_WINDOW"):
+                    popen_kw["creationflags"] = subprocess.CREATE_NO_WINDOW
             with open(res_out, "w", encoding="utf-8", errors="replace") as res_fh:
-                proc = subprocess.Popen(
-                    cmd,
-                    cwd=preopt_dir,
-                    stdout=res_fh,
-                    stderr=subprocess.STDOUT,
-                )
+                popen_kw["stdout"] = res_fh
+                proc = subprocess.Popen(cmd, **popen_kw)
                 proc.wait()
         except Exception as e:
             self.run_queue.put(("error", f"xTB pre-opt failed: {e}"))

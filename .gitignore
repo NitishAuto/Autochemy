@@ -44,6 +44,7 @@ AutoChemy_User_Data/pes_plot_defaults.json
 AutoChemy_User_Data/hpc_profiles.json
 AutoChemy_User_Data/hpc_job_history.json
 AutoChemy_User_Data/tools/
+external_modules/xtb/g-xtb/
 external_modules/xtb/xtb_runs/
 external_modules/xtb/crest_runs/
 AutoChemy_User_Data/hpc_known_hosts

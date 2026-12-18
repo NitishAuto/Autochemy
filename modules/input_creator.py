@@ -6839,11 +6839,11 @@ class InputCreatorModule5:
             return None
         xtb_exe = self._find_xtb_exe()
         if not xtb_exe:
-            messagebox.showerror(
-                "xTB not found",
-                "Could not locate the bundled g-xTB executable under external_modules/xtb/g-xtb.",
-            )
-            return None
+            xtb_exe = self._open_xtb_one_click_installer(ask_first=True)
+            if not xtb_exe:
+                xtb_exe = self._find_xtb_exe()
+            if not xtb_exe:
+                return None
         try:
             chrg = int(self.charge.get())
             mult = int(self.mult.get())
@@ -6874,15 +6874,23 @@ class InputCreatorModule5:
         )
         cmd = [xtb_exe, "input.xyz"] + xtb_args
         try:
+            try:
+                from modules.xtb_installer import build_xtb_subprocess_env
+                run_env = build_xtb_subprocess_env(xtb_exe)
+            except Exception:
+                run_env = dict(os.environ)
             popen_kw = {
                 "cwd": temp_dir,
                 "stdout": subprocess.DEVNULL,
                 "stderr": subprocess.STDOUT,
+                "env": run_env,
             }
             if os.name == "nt":
                 si = subprocess.STARTUPINFO()
                 si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
                 popen_kw["startupinfo"] = si
+                if hasattr(subprocess, "CREATE_NO_WINDOW"):
+                    popen_kw["creationflags"] = subprocess.CREATE_NO_WINDOW
             r = subprocess.run(cmd, **popen_kw)
         except Exception as e:
             messagebox.showerror("xTB", f"Could not run xTB:\n{e}")
