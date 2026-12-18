@@ -8,16 +8,26 @@ from PIL import Image
 from modules.turbomole_input import geometry, BOHR
 
 P,I,F = ct.c_void_p,ct.c_int,ct.c_float
-try:
-    lib = ct.CDLL(str(Path(__file__).with_name('turbomole_surface.so')))
-    lib.surface.argtypes = [P,I,I,I,P,F]
-    lib.surface.restype = P
-    lib.drop_surface.argtypes = [P]
-    lib.drop_surface.restype = None
-    lib.paint.argtypes = [P,P,I,P,I,P,P,F,I,I,F,P]
-    lib.paint.restype = I
-except (OSError,AttributeError):
-    lib = None
+from modules.native_engine import _platform_info, load_or_build_cpp_library
+
+_plat, _arch, _ext, _abi = _platform_info()
+_prebuilt = (f"turbomole_surface_{_plat}_{_arch}{_ext}",) + (("turbomole_surface.so",) if _plat == "linux" else ())
+
+def _bind_turbomole_fast(native_lib):
+    native_lib.surface.argtypes = [P,I,I,I,P,F]
+    native_lib.surface.restype = P
+    native_lib.drop_surface.argtypes = [P]
+    native_lib.drop_surface.restype = None
+    native_lib.paint.argtypes = [P,P,I,P,I,P,P,F,I,I,F,P]
+    native_lib.paint.restype = I
+    return native_lib
+
+lib = load_or_build_cpp_library(
+    "turbomole_surface",
+    "turbomole_surface.cpp",
+    prebuilt_names=_prebuilt,
+    bind_fn=_bind_turbomole_fast,
+)
 
 
 def grid_mesh(path,level):

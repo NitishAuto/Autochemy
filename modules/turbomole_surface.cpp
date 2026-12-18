@@ -4,6 +4,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+
+#ifdef _WIN32
+#define AUTOCHEMY_EXPORT __declspec(dllexport)
+#else
+#define AUTOCHEMY_EXPORT
+#endif
 using namespace std;
 struct V {
     float x,y,z;
@@ -18,7 +24,7 @@ struct Face {int a,b,c; V color;};
 struct Mesh {vector<Vertex> vertices; vector<Face> faces;};
 // Surface nets: average the isovalue intersections of each active grid cell.
 // Each crossing edge joins four neighboring cells into a quad.
-extern "C" Mesh* surface(const float* g,int nx,int ny,int nz,const float* bounds,float iso){
+extern "C" AUTOCHEMY_EXPORT Mesh* surface(const float* g,int nx,int ny,int nz,const float* bounds,float iso){
     if(nx<2||ny<2||nz<2||int64_t(nx)*ny*nz>64000000)return nullptr;
     auto mesh=new Mesh;
     try{
@@ -68,7 +74,7 @@ extern "C" Mesh* surface(const float* g,int nx,int ny,int nz,const float* bounds
         return mesh;
     }catch(...){delete mesh;return nullptr;}
 }
-extern "C" void drop_surface(Mesh* mesh){delete mesh;}
+extern "C" AUTOCHEMY_EXPORT void drop_surface(Mesh* mesh){delete mesh;}
 struct Pixel{float z=-1.e10f; V color={255,255,255};};
 static V shade(V col,V n){
     float lambert=max(0.f,n.dot({-.36f,.56f,.74f}));
@@ -119,7 +125,7 @@ static void geometry(vector<Pixel>& pixels,int w,int h,const vector<V>& pos,
         }
     }
 }
-extern "C" int molecule(const float* atoms,int na,const int* bonds,int nb,float radius,
+extern "C" AUTOCHEMY_EXPORT int molecule(const float* atoms,int na,const int* bonds,int nb,float radius,
                         int w,int h,const uint8_t* bg,uint8_t* output){
     if(w<1||h<1||w>6000||h>6000||int64_t(w)*h>12000000)return 0;
     try{
@@ -138,7 +144,7 @@ extern "C" int molecule(const float* atoms,int na,const int* bonds,int nb,float 
         return 1;
     }catch(...){return 0;}
 }
-extern "C" int paint(const Mesh* m,const float* atoms,int na,const int* bonds,int nb,const float* rot,
+extern "C" AUTOCHEMY_EXPORT int paint(const Mesh* m,const float* atoms,int na,const int* bonds,int nb,const float* rot,
                     const float* center,float scale,int w,int h,float alpha,uint8_t* output){
     if(!m||w<1||h<1||w>3000||h>3000)return 0;
     try{

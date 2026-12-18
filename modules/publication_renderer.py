@@ -310,37 +310,34 @@ _CPP_LOAD_ATTEMPTED = False
 
 
 def load_cpp_engine():
-    """Load the compiled C++17 publication_engine shared library if present."""
+    """Load (or auto-compile) the C++17 publication_engine shared library."""
     global _CPP_RENDER_FN, _CPP_LOAD_ATTEMPTED
     if _CPP_LOAD_ATTEMPTED:
         return _CPP_RENDER_FN
     _CPP_LOAD_ATTEMPTED = True
 
-    plat = sys.platform
-    if plat.startswith("linux"):
-        plat = "linux"
-    arch = (platform.machine() or "x86_64").lower()
-    ext = ".dylib" if plat == "darwin" else (".dll" if os.name == "nt" else ".so")
-    here = Path(__file__).resolve().parent
+    from modules.native_engine import _platform_info, load_or_build_cpp_library
 
-    candidates = [
-        here / f"publication_engine_{plat}_{arch}{ext}",
-        here / f"publication_engine{ext}",
-    ]
-    for path in candidates:
-        if not path.is_file():
-            continue
-        try:
-            lib = ct.CDLL(str(path))
-            fn = lib.render_scene_cpp
-            vp = ct.c_void_p
-            ci = ct.c_int
-            fn.argtypes = [vp, ci, vp, ci, vp, ci, vp, ci, ci, vp]
-            fn.restype = ci
-            _CPP_RENDER_FN = fn
-            break
-        except (OSError, AttributeError):
-            continue
+    plat, arch, ext, _abi = _platform_info()
+    prebuilt = (
+        f"publication_engine_{plat}_{arch}{ext}",
+        f"publication_engine{ext}",
+    )
+
+    def _bind(lib):
+        fn = lib.render_scene_cpp
+        vp = ct.c_void_p
+        ci = ct.c_int
+        fn.argtypes = [vp, ci, vp, ci, vp, ci, vp, ci, ci, vp]
+        fn.restype = ci
+        return fn
+
+    _CPP_RENDER_FN = load_or_build_cpp_library(
+        "publication_engine",
+        "publication_engine.cpp",
+        prebuilt_names=prebuilt,
+        bind_fn=_bind,
+    )
     return _CPP_RENDER_FN
 
 

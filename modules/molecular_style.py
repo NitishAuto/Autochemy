@@ -9,13 +9,24 @@ COLORS = {'H':'#f8fafc','C':'#a1a7ad','N':'#315efb','O':'#ff343a','S':'#ffdc2f',
           'P':'#ff912b','F':'#85e957','CL':'#39d851','BR':'#be4937','I':'#a24ade',
           'B':'#ffb3af','SI':'#eab485','FE':'#ee854e','CU':'#db934b','AU':'#ffcd25',
           'ZN':'#929cda','MG':'#73e667','NA':'#ae84fa','CA':'#74de62','K':'#9965e9'}
-try:
-    _draw = ct.CDLL(str(Path(__file__).with_name('turbomole_surface.so'))).molecule
+from modules.native_engine import _platform_info, load_or_build_cpp_library
+
+_plat, _arch, _ext, _abi = _platform_info()
+_prebuilt = (f"turbomole_surface_{_plat}_{_arch}{_ext}",) + (("turbomole_surface.so",) if _plat == "linux" else ())
+
+def _bind_molecule(native_lib):
+    fn = native_lib.molecule
     P,I = ct.c_void_p,ct.c_int
-    _draw.argtypes = [P,I,P,I,ct.c_float,I,I,P,P]
-    _draw.restype = I
-except (OSError,AttributeError):
-    _draw = None
+    fn.argtypes = [P,I,P,I,ct.c_float,I,I,P,P]
+    fn.restype = I
+    return fn
+
+_draw = load_or_build_cpp_library(
+    "turbomole_surface",
+    "turbomole_surface.cpp",
+    prebuilt_names=_prebuilt,
+    bind_fn=_bind_molecule,
+)
 
 
 @lru_cache(maxsize=256)

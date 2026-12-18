@@ -49,4 +49,5 @@ external_modules/xtb/xtb_runs/
 external_modules/xtb/crest_runs/
 AutoChemy_User_Data/hpc_known_hosts
 AutoChemy_User_Data/hpc_staging/
+AutoChemy_User_Data/native_cache/
 .aider*

@@ -1321,37 +1321,36 @@ def export_hpc_bundle(cfg: CalculationConfig, dest_dir: str | Path) -> list[str]
 
 
 def _load_orbital_cpp_lib():
-    system = platform.system().lower()
-    machine = platform.machine().lower()
-    if system == "darwin":
-        names = (
-            "orbital_surface_engine_darwin_arm64.dylib" if "arm" in machine else "orbital_surface_engine_darwin_x86_64.dylib",
-            "orbital_surface_engine.dylib",
-        )
-    elif system == "windows":
-        names = ("orbital_surface_engine.dll",)
-    else:
-        names = ("orbital_surface_engine.so",)
+    from modules.native_engine import _platform_info, load_or_build_cpp_library
 
-    mod_dir = Path(__file__).resolve().parent
-    for nm in names:
-        cand = mod_dir / nm
-        if cand.is_file():
-            try:
-                lib = ct.CDLL(str(cand))
-                P, I, F = ct.c_void_p, ct.c_int, ct.c_float
-                lib.extract_isosurface.argtypes = [P, I, I, I, P, P, F, I]
-                lib.extract_isosurface.restype = P
-                lib.drop_isosurface.argtypes = [P]
-                lib.drop_isosurface.restype = None
-                lib.render_orbital_scene.argtypes = [
-                    P, P, I, P, I, P, P, F, I, I, F, P, P, P, I, P
-                ]
-                lib.render_orbital_scene.restype = I
-                return lib
-            except OSError:
-                continue
-    return None
+    plat, arch, ext, _abi = _platform_info()
+    prebuilt: list[str] = [f"orbital_surface_engine_{plat}_{arch}{ext}"]
+    if plat == "darwin":
+        legacy = "orbital_surface_engine.dylib"
+    elif plat == "windows":
+        legacy = "orbital_surface_engine.dll"
+    else:
+        legacy = "orbital_surface_engine.so"
+    prebuilt.append(legacy)
+
+    def _bind(lib):
+        P, I, F = ct.c_void_p, ct.c_int, ct.c_float
+        lib.extract_isosurface.argtypes = [P, I, I, I, P, P, F, I]
+        lib.extract_isosurface.restype = P
+        lib.drop_isosurface.argtypes = [P]
+        lib.drop_isosurface.restype = None
+        lib.render_orbital_scene.argtypes = [
+            P, P, I, P, I, P, P, F, I, I, F, P, P, P, I, P
+        ]
+        lib.render_orbital_scene.restype = I
+        return lib
+
+    return load_or_build_cpp_library(
+        "orbital_surface_engine",
+        "orbital_surface_engine.cpp",
+        prebuilt_names=tuple(prebuilt),
+        bind_fn=_bind,
+    )
 
 
 _ORB_CPP_LIB = _load_orbital_cpp_lib()
@@ -1528,12 +1527,22 @@ class OrbitalSceneRenderer:
             return img
 
         # Pure-NumPy fallback renderer (only when C++ library unavailable or force_numpy=True)
-        img = _numpy_render_orbital(
-            grid, vis_rows, vis_bonds, rot, center, scale, rw, rh, style, pos_rgb, neg_rgb, bg_rgb
+        return _numpy_render_orbital(
+            grid,
+            vis_rows,
+            vis_bonds,
+            rot,
+            center,
+            span,
+            camera.zoom,
+            w,
+            h,
+            style,
+            pos_rgb,
+            neg_rgb,
+            bg_rgb,
+            quick=quick,
         )
-        if ss > 1:
-            img = img.resize((w, h), Image.Resampling.LANCZOS)
-        return img
 
     def render_orbital_level(
         self,
@@ -1604,83 +1613,494 @@ class OrbitalSceneRenderer:
         )
 
 
+def _shade_molecule_vec(base_rgb: np.ndarray, nx: np.ndarray, ny: np.ndarray, nz: np.ndarray) -> np.ndarray:
+    """Vectorized CYLview Pearl molecule shading matching orbital_surface_engine.cpp."""
+    key_dir = np.array([-0.40, 0.54, 0.74], dtype=np.float32)
+    key_dir /= np.linalg.norm(key_dir)
+    fill_dir = np.array([0.72, -0.32, 0.52], dtype=np.float32)
+    fill_dir /= np.linalg.norm(fill_dir)
+    half_dir = np.array([-0.22, 0.30, 0.928], dtype=np.float32)
+    half_dir /= np.linalg.norm(half_dir)
+
+    diff_key = np.maximum(0.0, nx * key_dir[0] + ny * key_dir[1] + nz * key_dir[2])
+    diff_fill = np.maximum(0.0, nx * fill_dir[0] + ny * fill_dir[1] + nz * fill_dir[2])
+    spec = np.maximum(0.0, nx * half_dir[0] + ny * half_dir[1] + nz * half_dir[2])
+    spec32 = spec ** 32
+
+    rim = 1.0 - np.maximum(0.0, nz)
+    light = (0.54 + 0.52 * diff_key + 0.17 * diff_fill) * (1.0 - 0.32 * rim * rim)
+    shaded = (
+        base_rgb * light[..., None]
+        + (102.0 * spec32)[..., None]
+        + np.array([12.0, 16.0, 22.0], dtype=np.float32) * (diff_fill * rim)[..., None]
+    )
+    return np.clip(shaded, 0.0, 255.0)
+
+
+def _shade_lobe_vec(base_rgb: np.ndarray, nx: np.ndarray, ny: np.ndarray, nz: np.ndarray) -> np.ndarray:
+    """Vectorized glossy Fresnel lobe shading matching orbital_surface_engine.cpp."""
+    flip = np.where(nz < 0.0, np.float32(-1.0), np.float32(1.0))
+    nx = nx * flip
+    ny = ny * flip
+    nz = nz * flip
+
+    key_dir = np.array([-0.38, 0.55, 0.74], dtype=np.float32)
+    key_dir /= np.linalg.norm(key_dir)
+    fill_dir = np.array([0.62, -0.38, 0.60], dtype=np.float32)
+    fill_dir /= np.linalg.norm(fill_dir)
+    half_dir = np.array([-0.20, 0.30, 0.933], dtype=np.float32)
+    half_dir /= np.linalg.norm(half_dir)
+
+    key = np.maximum(0.0, nx * key_dir[0] + ny * key_dir[1] + nz * key_dir[2])
+    fill = np.maximum(0.0, nx * fill_dir[0] + ny * fill_dir[1] + nz * fill_dir[2])
+    sp = np.maximum(0.0, nx * half_dir[0] + ny * half_dir[1] + nz * half_dir[2])
+    sp24 = sp ** 24
+
+    fresnel = 1.0 - np.maximum(0.0, nz)
+    f2 = fresnel * fresnel
+    shaded = (
+        base_rgb * (0.48 + 0.48 * key + 0.16 * fill)[..., None]
+        + np.array([255.0, 255.0, 255.0], dtype=np.float32) * (0.28 * sp24)[..., None]
+        + base_rgb * (0.12 * f2)[..., None]
+        + np.array([245.0, 248.0, 255.0], dtype=np.float32) * (0.08 * f2 * fresnel)[..., None]
+    )
+    return np.clip(shaded, 0.0, 255.0)
+
+
+def _trilinear_sample(flat: np.ndarray, nx: int, ny: int, nz: int, pts_ijk: np.ndarray) -> np.ndarray:
+    px = np.clip(pts_ijk[:, 0], 0.0, nx - 1.0001)
+    py = np.clip(pts_ijk[:, 1], 0.0, ny - 1.0001)
+    pz = np.clip(pts_ijk[:, 2], 0.0, nz - 1.0001)
+    i0 = px.astype(np.int32)
+    j0 = py.astype(np.int32)
+    k0 = pz.astype(np.int32)
+    fx = px - i0
+    fy = py - j0
+    fz = pz - k0
+    sy = ny * nz
+    sz = nz
+    base = i0 * sy + j0 * sz + k0
+    c00 = flat[base] * (1.0 - fx) + flat[base + sy] * fx
+    c10 = flat[base + sz] * (1.0 - fx) + flat[base + sy + sz] * fx
+    c01 = flat[base + 1] * (1.0 - fx) + flat[base + sy + 1] * fx
+    c11 = flat[base + sz + 1] * (1.0 - fx) + flat[base + sy + sz + 1] * fx
+    return (c00 * (1.0 - fy) + c10 * fy) * (1.0 - fz) + (c01 * (1.0 - fy) + c11 * fy) * fz
+
+
 def _numpy_render_orbital(
     grid: OrbitalGrid,
     rows: list[tuple[str, float, float, float]],
     bonds: list[tuple[int, int, int]],
     rot: np.ndarray,
     center: np.ndarray,
-    scale: float,
+    span: float,
+    zoom: float,
     w: int,
     h: int,
     style: OrbitalRenderStyle,
     pos_rgb: np.ndarray,
     neg_rgb: np.ndarray,
     bg_rgb: np.ndarray,
+    *,
+    quick: bool = False,
 ) -> Image.Image:
-    """Clean NumPy fallback rendering ball-and-stick + projected +/- lobe points."""
-    base_rgba = (0, 0, 0, 0) if style.transparent_bg else (int(bg_rgb[0]), int(bg_rgb[1]), int(bg_rgb[2]), 255)
-    img = Image.new("RGBA", (w, h), base_rgba)
-    draw = ImageDraw.Draw(img, "RGBA")
+    """Vectorized 3D ray-marched orbital + shaded ball-and-stick fallback renderer."""
+    # Scale internal render size for responsive drags and fast high-DPI exports
+    if quick:
+        tw = max(80, int(round(w * 0.55)))
+        th = max(80, int(round(h * 0.55)))
+    elif max(w, h) > 960:
+        cap = 960.0 / float(max(w, h))
+        tw = max(80, int(round(w * cap)))
+        th = max(80, int(round(h * cap)))
+    else:
+        tw, th = w, h
 
-    def _proj(pts: np.ndarray) -> np.ndarray:
-        p = (pts - center) @ rot.T * scale
-        return np.column_stack([w * 0.5 + p[:, 0], h * 0.5 - p[:, 1], p[:, 2]])
+    scale = (min(tw, th) / max(1.0, span)) * max(0.25, float(zoom))
+    mol_z = np.full((th, tw), -1.0e10, dtype=np.float32)
+    mol_rgb = np.zeros((th, tw, 3), dtype=np.float32)
 
-    # Collect molecule primitives + above-iso grid voxels sorted back-to-front
-    draw_items: list[tuple[float, str, tuple]] = []
-    if rows:
-        m_pts = _proj(np.array([[r[1], r[2], r[3]] for r in rows], dtype=np.float32))
-        for b_item in bonds:
-            a, b = b_item[0], b_item[1]
-            zm = float(0.5 * (m_pts[a, 2] + m_pts[b, 2]))
-            draw_items.append((zm, "bond", (m_pts[a], m_pts[b])))
-        atom_scale = max(0.4, min(2.5, float(getattr(style, "atom_scale", 1.15))))
-        for i, (el, *_xyz) in enumerate(rows):
-            rad = max(2.0, (DISPLAY_RADII.get(el.upper(), 9.6) / 28.0) * atom_scale * scale)
-            col = ImageColor.getrgb(CYLVIEW_ELEMENT_COLORS.get(el.upper(), "#ba95de"))
-            draw_items.append((float(m_pts[i, 2]), "atom", (m_pts[i], rad, col)))
-
-    # Stride voxel cloud for fast crisp fallback rendering
-    nx, ny, nz = grid.shape
-    step = max(1, int(max(nx, ny, nz) // 24))
-    sub = grid.data[::step, ::step, ::step]
-    iso = float(max(1e-4, abs(style.isovalue)))
-    mask = np.abs(sub) >= iso
-    if np.any(mask):
-        ii, jj, kk = np.nonzero(mask)
-        vals = sub[ii, jj, kk]
-        ijk = np.column_stack([ii * step, jj * step, kk * step]).astype(np.float32)
-        world = grid.origin + ijk @ grid.axes
-        v_pts = _proj(world)
-        vox_r = max(2.5, float(np.linalg.norm(grid.axes[0])) * step * scale * 0.72)
-        a_byte = int(max(30, min(220, style.opacity * 170)))
-        for k_idx in range(len(vals)):
-            col = pos_rgb if vals[k_idx] > 0 else neg_rgb
-            draw_items.append(
-                (float(v_pts[k_idx, 2]), "lobe", (float(v_pts[k_idx, 0]), float(v_pts[k_idx, 1]), vox_r, col, a_byte))
-            )
-
-    draw_items.sort(key=lambda item: item[0])
-    for _z, kind, payload in draw_items:
-        if kind == "bond":
-            pa, pb = payload
-            bw = max(1, int(round(0.22 * scale)))
-            draw.line((pa[0], pa[1], pb[0], pb[1]), fill=(185, 192, 202, 255), width=bw)
-        elif kind == "atom":
-            pt, rad, col = payload
-            draw.ellipse(
-                (pt[0] - rad, pt[1] - rad, pt[0] + rad, pt[1] + rad),
-                fill=(col[0], col[1], col[2], 255),
-                outline=(50, 58, 68, 255),
-                width=max(1, int(round(rad * 0.12))),
-            )
+    def _draw_capsule(pa: np.ndarray, pb: np.ndarray, r: float, c1: np.ndarray, c2: np.ndarray) -> None:
+        if not (r > 0.0):
+            return
+        d = pb - pa
+        dxy2 = max(1.0e-8, float(d[0] * d[0] + d[1] * d[1]))
+        x0 = max(0, int(math.floor(min(float(pa[0]), float(pb[0])) - r - 1.0)))
+        x1 = min(tw - 1, int(math.ceil(max(float(pa[0]), float(pb[0])) + r + 1.0)))
+        y0 = max(0, int(math.floor(min(float(pa[1]), float(pb[1])) - r - 1.0)))
+        y1 = min(th - 1, int(math.ceil(max(float(pa[1]), float(pb[1])) + r + 1.0)))
+        if x1 < x0 or y1 < y0:
+            return
+        xs = np.arange(x0, x1 + 1, dtype=np.float32)[None, :]
+        ys = np.arange(y0, y1 + 1, dtype=np.float32)[:, None]
+        if float(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) < 1.0e-8:
+            dx = xs - pa[0]
+            dy = pa[1] - ys
+            z2 = r * r - dx * dx - dy * dy
+            hit = z2 >= 0.0
+            if not np.any(hit):
+                return
+            z = np.sqrt(np.maximum(0.0, z2))
+            z_hit = pa[2] + z
+            t_val = np.zeros_like(z)
+            dx = np.broadcast_to(dx, z.shape)
+            dy = np.broadcast_to(dy, z.shape)
         else:
-            px, py, vr, col, a_byte = payload
-            draw.ellipse(
-                (px - vr, py - vr, px + vr, py + vr),
-                fill=(int(col[0]), int(col[1]), int(col[2]), a_byte),
-            )
+            t_val = np.clip(((xs - pa[0]) * d[0] + (ys - pa[1]) * d[1]) / dxy2, 0.0, 1.0)
+            px = pa[0] + d[0] * t_val
+            py = pa[1] + d[1] * t_val
+            pz = pa[2] + d[2] * t_val
+            dx = xs - px
+            dy = py - ys
+            z2 = r * r - dx * dx - dy * dy
+            hit = z2 >= 0.0
+            if not np.any(hit):
+                return
+            z = np.sqrt(np.maximum(0.0, z2))
+            z_hit = pz + z
+
+        sub_z = mol_z[y0 : y1 + 1, x0 : x1 + 1]
+        upd = hit & (z_hit > sub_z)
+        if not np.any(upd):
+            return
+        inv_r = np.float32(1.0 / r)
+        uy, ux = np.nonzero(upd)
+        nx_u = dx[uy, ux] * inv_r
+        ny_u = dy[uy, ux] * inv_r
+        nz_u = z[uy, ux] * inv_r
+        t_u = t_val[uy, ux]
+        base_u = np.where((t_u < 0.5)[:, None], c1, c2).astype(np.float32)
+        shaded_u = _shade_molecule_vec(base_u, nx_u, ny_u, nz_u)
+        sub_z[uy, ux] = z_hit[uy, ux]
+        mol_rgb[y0 : y1 + 1, x0 : x1 + 1][uy, ux] = shaded_u
+
+    # 1. Vectorized 3D shaded ball-and-stick molecule pass
+    if rows:
+        pts_world = np.array([[r[1], r[2], r[3]] for r in rows], dtype=np.float32)
+        p_cam = (pts_world - center) @ rot.T * scale
+        proj_pos = np.column_stack([tw * 0.5 + p_cam[:, 0], th * 0.5 - p_cam[:, 1], p_cam[:, 2]]).astype(np.float32)
+        atom_scale = max(0.4, min(2.5, float(getattr(style, "atom_scale", 1.15))))
+        atom_cols = [
+            np.array(ImageColor.getrgb(CYLVIEW_ELEMENT_COLORS.get(el.upper(), "#ba95de")), dtype=np.float32)
+            for el, *_xyz in rows
+        ]
+        for i, (el, *_xyz) in enumerate(rows):
+            rad_px = (DISPLAY_RADII.get(el.upper(), 9.6) / 28.0) * atom_scale * scale
+            _draw_capsule(proj_pos[i], proj_pos[i], rad_px, atom_cols[i], atom_cols[i])
+
+        base_bond_rad = 0.135 * scale
+        metallic_silver = np.array([194.0, 200.0, 208.0], dtype=np.float32)
+        for b_item in bonds:
+            i, j = int(b_item[0]), int(b_item[1])
+            order = max(1, min(3, int(b_item[2]) if len(b_item) > 2 else 1))
+            if i < 0 or j < 0 or i >= len(rows) or j >= len(rows):
+                continue
+            c1 = atom_cols[i] * 0.18 + metallic_silver * 0.82
+            c2 = atom_cols[j] * 0.18 + metallic_silver * 0.82
+            pa, pb = proj_pos[i], proj_pos[j]
+            if order == 1:
+                _draw_capsule(pa, pb, base_bond_rad, c1, c2)
+            else:
+                rad = base_bond_rad * (0.62 if order == 2 else 0.48)
+                d = pb - pa
+                perp_raw = np.array([-d[1], d[0], 0.0], dtype=np.float32)
+                plen = float(np.linalg.norm(perp_raw))
+                perp = (perp_raw / max(1.0e-6, plen)) * (2.35 * rad)
+                for q in range(order):
+                    off = perp * (float(q) - 0.5 * float(order - 1))
+                    _draw_capsule(pa + off, pb + off, rad, c1, c2)
+
+        # Crisp silhouette / depth-jump outline matching orbital_surface_engine.cpp
+        has_mol_mask = mol_z > -1.0e9
+        if np.any(has_mol_mask):
+            pad_z = np.pad(mol_z, 1, mode="constant", constant_values=-1.0e10)
+            nbrs = np.stack([pad_z[1:-1, :-2], pad_z[1:-1, 2:], pad_z[:-2, 1:-1], pad_z[2:, 1:-1]], axis=0)
+            bg_nbr = np.any(nbrs < -1.0e9, axis=0)
+            max_dz = np.max(nbrs - mol_z[None, :, :], axis=0)
+            edge = has_mol_mask & (bg_nbr | (max_dz > 0.32 * scale))
+            mol_rgb[edge] = mol_rgb[edge] * 0.64 + np.array([24.0, 30.0, 40.0], dtype=np.float32) * 0.36
+
+    # 2. Vectorized trilinear ray-marched orbital isosurface pass (front + opposite-sign back lobe)
+    orb_z1 = np.full((th, tw), -1.0e10, dtype=np.float32)
+    orb_col1 = np.zeros((th, tw, 3), dtype=np.float32)
+    orb_s1 = np.zeros((th, tw), dtype=np.int8)
+    orb_ndv1 = np.ones((th, tw), dtype=np.float32)
+
+    orb_z2 = np.full((th, tw), -1.0e10, dtype=np.float32)
+    orb_col2 = np.zeros((th, tw, 3), dtype=np.float32)
+    orb_s2 = np.zeros((th, tw), dtype=np.int8)
+    orb_ndv2 = np.ones((th, tw), dtype=np.float32)
+
+    data = np.ascontiguousarray(grid.data, dtype=np.float32)
+    if not np.all(np.isfinite(data)):
+        data = np.nan_to_num(data, nan=0.0, posinf=0.0, neginf=0.0)
+    nx, ny, nz = data.shape
+    iso = float(max(1.0e-4, abs(style.isovalue)))
+
+    inv_axes: Optional[np.ndarray] = None
+    try:
+        inv_axes = np.linalg.inv(grid.axes.astype(np.float64)).astype(np.float32)
+    except np.linalg.LinAlgError:
+        inv_axes = None
+
+    act_mask = np.abs(data) >= (iso * 0.85)
+    if inv_axes is not None and min(nx, ny, nz) >= 2 and np.any(act_mask):
+        ai, aj, ak = np.nonzero(act_mask)
+        bmin = np.array([max(0, int(ai.min()) - 1), max(0, int(aj.min()) - 1), max(0, int(ak.min()) - 1)], dtype=np.float32)
+        bmax = np.array(
+            [min(nx - 1.001, int(ai.max()) + 1), min(ny - 1.001, int(aj.max()) + 1), min(nz - 1.001, int(ak.max()) + 1)],
+            dtype=np.float32,
+        )
+
+        # World = center + cam @ rot  =>  ijk = (center - origin) @ inv_axes + cam @ (rot @ inv_axes)
+        M = (rot @ inv_axes).astype(np.float32)
+        base_ijk = ((center - grid.origin) @ inv_axes).astype(np.float32)
+
+        corners_ijk = np.array(
+            [[i, j, k] for i in (bmin[0], bmax[0]) for j in (bmin[1], bmax[1]) for k in (bmin[2], bmax[2])],
+            dtype=np.float32,
+        )
+        corners_world = grid.origin + corners_ijk @ grid.axes
+        corners_cam = (corners_world - center) @ rot.T
+        px_c = tw * 0.5 + corners_cam[:, 0] * scale
+        py_c = th * 0.5 - corners_cam[:, 1] * scale
+        x0 = max(0, int(math.floor(float(px_c.min()))))
+        x1 = min(tw, int(math.ceil(float(px_c.max()))) + 1)
+        y0 = max(0, int(math.floor(float(py_c.min()))))
+        y1 = min(th, int(math.ceil(float(py_c.max()))) + 1)
+        z_front = float(corners_cam[:, 2].max())
+        z_back = float(corners_cam[:, 2].min())
+
+        if x1 > x0 and y1 > y0 and z_front > z_back:
+            xs = (np.arange(x0, x1, dtype=np.float32) - tw * 0.5) / scale
+            ys = (th * 0.5 - np.arange(y0, y1, dtype=np.float32)) / scale
+            X, Y = np.meshgrid(xs, ys)
+            orig = (base_ijk + z_front * M[2]) + X[..., None] * M[0] + Y[..., None] * M[1]
+            d = (-M[2]).astype(np.float32)
+
+            t_min = np.zeros(X.shape, dtype=np.float32)
+            t_max = np.full(X.shape, z_front - z_back, dtype=np.float32)
+            for ax in range(3):
+                da = float(d[ax])
+                if abs(da) < 1.0e-7:
+                    bad = (orig[..., ax] < bmin[ax]) | (orig[..., ax] > bmax[ax])
+                    t_max[bad] = -1.0
+                else:
+                    t1 = (bmin[ax] - orig[..., ax]) / da
+                    t2 = (bmax[ax] - orig[..., ax]) / da
+                    t_min = np.maximum(t_min, np.minimum(t1, t2))
+                    t_max = np.minimum(t_max, np.maximum(t1, t2))
+
+            valid = t_max > t_min
+            vy_loc, vx_loc = np.nonzero(valid)
+            if vy_loc.size > 0:
+                py_idx = vy_loc + y0
+                px_idx = vx_loc + x0
+                mol_z_ray = mol_z[py_idx, px_idx]
+
+                orig_v = orig[vy_loc, vx_loc]
+                tmin_v = t_min[vy_loc, vx_loc]
+                tmax_v = t_max[vy_loc, vx_loc]
+                vox_per_unit = float(np.linalg.norm(d))
+                max_vox_len = float((tmax_v - tmin_v).max()) * vox_per_unit
+                if quick:
+                    n_steps = max(16, min(40, int(math.ceil(max_vox_len / 0.75))))
+                else:
+                    n_steps = max(18, min(64, int(math.ceil(max_vox_len / 0.55))))
+                dt = (tmax_v - tmin_v) / float(n_steps)
+
+                n_rays = vy_loc.size
+                flat = data.ravel()
+                sy, sz = ny * nz, nz
+
+                hit1 = np.zeros(n_rays, dtype=bool)
+                t_prev1 = np.zeros(n_rays, dtype=np.float32)
+                t_hit1 = np.zeros(n_rays, dtype=np.float32)
+                s_hit1 = np.zeros(n_rays, dtype=np.int8)
+
+                hit2 = np.zeros(n_rays, dtype=bool)
+                t_prev2 = np.zeros(n_rays, dtype=np.float32)
+                t_hit2 = np.zeros(n_rays, dtype=np.float32)
+                s_hit2 = np.zeros(n_rays, dtype=np.int8)
+
+                idx_act = np.arange(n_rays, dtype=np.int32)
+                t_cur = tmin_v.copy()
+                p_cur = orig_v + t_cur[:, None] * d
+                dp = dt[:, None] * d
+
+                for _step in range(n_steps + 1):
+                    if idx_act.size == 0:
+                        break
+                    z_cur_px = (z_front - t_cur) * scale
+                    in_front_mol = z_cur_px > mol_z_ray[idx_act]
+                    if not np.any(in_front_mol):
+                        break
+                    if not np.all(in_front_mol):
+                        idx_act = idx_act[in_front_mol]
+                        t_cur = t_cur[in_front_mol]
+                        p_cur = p_cur[in_front_mol]
+                        dp = dp[in_front_mol]
+
+                    ii = np.clip(np.rint(p_cur[:, 0]).astype(np.int32), 0, nx - 1)
+                    jj = np.clip(np.rint(p_cur[:, 1]).astype(np.int32), 0, ny - 1)
+                    kk = np.clip(np.rint(p_cur[:, 2]).astype(np.int32), 0, nz - 1)
+                    val = flat[ii * sy + jj * sz + kk]
+
+                    h1_now = hit1[idx_act]
+                    new_h1 = (~h1_now) & ((val >= iso) | (val <= -iso))
+                    if np.any(new_h1):
+                        hi_idx = idx_act[new_h1]
+                        hit1[hi_idx] = True
+                        t_hit1[hi_idx] = t_cur[new_h1]
+                        t_prev1[hi_idx] = np.maximum(tmin_v[hi_idx], t_cur[new_h1] - dt[hi_idx])
+                        s_hit1[hi_idx] = np.where(val[new_h1] >= 0.0, 1, -1).astype(np.int8)
+
+                    # Once first lobe hit, keep marching only to find an opposite-sign lobe
+                    need_h2 = h1_now & ((val * (-s_hit1[idx_act].astype(np.float32))) >= iso)
+                    keep = np.ones(idx_act.size, dtype=bool)
+                    if np.any(need_h2):
+                        hi2_idx = idx_act[need_h2]
+                        hit2[hi2_idx] = True
+                        t_hit2[hi2_idx] = t_cur[need_h2]
+                        t_prev2[hi2_idx] = np.maximum(tmin_v[hi2_idx], t_cur[need_h2] - dt[hi2_idx])
+                        s_hit2[hi2_idx] = (-s_hit1[hi2_idx]).astype(np.int8)
+                        keep[need_h2] = False
+
+                    if not np.all(keep):
+                        idx_act = idx_act[keep]
+                        t_cur = t_cur[keep]
+                        p_cur = p_cur[keep]
+                        dp = dp[keep]
+
+                    t_cur += dt[idx_act]
+                    p_cur += dp
+
+                def _resolve_hits(h_mask: np.ndarray, t_prev: np.ndarray, t_hit: np.ndarray, s_hit: np.ndarray,
+                                  out_z: np.ndarray, out_col: np.ndarray, out_s: np.ndarray, out_ndv: np.ndarray) -> None:
+                    h_all = np.flatnonzero(h_mask)
+                    if h_all.size == 0:
+                        return
+                    lo = t_prev[h_all]
+                    hi = t_hit[h_all]
+                    sgn_i8 = s_hit[h_all]
+                    sgn_f = sgn_i8.astype(np.float32)
+                    o_h = orig_v[h_all]
+                    for _ in range(4):
+                        mid = 0.5 * (lo + hi)
+                        vm = _trilinear_sample(flat, nx, ny, nz, o_h + mid[:, None] * d) * sgn_f
+                        inside = vm >= iso
+                        hi = np.where(inside, mid, hi)
+                        lo = np.where(inside, lo, mid)
+
+                    z_px = (z_front - hi) * scale
+                    vis = z_px > mol_z_ray[h_all]
+                    if not np.any(vis):
+                        return
+                    h_all = h_all[vis]
+                    hi = hi[vis]
+                    z_px = z_px[vis]
+                    sgn_i8 = sgn_i8[vis]
+                    sgn_f = sgn_f[vis]
+                    p_hit = orig_v[h_all] + hi[:, None] * d
+
+                    eps = np.float32(0.45)
+                    gx = (
+                        _trilinear_sample(flat, nx, ny, nz, p_hit + np.array([eps, 0.0, 0.0], dtype=np.float32))
+                        - _trilinear_sample(flat, nx, ny, nz, p_hit - np.array([eps, 0.0, 0.0], dtype=np.float32))
+                    )
+                    gy = (
+                        _trilinear_sample(flat, nx, ny, nz, p_hit + np.array([0.0, eps, 0.0], dtype=np.float32))
+                        - _trilinear_sample(flat, nx, ny, nz, p_hit - np.array([0.0, eps, 0.0], dtype=np.float32))
+                    )
+                    gz = (
+                        _trilinear_sample(flat, nx, ny, nz, p_hit + np.array([0.0, 0.0, eps], dtype=np.float32))
+                        - _trilinear_sample(flat, nx, ny, nz, p_hit - np.array([0.0, 0.0, eps], dtype=np.float32))
+                    )
+                    g_ijk = np.column_stack([gx, gy, gz]).astype(np.float32)
+                    g_world = g_ijk @ inv_axes.T
+                    n_world = -sgn_f[:, None] * g_world
+                    n_cam = n_world @ rot.T
+                    norms = np.linalg.norm(n_cam, axis=1, keepdims=True)
+                    bad_n = norms[:, 0] < 1.0e-8
+                    n_cam = np.where(bad_n[:, None], np.array([[0.0, 0.0, 1.0]], dtype=np.float32), n_cam / np.maximum(norms, 1.0e-8))
+                    flip = n_cam[:, 2] < 0.0
+                    n_cam = np.where(flip[:, None], -n_cam, n_cam)
+
+                    base_c = np.where((sgn_i8 > 0)[:, None], pos_rgb, neg_rgb).astype(np.float32)
+                    shaded_c = _shade_lobe_vec(base_c, n_cam[:, 0], n_cam[:, 1], n_cam[:, 2])
+                    ndv = np.clip(np.abs(n_cam[:, 2]), 0.0, 1.0)
+
+                    gy_i = py_idx[h_all]
+                    gx_i = px_idx[h_all]
+                    out_z[gy_i, gx_i] = z_px
+                    out_col[gy_i, gx_i] = shaded_c
+                    out_s[gy_i, gx_i] = sgn_i8
+                    out_ndv[gy_i, gx_i] = ndv
+
+                _resolve_hits(hit1, t_prev1, t_hit1, s_hit1, orb_z1, orb_col1, orb_s1, orb_ndv1)
+                _resolve_hits(hit2, t_prev2, t_hit2, s_hit2, orb_z2, orb_col2, orb_s2, orb_ndv2)
+
+    # 3. Exact straight-alpha compositing matching orbital_surface_engine.cpp
+    a_orb = float(np.clip(style.opacity, 0.02, 1.0))
+    has_mol = mol_z > -1.0e9
+    has_o1 = (orb_s1 != 0) & (orb_z1 > mol_z)
+    has_o2 = (orb_s2 != 0) & (orb_z2 > mol_z)
+
+    a1 = np.where(has_o1, np.clip(a_orb * (0.56 + 0.44 * ((1.0 - orb_ndv1) ** 1.6)), 0.02, 0.96), 0.0).astype(np.float32)
+    a2 = np.where(has_o2, np.clip(a_orb * 0.55 * (0.56 + 0.44 * ((1.0 - orb_ndv2) ** 1.6)), 0.02, 0.96), 0.0).astype(np.float32)
+
+    rgba = np.zeros((th, tw, 4), dtype=np.uint8)
+    if style.transparent_bg:
+        rgb = np.zeros((th, tw, 3), dtype=np.float32)
+        out_a = np.zeros((th, tw), dtype=np.float32)
+
+        if np.any(has_mol):
+            m_rgb = mol_rgb.copy()
+            m2 = has_mol & has_o2
+            if np.any(m2):
+                f2 = (a2[m2] * 0.85)[:, None]
+                m_rgb[m2] = m_rgb[m2] * (1.0 - f2) + orb_col2[m2] * f2
+            m1 = has_mol & has_o1
+            if np.any(m1):
+                f1 = a1[m1][:, None]
+                m_rgb[m1] = m_rgb[m1] * (1.0 - f1) + orb_col1[m1] * f1
+            rgb[has_mol] = m_rgb[has_mol]
+            out_a[has_mol] = 1.0
+
+        only_o = (~has_mol) & (has_o1 | has_o2)
+        both_o = only_o & has_o1 & has_o2
+        if np.any(both_o):
+            comb_a = a1[both_o] + a2[both_o] * (1.0 - a1[both_o])
+            rgb[both_o] = (
+                orb_col1[both_o] * a1[both_o][:, None]
+                + orb_col2[both_o] * (a2[both_o] * (1.0 - a1[both_o]))[:, None]
+            ) / np.maximum(1.0e-5, comb_a)[:, None]
+            out_a[both_o] = comb_a
+        one_o1 = only_o & has_o1 & (~has_o2)
+        if np.any(one_o1):
+            rgb[one_o1] = orb_col1[one_o1]
+            out_a[one_o1] = a1[one_o1]
+        one_o2 = only_o & has_o2 & (~has_o1)
+        if np.any(one_o2):
+            rgb[one_o2] = orb_col2[one_o2]
+            out_a[one_o2] = a2[one_o2]
+
+        rgba[..., :3] = np.rint(np.clip(rgb, 0.0, 255.0)).astype(np.uint8)
+        rgba[..., 3] = np.rint(np.clip(out_a * 255.0, 0.0, 255.0)).astype(np.uint8)
+    else:
+        rgb = np.where(has_mol[..., None], mol_rgb, bg_rgb[None, None, :]).astype(np.float32)
+        if np.any(has_o2):
+            f2 = a2[has_o2][:, None]
+            rgb[has_o2] = rgb[has_o2] * (1.0 - f2) + orb_col2[has_o2] * f2
+        if np.any(has_o1):
+            f1 = a1[has_o1][:, None]
+            rgb[has_o1] = rgb[has_o1] * (1.0 - f1) + orb_col1[has_o1] * f1
+        rgba[..., :3] = np.rint(np.clip(rgb, 0.0, 255.0)).astype(np.uint8)
+        rgba[..., 3] = 255
+
+    img = Image.fromarray(rgba, mode="RGBA")
+    if (tw, th) != (w, h):
+        img = img.resize((w, h), Image.Resampling.BILINEAR if quick else Image.Resampling.LANCZOS)
     return img
 
 

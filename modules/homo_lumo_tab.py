@@ -69,6 +69,22 @@ _METHODS_MODE_LABEL_TO_KEY = {
     "Supporting Information (SI)": "si",
     "Figure Caption": "caption",
 }
+_IS_SSH_SESSION = bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT"))
+
+
+def _to_tk_photo(img: Image.Image, bg_hex: str, master) -> ImageTk.PhotoImage:
+    """Convert PIL images to opaque RGB before sending to Tk (saves X11/SSH bandwidth)."""
+    if img.mode == "RGBA":
+        a_min, _a_max = img.getextrema()[3]
+        if a_min < 255:
+            backdrop = Image.new("RGBA", img.size, bg_hex)
+            backdrop.alpha_composite(img)
+            img = backdrop.convert("RGB")
+        else:
+            img = img.convert("RGB")
+    elif img.mode != "RGB":
+        img = img.convert("RGB")
+    return ImageTk.PhotoImage(img, master=master)
 
 
 class HomoLumoStudioPanel:
@@ -1196,7 +1212,7 @@ class HomoLumoStudioPanel:
             dark_mode=dark,
         )
         self._diagram_meta = meta
-        self._diagram_photo = ImageTk.PhotoImage(img, master=c)
+        self._diagram_photo = _to_tk_photo(img, "#131922" if dark else "#ffffff", c)
         c.delete("all")
         c.create_image(w // 2, h // 2, image=self._diagram_photo)
 
@@ -1244,7 +1260,7 @@ class HomoLumoStudioPanel:
                 supersample=1 if quick else 2,
             )
             if img is not None:
-                photo = ImageTk.PhotoImage(img, master=c)
+                photo = _to_tk_photo(img, render_style.bg_color, c)
                 self._box_photos[box_idx] = photo
                 c.create_image(w // 2, h // 2, image=photo)
             return
@@ -1282,7 +1298,7 @@ class HomoLumoStudioPanel:
                 if not self.parent.winfo_exists() or self._box_render_gen[box_idx] != gen_id or im is None:
                     return
                 c.delete("all")
-                photo = ImageTk.PhotoImage(im, master=c)
+                photo = _to_tk_photo(im, render_style.bg_color, c)
                 self._box_photos[box_idx] = photo
                 c.create_image(w // 2, h // 2, image=photo)
 
@@ -1354,7 +1370,7 @@ class HomoLumoStudioPanel:
                 cam.ry = (st["ry"] + dx * 0.65) % 360.0
 
         if self._fast_job is None:
-            self._fast_job = self.parent.after(12, self._draw_fast_drag)
+            self._fast_job = self.parent.after(45 if _IS_SSH_SESSION else 12, self._draw_fast_drag)
 
     def _draw_fast_drag(self) -> None:
         self._fast_job = None
@@ -1491,7 +1507,7 @@ class HomoLumoStudioPanel:
                 self._register_popup(win)
                 disp = img.copy()
                 disp.thumbnail((1080, 720), Image.Resampling.LANCZOS)
-                photo = ImageTk.PhotoImage(disp, master=win)
+                photo = _to_tk_photo(disp, style_hd.bg_color, win)
                 lbl = ttk.Label(win, image=photo)
                 lbl._photo_ref = photo
                 lbl.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)

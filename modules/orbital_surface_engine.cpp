@@ -8,6 +8,12 @@
 #include <cstdint>
 #include <vector>
 
+#ifdef _WIN32
+#define AUTOCHEMY_EXPORT __declspec(dllexport)
+#else
+#define AUTOCHEMY_EXPORT
+#endif
+
 namespace {
 
 struct Vec3 {
@@ -242,7 +248,7 @@ struct OrbMesh {
     std::vector<Tri> tris;
 };
 
-extern "C" OrbMesh* extract_isosurface(
+extern "C" AUTOCHEMY_EXPORT OrbMesh* extract_isosurface(
     const float* grid,
     int nx,
     int ny,
@@ -420,11 +426,11 @@ extern "C" OrbMesh* extract_isosurface(
     }
 }
 
-extern "C" void drop_isosurface(OrbMesh* mesh) {
+extern "C" AUTOCHEMY_EXPORT void drop_isosurface(OrbMesh* mesh) {
     delete mesh;
 }
 
-extern "C" int render_orbital_scene(
+extern "C" AUTOCHEMY_EXPORT int render_orbital_scene(
     const OrbMesh* mesh,
     const float* atoms,
     int na,

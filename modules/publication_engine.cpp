@@ -14,6 +14,12 @@
 #include <cstdint>
 #include <vector>
 
+#ifdef _WIN32
+#define AUTOCHEMY_EXPORT __declspec(dllexport)
+#else
+#define AUTOCHEMY_EXPORT
+#endif
+
 namespace {
 
 struct PixelG {
@@ -314,7 +320,7 @@ void shade_pass(
 
 }  // namespace
 
-extern "C" int render_scene_cpp(
+extern "C" AUTOCHEMY_EXPORT int render_scene_cpp(
     const float* spheres,
     int n_spheres,
     const float* capsules,
