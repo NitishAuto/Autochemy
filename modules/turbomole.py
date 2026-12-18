@@ -123,7 +123,7 @@ class TurbomoleModule(BaseModule):
         self.issues = []
 
     def get_name(self):
-        return 'TURBOMOLE'
+        return 'Excited State'
 
     @property
     def run(self):
@@ -155,7 +155,7 @@ class TurbomoleModule(BaseModule):
         frame.rowconfigure(3, weight=1)
         top = ttk.Frame(frame)
         top.grid(row=0,column=0,sticky='ew')
-        ttk.Label(top, text='TURBOMOLE',font=('TkDefaultFont',13,'bold')).pack(side='left',padx=(0,12))
+        ttk.Label(top, text='Excited State',font=('TkDefaultFont',13,'bold')).pack(side='left',padx=(0,12))
         self.load_buttons = []
         for label, func in [('Open run…',self.open_run), ('Open file…',self.results.open), ('Scan project…',self.scan_project),
                             ('Reload',self.reload)]:

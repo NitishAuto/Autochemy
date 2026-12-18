@@ -115,7 +115,7 @@ class ORCASoftwareSuite:
         "Input Creator",
         "Output Viewer",
         "Orbitals",
-        "TURBOMOLE",
+        "Excited State",
         "PES Plot",
         "Publication Studio",
         "DIA",
@@ -554,9 +554,9 @@ class ORCASoftwareSuite:
 
         try:
             from modules.turbomole import TurbomoleModule
-            module_classes.append((TurbomoleModule, "TURBOMOLE"))
+            module_classes.append((TurbomoleModule, "Excited State"))
         except Exception as exc:
-            msg = f"Skipping module TURBOMOLE: {exc}"
+            msg = f"Skipping module Excited State: {exc}"
             print(msg)
             skipped_modules.append(msg)
 
@@ -642,9 +642,9 @@ class ORCASoftwareSuite:
             except Exception as e:
                 print(f"Error loading module {module_name}: {e}")
 
-        if "TURBOMOLE" in self.modules:
+        if "Excited State" in self.modules:
             self._modules_menu.add_command(
-                label="TURBOMOLE", command=lambda: self._switch_module("TURBOMOLE")
+                label="Excited State", command=lambda: self._switch_module("Excited State")
             )
         self._build_sidebar_navigation()
         self._skipped_modules = list(skipped_modules)
@@ -1147,7 +1147,7 @@ A comprehensive modular software for computational chemistry workflows.
 Modules:
 - Input Creator: Create ORCA input files
 - Output Viewer: Parse and analyze ORCA output files
-- TURBOMOLE — Inspect optimization trajectories and compare jobex runs
+- Excited State: Inspect excited-state / CC2 / TURBOMOLE runs, spectra, and NTOs
 - PES Plot: Build reaction coordinate energy profiles from ORCA outputs
 - DIA: Distortion Interaction Analysis
 - Orbital Creator: Create and manipulate molecular orbitals
