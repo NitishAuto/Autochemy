@@ -178,7 +178,24 @@ class XTBModule(BaseModule):
         self._on_job_changed()
 
         # --- Right: run + log ---
+        self._xtb_install_banner = tk.Frame(right, bg="#eff6ff", highlightthickness=1, highlightbackground="#93c5fd", padx=10, pady=6)
+        self._xtb_banner_host = right
+        self._xtb_first_prompt_done = False
+        tk.Label(
+            self._xtb_install_banner,
+            text="xTB is not installed yet on this computer.",
+            bg="#eff6ff", fg="#1e3a8a", font=("Segoe UI", 9, "bold"),
+        ).pack(side=tk.LEFT)
+        tk.Button(
+            self._xtb_install_banner,
+            text="Install xTB (1-Click)",
+            command=self._open_xtb_installer,
+            bg="#2563eb", fg="#ffffff", activebackground="#1d4ed8", activeforeground="#ffffff",
+            font=("Segoe UI", 9, "bold"), relief="flat", padx=10, pady=3, cursor="hand2",
+        ).pack(side=tk.RIGHT)
+
         runf = ttk.Frame(right)
+        self._xtb_runf = runf
         runf.pack(fill=tk.X, pady=(0, 8))
         self.btn_run = ttk.Button(runf, text="Run xTB", command=self._start_run)
         self.btn_run.pack(side=tk.LEFT, padx=(0, 6))
@@ -284,8 +301,56 @@ class XTBModule(BaseModule):
         )
 
         self._refresh_xtb_settings_summary()
+        self._refresh_xtb_install_banner()
         self._refresh_job_hint()
         self.main_frame.after(500, self._balance_scan_plot_pane)
+
+    def _refresh_xtb_install_banner(self) -> None:
+        banner = getattr(self, "_xtb_install_banner", None)
+        runf = getattr(self, "_xtb_runf", None)
+        if banner is None or runf is None:
+            return
+        exe = xtb_support.find_xtb_exe(self.xtb_version_choice.get())
+        try:
+            is_shown = bool(banner.winfo_manager())
+            if exe:
+                if is_shown:
+                    banner.pack_forget()
+            else:
+                if not is_shown:
+                    banner.pack(fill=tk.X, pady=(0, 8), before=runf)
+        except Exception:
+            pass
+
+    def _open_xtb_installer(self) -> str | None:
+        try:
+            from modules.xtb_installer import open_xtb_installer_dialog
+            res = open_xtb_installer_dialog(
+                self.parent_frame,
+                on_installed=lambda _p: self._refresh_xtb_install_banner(),
+            )
+            self._refresh_xtb_install_banner()
+            return res
+        except Exception as exc:
+            messagebox.showerror("xTB Installer", str(exc))
+            return None
+
+    def _maybe_prompt_first_install(self) -> None:
+        self._refresh_xtb_install_banner()
+        if getattr(self, "_xtb_first_prompt_done", False):
+            return
+        if xtb_support.find_xtb_exe(self.xtb_version_choice.get()):
+            return
+        self._xtb_first_prompt_done = True
+        try:
+            from modules.xtb_installer import prompt_install_xtb_if_missing
+            prompt_install_xtb_if_missing(
+                self.parent_frame,
+                on_installed=lambda _p: self._refresh_xtb_install_banner(),
+            )
+            self._refresh_xtb_install_banner()
+        except Exception:
+            pass
 
     def get_session_state(self):
         constraints = []
@@ -442,7 +507,7 @@ class XTBModule(BaseModule):
     def _open_xtb_settings(self):
         win = tk.Toplevel(self.parent_frame)
         win.title("xTB Settings")
-        win.geometry("420x225")
+        win.geometry("470x265")
         win.resizable(False, False)
         body = ttk.Frame(win, padding=10)
         body.pack(fill=tk.BOTH, expand=True)
@@ -453,13 +518,13 @@ class XTBModule(BaseModule):
             current_version = xtb_support.default_xtb_version_label()
         version_cb.set(current_version)
         version_cb.grid(row=0, column=1, sticky="w", pady=4)
-        path_var = tk.StringVar(value=xtb_support.bundled_xtb_versions().get(version_cb.get(), ""))
-        ttk.Label(body, textvariable=path_var,  wraplength=280).grid(
+        path_var = tk.StringVar(value=xtb_support.find_xtb_exe(version_cb.get()) or "(not installed)")
+        ttk.Label(body, textvariable=path_var, wraplength=310).grid(
             row=1, column=1, sticky="w", pady=(0, 4)
         )
 
         def _sync_path(_event=None):
-            path_var.set(xtb_support.bundled_xtb_versions().get(version_cb.get(), ""))
+            path_var.set(xtb_support.find_xtb_exe(version_cb.get()) or "(not installed)")
 
         version_cb.bind("<<ComboboxSelected>>", _sync_path)
 
@@ -481,16 +546,27 @@ class XTBModule(BaseModule):
         en_cb.set(self.xtb_energy_unit.get())
         en_cb.grid(row=4, column=1, sticky="w", pady=4)
 
+        def _install_from_settings():
+            from modules.xtb_installer import open_xtb_installer_dialog
+            open_xtb_installer_dialog(win, on_installed=lambda p: path_var.set(p))
+            _sync_path()
+            self._refresh_xtb_install_banner()
+
+        ttk.Button(body, text="Install / Update xTB (1-Click)...", command=_install_from_settings).grid(
+            row=5, column=0, columnspan=2, sticky="w", pady=(8, 4)
+        )
+
         def _apply():
             self.xtb_version_choice.set(version_cb.get())
             self.xtb_gfn_level.set(gfn_cb.get())
             self.xtb_opt_level.set(opt_cb.get())
             self.xtb_energy_unit.set(en_cb.get())
             self._refresh_xtb_settings_summary()
+            self._refresh_xtb_install_banner()
             win.destroy()
 
-        ttk.Button(body, text="Apply", command=_apply).grid(row=5, column=0, pady=(10, 0), sticky="w")
-        ttk.Button(body, text="Close", command=win.destroy).grid(row=5, column=1, pady=(10, 0), sticky="e")
+        ttk.Button(body, text="Apply", command=_apply).grid(row=6, column=0, pady=(10, 0), sticky="w")
+        ttk.Button(body, text="Close", command=win.destroy).grid(row=6, column=1, pady=(10, 0), sticky="e")
 
     def _set_last_run_state(self, *, engine: str, folder: str | None, job: str, is_scan: bool = False) -> None:
         self._last_run_engine = engine
@@ -757,8 +833,16 @@ class XTBModule(BaseModule):
     def _save_run_script_dialog(self) -> None:
         exe = xtb_support.find_xtb_exe(self.xtb_version_choice.get())
         if not exe:
-            messagebox.showerror("xTB", "Bundled g-xTB executable was not found under external_modules/xtb/g-xtb.")
-            return
+            try:
+                from modules.xtb_installer import prompt_install_xtb_if_missing
+                exe = prompt_install_xtb_if_missing(
+                    self.parent_frame,
+                    on_installed=lambda _p: self._refresh_xtb_install_banner(),
+                )
+            except Exception:
+                exe = None
+            if not exe:
+                return
         try:
             chrg = int(self.charge.get())
             uhf = int(self.mult.get()) - 1
@@ -811,12 +895,17 @@ class XTBModule(BaseModule):
             return
         exe = xtb_support.find_xtb_exe(self.xtb_version_choice.get())
         if not exe:
-            messagebox.showerror(
-                "xTB not found",
-                "Could not locate xtb.\n\n"
-                "Expected the bundled g-xTB executable under external_modules/xtb/g-xtb.",
-            )
-            return
+            try:
+                from modules.xtb_installer import open_xtb_installer_dialog
+                exe = open_xtb_installer_dialog(
+                    self.parent_frame,
+                    on_installed=lambda _p: self._refresh_xtb_install_banner(),
+                )
+            except Exception:
+                exe = None
+            self._refresh_xtb_install_banner()
+            if not exe:
+                return
         cfg = self._build_task_cfg()
         job = cfg["job"]
         if not messagebox.askyesno(

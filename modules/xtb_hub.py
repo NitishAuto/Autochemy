@@ -104,6 +104,8 @@ class XTBHubModule(BaseModule):
             self._pending_xtb_session = None
         self.xtb_frame.pack(fill=tk.BOTH, expand=True)
         self.back_btn.config(state=tk.NORMAL)
+        if hasattr(self._xtb_module, "_maybe_prompt_first_install"):
+            self.main_frame.after(120, self._xtb_module._maybe_prompt_first_install)
 
     def _show_conf(self) -> None:
         self._active_view = "conf"

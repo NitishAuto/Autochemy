@@ -972,6 +972,19 @@ class ConformationalSamplingModule(BaseModule):
         self._last_geom_text = geom
         self._crest_exe = crest_exe
         xtb_exe = xtb_support.find_xtb_exe()
+        if self.preopt_var.get() and not xtb_exe:
+            try:
+                from modules.xtb_installer import prompt_install_xtb_if_missing
+                xtb_exe = prompt_install_xtb_if_missing(self.parent_frame)
+            except Exception:
+                xtb_exe = None
+            if not xtb_exe:
+                messagebox.showwarning(
+                    "xTB Required for Pre-optimization",
+                    "xTB is not installed, so xTB pre-optimization cannot run.\n\n"
+                    "Install xTB (1-Click) or uncheck pre-optimization before running CREST.",
+                )
+                return
 
         def work():
             geom_use = geom

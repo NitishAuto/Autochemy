@@ -243,6 +243,27 @@ class SoftwareManager:
             print(f"Failed to save software paths: {e}")
 
     @staticmethod
+    def set_software_path(name, path, stype="Backend"):
+        """Create or update a software entry in software_paths.json (case-insensitive by name)."""
+        clean_name = (name or "").strip()
+        clean_path = SoftwareManager._clean_path(path)
+        if not clean_name or not clean_path:
+            return
+        entries = SoftwareManager.load_software()
+        wanted = clean_name.lower()
+        updated = False
+        for item in entries:
+            if (item.get("name") or "").strip().lower() == wanted:
+                item["path"] = clean_path
+                if stype and not item.get("type"):
+                    item["type"] = stype
+                updated = True
+                break
+        if not updated:
+            entries.append({"name": clean_name, "path": clean_path, "type": stype or "Backend"})
+        SoftwareManager.save_software(entries)
+
+    @staticmethod
     def get_software_by_type(soft_type):
         all_soft = SoftwareManager.load_software()
         wanted = (soft_type or "").strip().lower()
@@ -551,6 +572,19 @@ class AddEditSoftwareDialog(tk.Toplevel):
         self.destroy()
 
 def show_software_not_found_dialog(software_name, parent=None, callback_on_add_path=None):
+    # For xTB / g-xTB, offer direct 1-click installation prominently
+    is_xtb = "xtb" in (software_name or "").strip().lower()
+    if is_xtb:
+        try:
+            from modules.xtb_installer import open_xtb_installer_dialog
+            def _on_done(_exe_path):
+                if callback_on_add_path:
+                    callback_on_add_path()
+            open_xtb_installer_dialog(parent, on_installed=_on_done)
+            return
+        except Exception:
+            pass
+
     top = tk.Toplevel(parent)
     top.title(f"{software_name} Not Found")
     top.geometry("500x350")

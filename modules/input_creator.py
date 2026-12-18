@@ -2460,6 +2460,7 @@ class InputCreatorModule5:
         self.xtb_exe_path = tk.StringVar(
             value=xtb_support.find_xtb_exe(xtb_support.default_xtb_version_label()) or ""
         )
+        self._xtb_first_visit_prompted = False
         self._last_xtb_scan_meta = None
         self._last_xtb_geom_text = ""
         self._xtb_popen_holder = [None]
@@ -3986,9 +3987,34 @@ class InputCreatorModule5:
                  "    Use it for quick screening / geometry pre-check before full DFT.",
             font=("Segoe UI", 9), foreground="#c87000", wraplength=700, justify="left",
         )
-        xtb_warn.pack(anchor="w", pady=(0, 12))
+        xtb_warn.pack(anchor="w", pady=(0, 8))
+
+        self._xtb_install_banner = tk.Frame(
+            left_ctrl, bg="#eff6ff", highlightthickness=1, highlightbackground="#93c5fd", padx=10, pady=6
+        )
+        self._xtb_install_banner_before = None
+        tk.Label(
+            self._xtb_install_banner,
+            text="xTB / g-xTB is not installed yet on this computer.",
+            bg="#eff6ff", fg="#1e3a8a", font=("Segoe UI", 9, "bold"),
+        ).pack(side=tk.LEFT)
+        tk.Button(
+            self._xtb_install_banner,
+            text="Locate...",
+            command=self._locate_existing_xtb_quick,
+            bg="#dbeafe", fg="#1e3a8a", activebackground="#bfdbfe",
+            font=("Segoe UI", 8, "bold"), relief="flat", padx=8, pady=3, cursor="hand2",
+        ).pack(side=tk.RIGHT, padx=(6, 0))
+        tk.Button(
+            self._xtb_install_banner,
+            text="Install xTB (1-Click)",
+            command=lambda: self._open_xtb_one_click_installer(ask_first=False),
+            bg="#2563eb", fg="#ffffff", activebackground="#1d4ed8", activeforeground="#ffffff",
+            font=("Segoe UI", 9, "bold"), relief="flat", padx=10, pady=3, cursor="hand2",
+        ).pack(side=tk.RIGHT)
 
         run_btn_frame = ttk.Frame(left_ctrl)
+        self._xtb_run_btn_frame = run_btn_frame
         run_btn_frame.pack(fill=tk.X, pady=(0, 5))
 
         self.btn_run_xtb = tk.Button(
@@ -4171,6 +4197,7 @@ class InputCreatorModule5:
         self._xtb_beginner_primary_btn = self.btn_run_xtb
 
         self._refresh_xtb_settings_summary()
+        self._refresh_xtb_install_banner()
         self._update_xtb_job_label()
         self._sync_local_mode_with_global()
 
@@ -4516,10 +4543,75 @@ class InputCreatorModule5:
     def _refresh_xtb_settings_summary(self):
         pass
 
+    def _refresh_xtb_install_banner(self):
+        banner = getattr(self, "_xtb_install_banner", None)
+        anchor = getattr(self, "_xtb_run_btn_frame", None)
+        if banner is None or anchor is None:
+            return
+        exe = self._find_xtb_exe()
+        if exe:
+            self.xtb_exe_path.set(exe)
+        try:
+            is_shown = bool(banner.winfo_manager())
+            if exe:
+                if is_shown:
+                    banner.pack_forget()
+            else:
+                if not is_shown:
+                    banner.pack(fill=tk.X, pady=(0, 8), before=anchor)
+        except Exception:
+            pass
+
+    def _locate_existing_xtb_quick(self):
+        ftypes = [("Executable", "*.exe"), ("All files", "*.*")] if os.name == "nt" else [("All files", "*")]
+        p = filedialog.askopenfilename(
+            parent=self.parent,
+            title="Select xtb executable",
+            filetypes=ftypes,
+        )
+        if not p:
+            return
+        try:
+            from modules.xtb_installer import verify_xtb_executable
+            ok, msg = verify_xtb_executable(p)
+            if not ok and not messagebox.askyesno(
+                "Verify xTB", f"Running '{p} --version' reported:\n{msg}\n\nUse this path anyway?", parent=self.parent
+            ):
+                return
+        except Exception:
+            pass
+        self.xtb_exe_path.set(p)
+        SoftwareManager.set_software_path("xTB", p, stype="Backend")
+        self._refresh_xtb_install_banner()
+
+    def _open_xtb_one_click_installer(self, ask_first: bool = False):
+        try:
+            from modules.xtb_installer import open_xtb_installer_dialog, prompt_install_xtb_if_missing
+            def _on_done(exe_path: str):
+                self.xtb_exe_path.set(exe_path)
+                self._refresh_xtb_install_banner()
+            if ask_first:
+                exe = prompt_install_xtb_if_missing(self.parent, on_installed=_on_done, ask_first=True)
+            else:
+                exe = open_xtb_installer_dialog(self.parent, on_installed=_on_done)
+            if exe:
+                self.xtb_exe_path.set(exe)
+            self._refresh_xtb_install_banner()
+            return exe
+        except Exception as exc:
+            messagebox.showerror("xTB Installer", str(exc), parent=self.parent)
+            return None
+
+    def _prompt_xtb_install_if_missing(self):
+        if self._find_xtb_exe():
+            self._refresh_xtb_install_banner()
+            return
+        self._open_xtb_one_click_installer(ask_first=True)
+
     def _open_xtb_settings(self):
         win = tk.Toplevel(self.parent)
         win.title("xTB Settings")
-        win.geometry("650x290")
+        win.geometry("670x315")
         win.resizable(False, False)
         body = ttk.Frame(win, padding=10)
         body.pack(fill=tk.BOTH, expand=True)
@@ -4532,7 +4624,7 @@ class InputCreatorModule5:
         version_cb.grid(row=0, column=1, sticky="w", pady=4)
 
         def _sync_selected_xtb_path(_event=None):
-            selected = xtb_support.bundled_xtb_versions().get(version_cb.get(), "")
+            selected = xtb_support.find_xtb_exe(version_cb.get()) or ""
             if selected:
                 self.xtb_exe_path.set(selected)
 
@@ -4578,8 +4670,30 @@ class InputCreatorModule5:
             if p:
                 self.xtb_exe_path.set(p)
 
-        ttk.Button(body, text="Browse.", command=_browse_xtb_exe).grid(row=5, column=3, sticky="w", pady=4)
-        ttk.Button(body, text="Auto-detect", command=lambda: self.xtb_exe_path.set("")).grid(row=6, column=1, sticky="w", pady=(2, 0))
+        def _auto_detect_xtb():
+            found = xtb_support.find_xtb_exe(version_cb.get()) or ""
+            self.xtb_exe_path.set(found)
+            self._refresh_xtb_install_banner()
+            if not found:
+                if messagebox.askyesno(
+                    "xTB Not Found",
+                    "No xTB installation was found on this computer.\n\nInstall xTB (1-Click) now?",
+                    parent=win,
+                ):
+                    _install_from_settings()
+
+        def _install_from_settings():
+            from modules.xtb_installer import open_xtb_installer_dialog
+            exe = open_xtb_installer_dialog(win, on_installed=lambda p: self.xtb_exe_path.set(p))
+            if exe:
+                self.xtb_exe_path.set(exe)
+            self._refresh_xtb_install_banner()
+
+        ttk.Button(body, text="Browse...", command=_browse_xtb_exe).grid(row=5, column=3, sticky="w", pady=4)
+        btn_row = ttk.Frame(body)
+        btn_row.grid(row=6, column=1, columnspan=3, sticky="w", pady=(4, 0))
+        ttk.Button(btn_row, text="Auto-detect", command=_auto_detect_xtb).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(btn_row, text="Install / Reinstall xTB (1-Click)...", command=_install_from_settings).pack(side=tk.LEFT)
 
         def _apply():
             self.xtb_version_choice.set(version_cb.get())
@@ -4587,7 +4701,11 @@ class InputCreatorModule5:
             self.xtb_opt_level.set(opt_cb.get())
             self.xtb_energy_unit.set(en_cb.get())
             self.xtb_solvation_model.set(solv_cb.get())
+            manual = (self.xtb_exe_path.get() or "").strip()
+            if manual and os.path.isfile(manual):
+                SoftwareManager.set_software_path("xTB", manual, stype="Backend")
             self._refresh_xtb_settings_summary()
+            self._refresh_xtb_install_banner()
             win.destroy()
 
         ttk.Button(body, text="Apply", command=_apply).grid(row=7, column=0, pady=(12, 0), sticky="w")
@@ -4614,6 +4732,12 @@ class InputCreatorModule5:
         self._refresh_embedded_viewers_after_tab_change()
         if hasattr(self, "_sync_xtb_solvation_ui"):
             self._sync_xtb_solvation_ui()
+        if self._is_xtb_tab_selected():
+            self._refresh_xtb_install_banner()
+            if not getattr(self, "_xtb_first_visit_prompted", False) and not self._find_xtb_exe():
+                self._xtb_first_visit_prompted = True
+                if getattr(self, "frame", None) is not None:
+                    self.frame.after(120, self._prompt_xtb_install_if_missing)
 
     def _is_xtb_tab_selected(self):
         nb = getattr(self, "_main_notebook", None)
@@ -9748,6 +9872,9 @@ class InputCreatorModule5:
     # ---------------- xTB Execution ----------------
 
     def _find_xtb_exe(self):
+        manual = (getattr(self, "xtb_exe_path", None) and self.xtb_exe_path.get() or "").strip()
+        if manual and os.path.isfile(manual) and (os.name == "nt" or os.access(manual, os.X_OK)):
+            return manual
         return xtb_support.find_xtb_exe(self.xtb_version_choice.get())
 
     def _map_xtb_job(self):
@@ -9828,8 +9955,11 @@ class InputCreatorModule5:
 
         xtb_exe = self._find_xtb_exe()
         if not xtb_exe:
-            show_software_not_found_dialog("xtb", self.parent)
-            return
+            xtb_exe = self._open_xtb_one_click_installer(ask_first=False)
+            if not xtb_exe:
+                xtb_exe = self._find_xtb_exe()
+            if not xtb_exe:
+                return
 
         xtb_job = self._map_xtb_job()
 

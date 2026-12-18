@@ -172,6 +172,13 @@ def find_xtb_exe(version_label: str | None = None) -> str | None:
             return saved
     except Exception:
         pass
+    try:
+        from modules.xtb_installer import find_managed_xtb_exe
+        managed = find_managed_xtb_exe()
+        if managed:
+            return managed
+    except Exception:
+        pass
     base_dir = _suite_root()
     bundled = bundled_xtb_versions(base_dir)
     candidates = [
@@ -607,15 +614,23 @@ def xtb_thread_worker(
 
     res_fh = open(res_out_path, "w", encoding="utf-8", errors="replace")
     try:
+        try:
+            from modules.xtb_installer import build_xtb_subprocess_env
+            run_env = build_xtb_subprocess_env(xtb_exe)
+        except Exception:
+            run_env = dict(os.environ)
         popen_kw: dict = {
             "cwd": temp_dir,
             "stdout": res_fh,
             "stderr": subprocess.STDOUT,
+            "env": run_env,
         }
         if os.name == "nt":
             startupinfo = subprocess.STARTUPINFO()
             startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             popen_kw["startupinfo"] = startupinfo
+            if hasattr(subprocess, "CREATE_NO_WINDOW"):
+                popen_kw["creationflags"] = subprocess.CREATE_NO_WINDOW
         process_holder[0] = subprocess.Popen(cmd, **popen_kw)
         proc = process_holder[0]
 
@@ -813,10 +828,16 @@ def crest_thread_worker(
         else:
             res_fh = open(res_out_path, "w", encoding="utf-8", errors="replace")
             try:
+                try:
+                    from modules.xtb_installer import build_xtb_subprocess_env
+                    crest_env = build_xtb_subprocess_env(xtb_exe)
+                except Exception:
+                    crest_env = dict(os.environ)
                 popen_kw = {
                     "cwd": temp_dir,
                     "stdout": res_fh,
                     "stderr": subprocess.STDOUT,
+                    "env": crest_env,
                 }
                 if os.name == "nt":
                     startupinfo = subprocess.STARTUPINFO()
