@@ -24,6 +24,13 @@ from PIL import Image, ImageDraw, ImageTk
 from modules import app_theme
 from modules.base_module import BaseModule
 from modules import cylview_bridge
+from modules.glb_exporter import (
+    export_scene_to_glb,
+    export_trajectory_to_glb,
+    generate_mode_frames,
+    parse_orca_animation_sources,
+    parse_xyz_trajectory,
+)
 from modules.publication_renderer import (
     BOND_KIND_LABELS,
     CYLVIEW_ELEMENT_COLORS,
@@ -1097,6 +1104,39 @@ class PublicationStudioModule(BaseModule):
             exp_box, text="Export Publication Image...", command=self._export_single_png,
         )
         self.btn_export_png.pack(fill=tk.X, pady=(8, 0))
+
+        glb_box = ttk.LabelFrame(parent, text="PowerPoint 3D Export (.glb)", padding=8)
+        glb_box.pack(fill=tk.X, pady=(0, 10))
+
+        glb_r0 = ttk.Frame(glb_box)
+        glb_r0.pack(fill=tk.X, pady=2)
+        ttk.Label(glb_r0, text="Mesh Quality:").pack(side=tk.LEFT)
+        self.var_glb_quality = tk.StringVar(value="Standard")
+        ttk.Combobox(
+            glb_r0, textvariable=self.var_glb_quality,
+            values=["Standard", "High", "Compact (Large Mol)"], state="readonly", width=18,
+        ).pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=(8, 0))
+
+        self.var_glb_apply_cam = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            glb_box, text="Match current camera view & Publication style",
+            variable=self.var_glb_apply_cam,
+        ).pack(anchor="w", pady=(2, 4))
+
+        glb_btns = ttk.Frame(glb_box)
+        glb_btns.pack(fill=tk.X)
+        self.btn_export_glb = ttk.Button(
+            glb_btns, text="Export 3D (.glb)...", command=self._export_single_glb,
+        )
+        self.btn_export_glb.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
+        self.btn_export_anim_glb = ttk.Button(
+            glb_btns, text="Export Animated (.glb)...", command=self._open_animated_glb_dialog,
+        )
+        self.btn_export_anim_glb.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        ttk.Label(
+            glb_box, text="PowerPoint: Insert -> 3D Models -> This Device", foreground="#64748b",
+        ).pack(anchor="w", pady=(4, 0))
 
         batch_box = ttk.LabelFrame(parent, text="Batch Orientation Queue", padding=8)
         batch_box.pack(fill=tk.BOTH, expand=True)
@@ -2191,6 +2231,276 @@ class PublicationStudioModule(BaseModule):
                 self.main_frame.after(0, _done)
 
         threading.Thread(target=_worker, daemon=True).start()
+
+    def _glb_quality_key(self) -> str:
+        val = (self.var_glb_quality.get() if hasattr(self, "var_glb_quality") else "Standard").lower()
+        if "high" in val:
+            return "high"
+        if "compact" in val:
+            return "compact"
+        return "standard"
+
+    def _export_single_glb(self) -> None:
+        if self._export_busy:
+            return
+        if not self.scene.rows:
+            messagebox.showwarning("Nothing to Export", "Load a molecular structure first.", parent=self.main_frame)
+            return
+
+        default_name = cylview_bridge._sanitize_filename_stem(self.scene.title) + ".glb"
+        out_path = filedialog.asksaveasfilename(
+            title="Export PowerPoint 3D Model (.glb)",
+            defaultextension=".glb",
+            initialfile=default_name,
+            filetypes=[("glTF Binary (.glb)", "*.glb"), ("All Files", "*.*")],
+            parent=self.main_frame,
+        )
+        if not out_path:
+            return
+
+        quality = self._glb_quality_key()
+        apply_cam = bool(self.var_glb_apply_cam.get()) if hasattr(self, "var_glb_apply_cam") else True
+        scene_snapshot = PublicationScene.from_dict(self.scene.to_dict())
+
+        self._export_busy = True
+        self.btn_export_glb.config(state=tk.DISABLED)
+        self.btn_export_anim_glb.config(state=tk.DISABLED)
+        self._status_var.set("Building PowerPoint 3D (.glb)...")
+
+        def _worker():
+            info = None
+            err = None
+            try:
+                info = export_scene_to_glb(
+                    scene_snapshot, out_path, quality=quality, apply_camera=apply_cam
+                )
+            except Exception as exc:
+                err = str(exc)
+
+            def _done():
+                self._export_busy = False
+                self.btn_export_glb.config(state=tk.NORMAL)
+                self.btn_export_anim_glb.config(state=tk.NORMAL)
+                if err:
+                    self._status_var.set("3D GLB export failed.")
+                    messagebox.showerror("3D GLB Export Error", err, parent=self.main_frame)
+                else:
+                    kb = (info.get("bytes", 0) if info else 0) / 1024.0
+                    self._status_var.set(
+                        f"Exported 3D .glb ({kb:.1f} KB, {info['atoms']} atoms) -> {os.path.basename(out_path)}"
+                    )
+
+            if self.main_frame.winfo_exists():
+                self.main_frame.after(0, _done)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _open_animated_glb_dialog(self) -> None:
+        win = tk.Toplevel(self.main_frame)
+        win.title("Export Animated 3D Model (.glb) for PowerPoint")
+        win.geometry("560x390")
+        win.resizable(False, False)
+        win.transient(self.main_frame.winfo_toplevel())
+
+        body = ttk.Frame(win, padding=14)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(
+            body,
+            text="Export looping TS vibrations, IRC paths, or multi-frame XYZ trajectories for PowerPoint.",
+            wraplength=520,
+        ).pack(anchor="w", pady=(0, 8))
+
+        src_row = ttk.Frame(body)
+        src_row.pack(fill=tk.X, pady=4)
+        ttk.Label(src_row, text="Source File:", width=14).pack(side=tk.LEFT)
+        var_src_path = tk.StringVar(value=self.scene.source_path if os.path.isfile(self.scene.source_path or "") else "")
+        ttk.Entry(src_row, textvariable=var_src_path).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+
+        mode_row = ttk.Frame(body)
+        mode_row.pack(fill=tk.X, pady=4)
+        ttk.Label(mode_row, text="Sequence / Mode:", width=14).pack(side=tk.LEFT)
+        var_seq_choice = tk.StringVar(value="")
+        cb_seq = ttk.Combobox(mode_row, textvariable=var_seq_choice, state="readonly")
+        cb_seq.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        source_payload: dict = {"items": {}}
+
+        def _inspect_source(path_str: str) -> None:
+            path_str = (path_str or "").strip()
+            source_payload["items"] = {}
+            if not path_str or not os.path.isfile(path_str):
+                cb_seq["values"] = []
+                var_seq_choice.set("")
+                return
+            ext = os.path.splitext(path_str)[1].lower()
+            try:
+                if ext == ".xyz":
+                    frames = parse_xyz_trajectory(path_str)
+                    label = f"XYZ Trajectory ({len(frames)} frames, {len(frames[0])} atoms)"
+                    source_payload["items"][label] = {"type": "frames", "frames": frames}
+                else:
+                    orca_info = parse_orca_animation_sources(path_str)
+                    for m in orca_info.get("modes", []):
+                        tag = "IMAGINARY TS" if m["is_imag"] else "Vibration"
+                        label = f"Mode {m['mode']}: {m['freq_cm1']:.2f} cm⁻¹ ({tag})"
+                        source_payload["items"][label] = {
+                            "type": "mode",
+                            "base_rows": orca_info["base_rows"],
+                            "disp": m["disp"],
+                        }
+                    opt_fr = orca_info.get("opt_frames") or []
+                    if len(opt_fr) >= 2:
+                        label = f"Optimization / IRC Trajectory ({len(opt_fr)} frames)"
+                        source_payload["items"][label] = {"type": "frames", "frames": opt_fr}
+            except Exception as exc:
+                messagebox.showwarning("Inspect File", f"Could not parse trajectory/modes:\n{exc}", parent=win)
+                cb_seq["values"] = []
+                var_seq_choice.set("")
+                return
+
+            keys = list(source_payload["items"].keys())
+            cb_seq["values"] = keys
+            var_seq_choice.set(keys[0] if keys else "")
+
+        def _browse_src() -> None:
+            p = filedialog.askopenfilename(
+                title="Select Multi-Frame XYZ or ORCA Output",
+                filetypes=[
+                    ("Trajectory / ORCA Output", "*.xyz *.out *.log"),
+                    ("XYZ Files", "*.xyz"),
+                    ("ORCA Output", "*.out *.log"),
+                    ("All Files", "*.*"),
+                ],
+                parent=win,
+            )
+            if p:
+                var_src_path.set(p)
+                _inspect_source(p)
+
+        ttk.Button(src_row, text="Browse...", command=_browse_src).pack(side=tk.RIGHT)
+
+        opts = ttk.LabelFrame(body, text="Animation Settings", padding=10)
+        opts.pack(fill=tk.X, pady=(10, 8))
+
+        r1 = ttk.Frame(opts)
+        r1.pack(fill=tk.X, pady=3)
+        ttk.Label(r1, text="FPS:").pack(side=tk.LEFT)
+        var_fps = tk.DoubleVar(value=15.0)
+        ttk.Spinbox(r1, from_=4, to=30, increment=1, textvariable=var_fps, width=6).pack(side=tk.LEFT, padx=(6, 16))
+        ttk.Label(r1, text="Loop:").pack(side=tk.LEFT)
+        var_loop = tk.StringVar(value="Ping-Pong (Smooth TS)")
+        ttk.Combobox(
+            r1, textvariable=var_loop,
+            values=["Ping-Pong (Smooth TS)", "Forward Loop"], state="readonly", width=22,
+        ).pack(side=tk.LEFT, padx=(6, 0))
+
+        r2 = ttk.Frame(opts)
+        r2.pack(fill=tk.X, pady=3)
+        ttk.Label(r2, text="Max Frames:").pack(side=tk.LEFT)
+        var_max_frames = tk.IntVar(value=60)
+        ttk.Spinbox(r2, from_=8, to=150, increment=4, textvariable=var_max_frames, width=6).pack(side=tk.LEFT, padx=(6, 16))
+        ttk.Label(r2, text="Mode Amplitude (Å):").pack(side=tk.LEFT)
+        var_amp = tk.DoubleVar(value=0.65)
+        ttk.Spinbox(r2, from_=0.15, to=1.50, increment=0.05, textvariable=var_amp, width=6).pack(side=tk.LEFT, padx=(6, 0))
+
+        var_use_style = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            opts, text="Apply current Publication Studio style, spectator fades, TS bonds & camera",
+            variable=var_use_style,
+        ).pack(anchor="w", pady=(6, 0))
+
+        var_dlg_status = tk.StringVar(value="Pick a multi-frame .xyz or ORCA .out file to preview available sequences.")
+        ttk.Label(body, textvariable=var_dlg_status, foreground="#64748b").pack(anchor="w", pady=(4, 8))
+
+        btn_bar = ttk.Frame(body)
+        btn_bar.pack(fill=tk.X, side=tk.BOTTOM)
+
+        def _run_anim_export() -> None:
+            choice = var_seq_choice.get()
+            item = source_payload["items"].get(choice)
+            if not item:
+                messagebox.showwarning("No Sequence", "Select a valid XYZ trajectory or ORCA mode first.", parent=win)
+                return
+
+            stem = cylview_bridge._sanitize_filename_stem(
+                os.path.splitext(os.path.basename(var_src_path.get() or self.scene.title))[0]
+            )
+            out_path = filedialog.asksaveasfilename(
+                title="Save Animated PowerPoint 3D (.glb)",
+                defaultextension=".glb",
+                initialfile=f"{stem}_animated.glb",
+                filetypes=[("glTF Binary (.glb)", "*.glb")],
+                parent=win,
+            )
+            if not out_path:
+                return
+
+            fps = max(4.0, min(60.0, float(var_fps.get() or 15.0)))
+            max_fr = max(8, min(200, int(var_max_frames.get() or 60)))
+            amp = max(0.05, min(2.0, float(var_amp.get() or 0.65)))
+            loop_key = "pingpong" if "Ping" in var_loop.get() else "forward_closed"
+            quality = self._glb_quality_key()
+            apply_cam = bool(self.var_glb_apply_cam.get()) if hasattr(self, "var_glb_apply_cam") else True
+            base_scene = PublicationScene.from_dict(self.scene.to_dict()) if var_use_style.get() else None
+
+            btn_do.config(state=tk.DISABLED)
+            var_dlg_status.set("Generating animated PowerPoint .glb...")
+
+            def _worker():
+                info = None
+                err = None
+                try:
+                    if item["type"] == "mode":
+                        frames = generate_mode_frames(
+                            item["base_rows"], item["disp"], n_frames=min(36, max_fr), amplitude=amp
+                        )
+                        loop_eff = "as_is"
+                    else:
+                        frames = item["frames"]
+                        loop_eff = loop_key
+                    info = export_trajectory_to_glb(
+                        frames,
+                        out_path,
+                        base_scene=base_scene,
+                        fps=fps,
+                        loop_mode=loop_eff,
+                        quality=quality,
+                        apply_camera=apply_cam,
+                        max_frames=max_fr,
+                    )
+                except Exception as exc:
+                    err = str(exc)
+
+                def _done():
+                    if not win.winfo_exists():
+                        return
+                    btn_do.config(state=tk.NORMAL)
+                    if err:
+                        var_dlg_status.set("Export failed.")
+                        messagebox.showerror("Animated GLB Error", err, parent=win)
+                    else:
+                        kb = info["bytes"] / 1024.0
+                        msg = (
+                            f"Saved animated .glb ({info['frames']} frames, "
+                            f"{info['duration_s']:.1f}s, {kb:.1f} KB)."
+                        )
+                        var_dlg_status.set(msg)
+                        if self.main_frame.winfo_exists():
+                            self._status_var.set(f"{msg} -> {os.path.basename(out_path)}")
+                        messagebox.showinfo("PowerPoint 3D Export Complete", f"{msg}\n\n{out_path}", parent=win)
+
+                if win.winfo_exists():
+                    win.after(0, _done)
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        btn_do = ttk.Button(btn_bar, text="Export Animated .glb...", command=_run_anim_export)
+        btn_do.pack(side=tk.RIGHT)
+        ttk.Button(btn_bar, text="Close", command=win.destroy).pack(side=tk.RIGHT, padx=(0, 8))
+
+        if var_src_path.get():
+            _inspect_source(var_src_path.get())
 
     def _add_batch_files(self) -> None:
         paths = filedialog.askopenfilenames(
