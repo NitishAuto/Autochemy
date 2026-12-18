@@ -101,17 +101,13 @@ def _find_existing_conda():
         candidates.append(which_conda)
     home = os.path.expanduser("~")
     if os.name == "nt":
-        roots = [
-            os.path.join(home, "miniforge3"),
-            os.path.join(home, "mambaforge"),
-            os.path.join(home, "miniconda3"),
-            os.path.join(home, "anaconda3"),
-            os.path.join(os.environ.get("LocalAppData", ""), "miniforge3"),
-            os.path.join(os.environ.get("LocalAppData", ""), "miniconda3"),
-        ]
-        for r in roots:
-            if not r:
+        roots = []
+        for base in (home, os.environ.get("LocalAppData", ""), os.environ.get("ProgramData", ""), "C:\\", "D:\\"):
+            if not base:
                 continue
+            for name in ("miniforge3", "Miniforge3", "mambaforge", "Mambaforge", "miniconda3", "Miniconda3", "anaconda3", "Anaconda3"):
+                roots.append(os.path.join(base, name))
+        for r in roots:
             candidates.append(os.path.join(r, "Scripts", "conda.exe"))
             candidates.append(os.path.join(r, "condabin", "conda.bat"))
     else:
@@ -124,6 +120,9 @@ def _find_existing_conda():
             "/opt/miniforge3",
             "/opt/miniconda3",
             "/opt/anaconda3",
+            "/opt/homebrew/Caskroom/miniforge/base",
+            "/opt/homebrew/Caskroom/miniconda/base",
+            "/opt/homebrew/Caskroom/anaconda/base",
         ]
         for r in roots:
             candidates.append(os.path.join(r, "bin", "conda"))
@@ -215,6 +214,15 @@ def _sudo_instructions():
     )
 
 
+def _env_for_python(py_exe):
+    try:
+        sys.path.insert(0, APP_ROOT)
+        import launch_autochemy
+        return launch_autochemy.build_env_for_python(py_exe)
+    except Exception:
+        return dict(os.environ)
+
+
 def _is_valid_python310_tk(py_exe, require_xft=True):
     if not py_exe or not os.path.isfile(py_exe):
         return False
@@ -230,6 +238,7 @@ def _is_valid_python310_tk(py_exe, require_xft=True):
     try:
         rc = subprocess.call(
             [py_exe, "-c", check_code],
+            env=_env_for_python(py_exe),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -244,6 +253,7 @@ def _has_required_modules(py_exe):
     try:
         rc = subprocess.call(
             [py_exe, "-c", "import pandas, numpy, matplotlib, PIL, ase"],
+            env=_env_for_python(py_exe),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -252,7 +262,55 @@ def _has_required_modules(py_exe):
         return False
 
 
+def _refresh_windows_path():
+    if os.name != "nt":
+        return
+    try:
+        import winreg
+        parts = []
+        for hive, sub in (
+            (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+            (winreg.HKEY_CURRENT_USER, r"Environment"),
+        ):
+            try:
+                k = winreg.OpenKey(hive, sub)
+                val, _ = winreg.QueryValueEx(k, "Path")
+                winreg.CloseKey(k)
+                if val:
+                    parts.extend([os.path.expandvars(p) for p in val.split(";") if p.strip()])
+            except OSError:
+                pass
+        if parts:
+            existing = [p for p in os.environ.get("PATH", "").split(";") if p.strip()]
+            merged = []
+            seen = set()
+            for p in parts + existing:
+                low = p.lower()
+                if low not in seen:
+                    seen.add(low)
+                    merged.append(p)
+            os.environ["PATH"] = ";".join(merged)
+    except Exception:
+        pass
+
+
 def _find_python310_on_system():
+    _refresh_windows_path()
+    try:
+        sys.path.insert(0, APP_ROOT)
+        import launch_autochemy
+        cands = launch_autochemy.discover_all_pythons(APP_ROOT)
+        probes = []
+        for cand_exe, tag in cands:
+            pr = launch_autochemy.probe_python(cand_exe, tag=tag)
+            if pr:
+                probes.append(pr)
+        sel, mode, _diag = launch_autochemy.select_best_candidate(probes)
+        if sel and mode in ("ready", "needs_deps"):
+            return sel["exe"]
+    except Exception:
+        pass
+
     cands = []
     if os.name == "nt":
         for ver in ("314", "313", "312", "311", "310"):
@@ -463,10 +521,11 @@ class SetupAssistantApp(object):
                 return
         self.root.destroy()
 
-    def _run_logged(self, cmd):
+    def _run_logged(self, cmd, env=None):
         self._append_log("$ " + " ".join(cmd))
         proc = subprocess.Popen(
             cmd,
+            env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             universal_newlines=True,
@@ -488,7 +547,8 @@ class SetupAssistantApp(object):
         in_env = False
         try:
             out = subprocess.check_output(
-                [py_exe, "-c", "import os, sys; print(1 if (sys.prefix != sys.base_prefix or os.environ.get('CONDA_PREFIX')) else 0)"],
+                [py_exe, "-c", "import os, sys; print(1 if (sys.prefix != sys.base_prefix or os.environ.get('CONDA_PREFIX') or os.path.isdir(os.path.join(sys.prefix, 'conda-meta'))) else 0)"],
+                env=_env_for_python(py_exe),
                 universal_newlines=True,
             ).strip()
             in_env = (out == "1")
@@ -500,20 +560,24 @@ class SetupAssistantApp(object):
             venv_py = os.path.join(venv_dir, "Scripts", "python.exe") if os.name == "nt" else os.path.join(venv_dir, "bin", "python")
             if not _is_valid_python310_tk(venv_py):
                 self._append_log("Creating virtual environment in: " + venv_dir)
-                rc = self._run_logged([py_exe, "-m", "venv", venv_dir])
+                rc = self._run_logged([py_exe, "-m", "venv", venv_dir], env=_env_for_python(py_exe))
                 if rc == 0 and _is_valid_python310_tk(venv_py):
                     target_py = venv_py
             else:
                 target_py = venv_py
 
+        target_env = _env_for_python(target_py)
         install_script = os.path.join(APP_ROOT, "install_deps.py")
         if os.path.isfile(REQ_FILE):
             self._append_log("Installing AutoChemy dependencies using: " + target_py)
-            rc = self._run_logged([target_py, "-m", "pip", "install", "-r", REQ_FILE])
-            if rc != 0 and os.path.isfile(install_script):
-                rc = self._run_logged([target_py, install_script, REQ_FILE])
+            if os.path.isfile(install_script):
+                rc = self._run_logged([target_py, install_script, REQ_FILE, "--no-gui"], env=target_env)
+            else:
+                rc = self._run_logged([target_py, "-m", "pip", "install", "--prefer-binary", "-r", REQ_FILE], env=target_env)
             if rc != 0:
-                raise RuntimeError("pip install failed (exit code %s)." % rc)
+                rc = self._run_logged([target_py, "-m", "pip", "install", "--prefer-binary", "-r", REQ_FILE], env=target_env)
+            if rc != 0 and not in_env:
+                rc = self._run_logged([target_py, "-m", "pip", "install", "--user", "--prefer-binary", "-r", REQ_FILE], env=target_env)
 
         if not _has_required_modules(target_py):
             raise RuntimeError("Some AutoChemy libraries are still missing after pip installation.")
@@ -614,19 +678,32 @@ class SetupAssistantApp(object):
                     raise RuntimeError("Homebrew installation failed (exit code %s)." % rc)
 
             elif sys_name == "Windows":
+                installed_ok = False
                 winget = shutil.which("winget")
-                if not winget:
-                    self.root.after(0, self._open_python_org)
-                    raise RuntimeError(
-                        "winget was not found. Opened python.org in your browser — install Python 3.12 (check 'Add python.exe to PATH'), then click 'Re-scan Python & Install Modules'."
-                    )
-                self._append_log("Installing Python 3.12 via winget...")
-                rc = self._run_logged([
-                    winget, "install", "-e", "--id", "Python.Python.3.12",
-                    "--accept-package-agreements", "--accept-source-agreements",
-                ])
-                if rc != 0:
-                    raise RuntimeError("winget Python install failed (exit code %s)." % rc)
+                if winget:
+                    self._append_log("Installing Python 3.12 via winget...")
+                    rc = self._run_logged([
+                        winget, "install", "-e", "--id", "Python.Python.3.12",
+                        "--accept-package-agreements", "--accept-source-agreements",
+                    ])
+                    installed_ok = (rc == 0)
+
+                if not installed_ok:
+                    url = "https://www.python.org/ftp/python/3.12.8/python-3.12.8-amd64.exe"
+                    self._append_log("Downloading official Python 3.12 installer from:\n  " + url)
+                    fd, inst_exe = tempfile.mkstemp(prefix="python312_", suffix=".exe")
+                    os.close(fd)
+                    try:
+                        urllib.request.urlretrieve(url, inst_exe)
+                        self._append_log("Running Python 3.12 installer...")
+                        rc = self._run_logged([inst_exe, "/passive", "PrependPath=1", "Include_test=0"])
+                        if rc != 0:
+                            raise RuntimeError("Python 3.12 installer failed (exit code %s)." % rc)
+                    finally:
+                        try:
+                            os.remove(inst_exe)
+                        except OSError:
+                            pass
 
             py_exe = _find_python310_on_system()
             if not py_exe:

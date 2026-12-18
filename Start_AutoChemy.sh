@@ -15,8 +15,7 @@ fi
 USER_DATA="$ROOT/AutoChemy_User_Data"
 OS_NAME="$(uname -s 2>/dev/null || echo Unix)"
 CFG="$USER_DATA/.autochemy_ready_${OS_NAME}"
-REQ="$ROOT/requirements.txt"
-LOG_FILE="$USER_DATA/autochemy_launch.log"
+LAUNCH_PY="$ROOT/launch_autochemy.py"
 
 mkdir -p "$USER_DATA"
 
@@ -36,113 +35,84 @@ notify_error() {
     fi
 }
 
-ask_yes_no() {
-    prompt="$1"
-    if [ -t 0 ]; then
-        printf '%s [y/N] ' "$prompt"
-        IFS= read -r answer || return 1
-        case "$answer" in
-            y|Y|yes|Yes|YES) return 0 ;;
-            *) return 1 ;;
-        esac
-    fi
-    if [ "$OS_NAME" = "Darwin" ] && command -v osascript >/dev/null 2>&1; then
-        osascript -e 'on run argv' -e 'display dialog (item 1 of argv) with title "AutoChemy" buttons {"Cancel", "Install"} default button "Install"' -e 'end run' "$prompt" >/dev/null 2>&1 && return 0 || return 1
-    elif command -v zenity >/dev/null 2>&1; then
-        zenity --question --title="AutoChemy" --text="$prompt" >/dev/null 2>&1 && return 0 || return 1
-    elif command -v kdialog >/dev/null 2>&1; then
-        kdialog --yesno "$prompt" --title "AutoChemy" >/dev/null 2>&1 && return 0 || return 1
-    fi
-    return 0
-}
-
-python_ok_basic() {
+python_min_boot() {
     py="$1"
     [ -n "$py" ] && [ -x "$py" ] || return 1
-    "$py" -c 'import sys; raise SystemExit(0 if sys.version_info[:2] >= (3, 10) else 1)' >/dev/null 2>&1
+    "$py" -c 'import sys; raise SystemExit(0 if sys.version_info[:2] >= (3, 6) else 1)' >/dev/null 2>&1
 }
 
-python_min_helper() {
-    py="$1"
-    [ -n "$py" ] && [ -x "$py" ] || return 1
-    "$py" -c 'import sys, tkinter; raise SystemExit(0 if sys.version_info[:2] >= (3, 6) else 1)' >/dev/null 2>&1
-}
-
-python_version_str() {
-    py="$1"
-    [ -n "$py" ] && [ -x "$py" ] || return 1
-    "$py" -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])' 2>/dev/null
-}
-
-python_has_tk() {
-    py="$1"
-    python_ok_basic "$py" || return 1
-    "$py" -c 'import tkinter' >/dev/null 2>&1
-}
-
-python_has_xft_tk() {
-    py="$1"
-    python_has_tk "$py" || return 1
-    if [ "$OS_NAME" = "Linux" ] && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
-        "$py" -c 'import tkinter as tk; r=tk.Tk(); r.withdraw(); fs=str(r.tk.call("::tk::pkgconfig", "get", "fontsystem") or "").lower(); r.destroy(); raise SystemExit(1 if fs in ("no-xft", "x11", "none", "") else 0)' >/dev/null 2>&1
-        return $?
+find_any_bootstrap_python() {
+    # 1) Saved ready interpreter
+    if [ -f "$CFG" ]; then
+        IFS= read -r saved < "$CFG" || saved=""
+        saved="$(printf '%s' "$saved" | tr -d '\r')"
+        if python_min_boot "$saved"; then
+            printf '%s\n' "$saved"
+            return 0
+        fi
     fi
-    return 0
-}
 
-python_has_deps() {
-    py="$1"
-    "$py" -c 'import tkinter, pandas, numpy, matplotlib, PIL, ase' >/dev/null 2>&1
-}
-
-add_candidate() {
-    cand="$1"
-    [ -n "$cand" ] && [ -x "$cand" ] || return 0
-    case "$SEEN_CANDIDATES" in
-        *"|$cand|"*) return 0 ;;
-    esac
-    SEEN_CANDIDATES="${SEEN_CANDIDATES}${cand}|"
-    printf '%s\n' "$cand" >> "$CAND_FILE"
-}
-
-build_candidate_list() {
-    CAND_FILE="$USER_DATA/.py_candidates.$$"
-    : > "$CAND_FILE"
-    SEEN_CANDIDATES="|"
-
-    add_candidate "$ROOT/.venv/bin/python"
-    add_candidate "$ROOT/.venv/bin/python3"
-    add_candidate "$HOME/miniforge3/envs/autochemy/bin/python"
-    add_candidate "$HOME/mambaforge/envs/autochemy/bin/python"
-    add_candidate "$HOME/miniconda3/envs/autochemy/bin/python"
-    add_candidate "$HOME/anaconda3/envs/autochemy/bin/python"
-    add_candidate "$HOME/.conda/envs/autochemy/bin/python"
-    add_candidate "/opt/conda/envs/autochemy/bin/python"
-
-    for cmd in python3.14 python3.13 python3.12 python3.11 python3.10 python3 python python3.9 python3.8; do
-        p="$(command -v "$cmd" 2>/dev/null || true)"
-        [ -n "$p" ] && add_candidate "$p"
+    # 2) Project .venv
+    for p in "$ROOT/.venv/bin/python" "$ROOT/.venv/bin/python3"; do
+        if python_min_boot "$p"; then
+            printf '%s\n' "$p"
+            return 0
+        fi
     done
 
-    # Standard directories often omitted from PATH in desktop / file-manager launches.
+    # 3) ~/.conda/environments.txt
+    if [ -f "$HOME/.conda/environments.txt" ]; then
+        while IFS= read -r env_dir; do
+            env_dir="$(printf '%s' "$env_dir" | tr -d '\r')"
+            [ -n "$env_dir" ] || continue
+            if python_min_boot "$env_dir/bin/python"; then
+                printf '%s\n' "$env_dir/bin/python"
+                return 0
+            fi
+        done < "$HOME/.conda/environments.txt"
+    fi
+
+    # 4) Active PATH executables
+    for cmd in python3.14 python3.13 python3.12 python3.11 python3.10 python3 python python3.9 python3.8 python3.7 python3.6; do
+        p="$(command -v "$cmd" 2>/dev/null || true)"
+        if python_min_boot "$p"; then
+            printf '%s\n' "$p"
+            return 0
+        fi
+    done
+
+    # 5) Common Conda, JupyterLab Desktop, Homebrew, Framework, uv, pyenv, and system paths
+    for p in \
+        "$HOME/miniforge3/envs/autochemy/bin/python" \
+        "$HOME/miniforge3/bin/python" \
+        "$HOME/mambaforge/bin/python" \
+        "$HOME/miniconda3/bin/python" \
+        "$HOME/anaconda3/bin/python" \
+        "$HOME/micromamba/bin/python" \
+        "/opt/conda/bin/python" \
+        "/opt/miniforge3/bin/python" \
+        "/opt/miniconda3/bin/python" \
+        "/opt/anaconda3/bin/python" \
+        "$HOME/Library/jupyterlab-desktop/jlab_server/bin/python" \
+        "/Applications/JupyterLab.app/Contents/Resources/jlab_server/bin/python" \
+        "$HOME/.config/jupyterlab-desktop/jlab_server/bin/python"; do
+        if python_min_boot "$p"; then
+            printf '%s\n' "$p"
+            return 0
+        fi
+    done
+
     for dir in \
         "/opt/homebrew/bin" \
         "/usr/local/bin" \
         "/home/linuxbrew/.linuxbrew/bin" \
         "$HOME/.pyenv/shims" \
         "$HOME/.local/bin" \
-        "$HOME/miniforge3/bin" \
-        "$HOME/mambaforge/bin" \
-        "$HOME/miniconda3/bin" \
-        "$HOME/anaconda3/bin" \
-        "/opt/conda/bin" \
-        "/opt/miniforge3/bin" \
-        "/opt/mambaforge/bin" \
-        "/opt/miniconda3/bin" \
-        "/opt/anaconda3/bin" \
         "/usr/bin" \
         "/bin" \
         /Library/Frameworks/Python.framework/Versions/*/bin \
+        /opt/homebrew/opt/python@*/libexec/bin \
+        "$HOME"/.local/share/uv/python/*/bin \
         "$HOME"/.pyenv/versions/*/bin \
         "$HOME"/miniforge3/envs/*/bin \
         "$HOME"/mambaforge/envs/*/bin \
@@ -152,90 +122,60 @@ build_candidate_list() {
         /opt/conda/envs/*/bin; do
         [ -d "$dir" ] || continue
         for cmd in python3.14 python3.13 python3.12 python3.11 python3.10 python3 python python3.9 python3.8; do
-            add_candidate "$dir/$cmd"
+            if python_min_boot "$dir/$cmd"; then
+                printf '%s\n' "$dir/$cmd"
+                return 0
+            fi
         done
     done
-}
 
-PYTHON_CMD=""
-PYTHON_NO_TK=""
-PYTHON_NO_XFT=""
-PYTHON_ANY_TK=""
-PYTHON_ANY_VER=""
-
-find_python() {
-    build_candidate_list
-
-    # 1) Prefer Python >= 3.10 with Xft-enabled tkinter and all required dependencies already installed.
-    while IFS= read -r line; do
-        if python_ok_basic "$line" && python_has_xft_tk "$line" && python_has_deps "$line"; then
-            PYTHON_CMD="$line"
-            rm -f "$CAND_FILE"
-            return 0
-        fi
-    done < "$CAND_FILE"
-
-    # 2) Otherwise pick the first Python >= 3.10 with Xft-enabled tkinter.
-    while IFS= read -r line; do
-        if python_has_xft_tk "$line"; then
-            PYTHON_CMD="$line"
-            rm -f "$CAND_FILE"
-            return 0
-        fi
-    done < "$CAND_FILE"
-
-    # 3) Record diagnostics (non-Xft Tk, missing Tk, or older Python).
-    while IFS= read -r line; do
-        if [ -z "$PYTHON_NO_XFT" ] && python_has_tk "$line"; then
-            PYTHON_NO_XFT="$line"
-        fi
-        if [ -z "$PYTHON_NO_TK" ] && python_ok_basic "$line"; then
-            PYTHON_NO_TK="$line"
-        fi
-        if [ -z "$PYTHON_ANY_TK" ] && python_min_helper "$line"; then
-            PYTHON_ANY_TK="$line"
-        fi
-        if [ -z "$PYTHON_ANY_VER" ]; then
-            v="$(python_version_str "$line" || true)"
-            [ -n "$v" ] && PYTHON_ANY_VER="$v ($line)"
-        fi
-    done < "$CAND_FILE"
-
-    rm -f "$CAND_FILE"
     return 1
 }
+
+FORCE_SETUP=0
+SETUP_REASON="No Python installation (3.6+) was detected on this system."
+if [ "${1:-}" = "--force-setup" ]; then
+    FORCE_SETUP=1
+    shift
+    if [ -n "${1:-}" ]; then
+        SETUP_REASON="$1"
+        shift
+    fi
+fi
+
+# Fast handoff to unified cross-platform launcher whenever ANY Python 3.6+ exists
+if [ "$FORCE_SETUP" -eq 0 ]; then
+    BOOT_PY="$(find_any_bootstrap_python || true)"
+    if [ -n "$BOOT_PY" ] && [ -f "$LAUNCH_PY" ]; then
+        exec "$BOOT_PY" "$LAUNCH_PY" "$@"
+    fi
+fi
+
+# Respect non-interactive dry-run/no-gui flags if zero Python is installed
+for arg in "$@"; do
+    case "$arg" in
+        --dry-run|--no-gui)
+            printf '%s\n' "No Python 3.6+ installation was found on this system." >&2
+            exit 2
+            ;;
+    esac
+done
+
+# ---------------------------------------------------------------------------
+# Zero-Python Fallback Setup (no Python 3.6+ exists anywhere on this machine)
+# ---------------------------------------------------------------------------
 
 python_install_hint() {
     if [ "$OS_NAME" = "Darwin" ]; then
         printf '%s' "brew install python@3.12 python-tk@3.12  (or download from https://www.python.org/downloads/)"
     elif [ -f /etc/debian_version ]; then
-        printf '%s' "sudo apt update && sudo apt install -y python3 python3-tk python3-venv"
+        printf '%s' "sudo apt update && sudo apt install -y python3 python3-tk python3-venv python3-pip"
     elif [ -f /etc/fedora-release ] || [ -f /etc/redhat-release ]; then
-        printf '%s' "sudo dnf install -y python3 python3-tkinter"
+        printf '%s' "sudo dnf install -y python3 python3-tkinter python3-pip"
     elif [ -f /etc/arch-release ]; then
-        printf '%s' "sudo pacman -S python tk"
+        printf '%s' "sudo pacman -S --needed python tk python-pip"
     else
         printf '%s' "Install Python 3.10+ with tkinter from your package manager or https://www.python.org/downloads/"
-    fi
-}
-
-tk_missing_hint() {
-    py="$1"
-    if [ "$OS_NAME" = "Darwin" ]; then
-        printf '%s\n' "Python ($py) was found, but Tkinter is not installed for it.
-Install Tk support for Homebrew Python (e.g. 'brew install python-tk@3.12') or install Python from https://www.python.org/downloads/."
-    elif [ -f /etc/debian_version ]; then
-        printf '%s\n' "Python ($py) was found, but Tkinter is missing.
-Run: sudo apt update && sudo apt install -y python3-tk python3-venv"
-    elif [ -f /etc/fedora-release ] || [ -f /etc/redhat-release ]; then
-        printf '%s\n' "Python ($py) was found, but Tkinter is missing.
-Run: sudo dnf install -y python3-tkinter"
-    elif [ -f /etc/arch-release ]; then
-        printf '%s\n' "Python ($py) was found, but Tkinter is missing.
-Run: sudo pacman -S tk"
-    else
-        printf '%s\n' "Python ($py) was found, but the Python 'tkinter' GUI module is missing.
-Please install your system's python3-tk / tkinter package and run this script again."
     fi
 }
 
@@ -294,14 +234,14 @@ choose_setup_route() {
     reason="$1"
     hint="$2"
     if [ -t 0 ]; then
-        printf '\n%s\n\n' "$reason"
-        printf 'Do you have sudo / admin rights?\n'
-        printf '  [1] Yes (sudo/Admin): One-click command-line install of System Python + modules\n'
-        printf '      (%s)\n' "$hint"
-        printf '  [2] No sudo needed:   One-click Miniforge + conda "autochemy" env (Python 3.12)\n'
-        printf '  [3] Open python.org:  Open browser download page, then auto-install modules\n'
-        printf '  [4] Cancel\n'
-        printf 'Choose [1-4] (default 2): '
+        printf '\n%s\n\n' "$reason" >&2
+        printf 'Do you have sudo / admin rights?\n' >&2
+        printf '  [1] Yes (sudo/Admin): One-click command-line install of System Python + modules\n' >&2
+        printf '      (%s)\n' "$hint" >&2
+        printf '  [2] No sudo needed:   One-click Miniforge + conda "autochemy" env (Python 3.12)\n' >&2
+        printf '  [3] Open python.org:  Open browser download page, then auto-install modules\n' >&2
+        printf '  [4] Cancel\n' >&2
+        printf 'Choose [1-4] (default 2): ' >&2
         IFS= read -r choice || { echo "cancel"; return 0; }
         case "$choice" in
             1) echo "sudo" ;;
@@ -466,41 +406,16 @@ install_miniforge_cli() {
         return 1
     fi
 
-    CONDA_ROOT="$(cd -- "$(dirname "$CONDA_BIN")/.." 2>/dev/null && pwd)"
-    ENV_PY="$CONDA_ROOT/envs/autochemy/bin/python"
-    if [ ! -x "$ENV_PY" ] && [ -x "$HOME/.conda/envs/autochemy/bin/python" ]; then
-        ENV_PY="$HOME/.conda/envs/autochemy/bin/python"
-    fi
     if [ "$OS_NAME" = "Linux" ]; then
         TK_PKG="tk=*=xft_*"
     else
         TK_PKG="tk"
     fi
-    if [ -x "$ENV_PY" ]; then
-        echo "Updating existing conda environment 'autochemy' ($TK_PKG)..."
-        "$CONDA_BIN" install -n autochemy python=3.12 "$TK_PKG" pandas numpy matplotlib pillow ase paramiko --override-channels -c conda-forge -y || return 1
-    else
-        echo "Creating conda environment 'autochemy' (Python 3.12 + $TK_PKG + libraries)..."
-        "$CONDA_BIN" create -n autochemy python=3.12 "$TK_PKG" pandas numpy matplotlib pillow ase paramiko --override-channels -c conda-forge -y || return 1
-    fi
 
-    if [ ! -x "$ENV_PY" ]; then
-        for base in "$HOME/miniforge3" "$HOME/mambaforge" "$HOME/miniconda3" "$HOME/anaconda3" "$HOME/.conda" "/opt/conda"; do
-            if [ -x "$base/envs/autochemy/bin/python" ]; then
-                ENV_PY="$base/envs/autochemy/bin/python"
-                break
-            fi
-        done
-    fi
-    if [ ! -x "$ENV_PY" ]; then
-        ENV_PY="$("$CONDA_BIN" run -n autochemy python -c 'import sys; print(sys.executable)' 2>/dev/null || true)"
-    fi
-
-    if python_has_tk "$ENV_PY"; then
-        PYTHON_CMD="$ENV_PY"
-        return 0
-    fi
-    return 1
+    echo "Creating/updating conda environment 'autochemy' (Python 3.12 + $TK_PKG + libraries)..."
+    "$CONDA_BIN" create -n autochemy python=3.12 "$TK_PKG" pandas numpy matplotlib pillow ase paramiko --override-channels -c conda-forge -y || \
+    "$CONDA_BIN" install -n autochemy python=3.12 "$TK_PKG" pandas numpy matplotlib pillow ase paramiko --override-channels -c conda-forge -y || return 1
+    return 0
 }
 
 run_miniforge_setup_with_ui() {
@@ -522,219 +437,53 @@ run_miniforge_setup_with_ui() {
             notify_error "Miniforge setup failed (exit $rc). See log: $MF_LOG"
             return 1
         fi
-        # Re-resolve PYTHON_CMD from subshell output
-        for base in "$HOME/miniforge3" "$HOME/mambaforge" "$HOME/miniconda3" "$HOME/anaconda3" "$HOME/.conda" "/opt/conda"; do
-            if python_has_tk "$base/envs/autochemy/bin/python"; then
-                PYTHON_CMD="$base/envs/autochemy/bin/python"
-                return 0
-            fi
-        done
-        CONDA_BIN="$(find_conda_bin || true)"
-        if [ -n "$CONDA_BIN" ]; then
-            ENV_PY="$("$CONDA_BIN" run -n autochemy python -c 'import sys; print(sys.executable)' 2>/dev/null || true)"
-            if python_has_tk "$ENV_PY"; then
-                PYTHON_CMD="$ENV_PY"
-                return 0
-            fi
-        fi
-        return 1
+        return 0
     else
         install_miniforge_cli
         return $?
     fi
 }
 
-# Reuse the interpreter selected during an earlier setup if still valid (and Xft-enabled on Linux).
-if [ -f "$CFG" ]; then
-    IFS= read -r PYTHON_CMD < "$CFG" || PYTHON_CMD=""
-    PYTHON_CMD="$(printf '%s' "$PYTHON_CMD" | tr -d '\r')"
-    if ! python_has_xft_tk "$PYTHON_CMD"; then
-        PYTHON_CMD=""
-        rm -f "$CFG"
-    fi
-fi
+HINT="$(python_install_hint)"
+ROUTE="$(choose_setup_route "$SETUP_REASON" "$HINT")"
 
-try_repair_conda_xft() {
-    py_bad="$1"
-    env_prefix="$("$py_bad" -c 'import sys; print(sys.prefix)' 2>/dev/null || true)"
-    [ -n "$env_prefix" ] && [ -d "$env_prefix/conda-meta" ] || return 1
-    conda_bin="$(find_conda_bin || true)"
-    [ -n "$conda_bin" ] && [ -x "$conda_bin" ] || return 1
-    msg="Detected Python ($py_bad) uses legacy X11 bitmap fonts (no Xft antialiasing), which makes text pixelated and emojis break.
-
-Install sharp Xft-enabled Tk (tk=*=xft_*) from conda-forge into this environment now? (recommended)"
-    if ask_yes_no "$msg"; then
-        if [ ! -t 0 ] && command -v zenity >/dev/null 2>&1; then
-            (
-                "$conda_bin" install -p "$env_prefix" --override-channels -c conda-forge "tk=*=xft_*" -y > "$USER_DATA/xft_repair.log" 2>&1
-                echo "$?" > "$USER_DATA/.xft_rc.$$"
-            ) | zenity --progress --pulsate --no-cancel --auto-close \
-                --title="AutoChemy - Fixing Linux Font Rendering" \
-                --text="Upgrading conda Tk package to Xft antialiased build..." >/dev/null 2>&1 || true
-            rc=1
-            if [ -f "$USER_DATA/.xft_rc.$$" ]; then
-                IFS= read -r rc < "$USER_DATA/.xft_rc.$$" || rc=1
-                rm -f "$USER_DATA/.xft_rc.$$"
-            fi
-            [ "$rc" -eq 0 ] && python_has_xft_tk "$py_bad" && return 0
-        else
-            "$conda_bin" install -p "$env_prefix" --override-channels -c conda-forge "tk=*=xft_*" -y && python_has_xft_tk "$py_bad" && return 0
-        fi
-    fi
-    return 1
-}
-
-if [ -z "$PYTHON_CMD" ] && ! find_python; then
-    if [ -n "$PYTHON_NO_XFT" ]; then
-        if try_repair_conda_xft "$PYTHON_NO_XFT"; then
-            PYTHON_CMD="$PYTHON_NO_XFT"
-        fi
-    fi
-fi
-
-if [ -z "$PYTHON_CMD" ]; then
-    if [ -n "$PYTHON_NO_XFT" ]; then
-        SETUP_REASON="Found Python ($PYTHON_NO_XFT), but its Tk library lacks Xft antialiasing (causing pixelated bitmap fonts and missing symbols). Use conda-forge Xft Tk or system Python."
-    elif [ -n "$PYTHON_NO_TK" ]; then
-        SETUP_REASON="$(tk_missing_hint "$PYTHON_NO_TK")"
-    elif [ -n "$PYTHON_ANY_VER" ]; then
-        SETUP_REASON="Found Python $PYTHON_ANY_VER, which is older than Python 3.10 (AutoChemy requires Python 3.10+)."
-    else
-        SETUP_REASON="Python 3.10+ (with tkinter) is not installed or could not be found."
-    fi
-
-    HAS_GUI="0"
-    if [ "$OS_NAME" = "Darwin" ] || [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
-        HAS_GUI="1"
-    fi
-
-    if [ "$HAS_GUI" = "1" ] && [ -n "$PYTHON_ANY_TK" ] && [ -f "$ROOT/setup_env_helper.py" ]; then
-        HELPER_OUT="$USER_DATA/.helper_python.$$"
-        rm -f "$HELPER_OUT"
-        if "$PYTHON_ANY_TK" "$ROOT/setup_env_helper.py" "$SETUP_REASON" "$HELPER_OUT"; then
-            if [ -f "$HELPER_OUT" ]; then
-                IFS= read -r PYTHON_CMD < "$HELPER_OUT" || PYTHON_CMD=""
-                PYTHON_CMD="$(printf '%s' "$PYTHON_CMD" | tr -d '\r')"
-            fi
-        else
-            rm -f "$HELPER_OUT"
-            exit 1
-        fi
-        rm -f "$HELPER_OUT"
-    else
-        HINT="$(python_install_hint)"
-        ROUTE="$(choose_setup_route "$SETUP_REASON" "$HINT")"
-        case "$ROUTE" in
-            sudo)
-                if install_system_python_cli; then
-                    PYTHON_NO_TK=""
-                    find_python || true
-                else
-                    notify_error "Could not finish system Python installation automatically.
+case "$ROUTE" in
+    sudo)
+        install_system_python_cli || {
+            notify_error "Could not finish system Python installation automatically.
 Manual command: $HINT"
-                    exit 1
-                fi
-                ;;
-            conda)
-                run_miniforge_setup_with_ui || exit 1
-                ;;
-            web)
-                open_url_browser "https://www.python.org/downloads/" || true
-                if wait_for_manual_install; then
-                    PYTHON_NO_TK=""
-                    find_python || true
-                else
-                    exit 1
-                fi
-                ;;
-            cancel)
-                exit 1
-                ;;
-            *)
-                notify_error "$SETUP_REASON
+            exit 1
+        }
+        ;;
+    conda)
+        run_miniforge_setup_with_ui || exit 1
+        ;;
+    web)
+        open_url_browser "https://www.python.org/downloads/" || true
+        wait_for_manual_install || exit 1
+        ;;
+    cancel)
+        exit 2
+        ;;
+    *)
+        notify_error "$SETUP_REASON
 
 Option 1 (With sudo): $HINT
 Option 2 (No sudo): Install Miniforge + create conda 'autochemy' env
 Website: https://www.python.org/downloads/"
-                exit 1
-                ;;
-        esac
-    fi
-
-    if [ -z "$PYTHON_CMD" ] || ! python_has_tk "$PYTHON_CMD"; then
-        notify_error "$SETUP_REASON
-Manual install: $(python_install_hint)"
         exit 1
-    fi
-fi
+        ;;
+esac
 
-if ! python_has_deps "$PYTHON_CMD"; then
-    echo "Some Python libraries are missing for $PYTHON_CMD."
-    if ask_yes_no "Some Python libraries are missing. Install them now? (needs internet)"; then
-        # Avoid PEP 668 externally-managed-environment errors by using a project .venv
-        # whenever the selected interpreter is not already inside a virtual/conda environment.
-        is_in_env="$("$PYTHON_CMD" -c 'import os, sys; print(1 if (sys.prefix != sys.base_prefix or os.environ.get("CONDA_PREFIX")) else 0)' 2>/dev/null || echo 0)"
-        if [ "$is_in_env" != "1" ]; then
-            case "$PYTHON_CMD" in
-                "$ROOT/.venv/"*) ;;
-                *)
-                    echo "Creating virtual environment in $ROOT/.venv..."
-                    if "$PYTHON_CMD" -m venv "$ROOT/.venv" >/dev/null 2>&1 && python_has_tk "$ROOT/.venv/bin/python"; then
-                        PYTHON_CMD="$ROOT/.venv/bin/python"
-                    else
-                        echo "Note: Could not create .venv (python3-venv may not be installed); installing with $PYTHON_CMD directly."
-                    fi
-                    ;;
-            esac
-        fi
-
-        echo "Launching setup..."
-        if ! "$PYTHON_CMD" "$ROOT/install_deps.py" "$REQ"; then
-            notify_error "Dependency installation failed. Check internet connection or run:
-$PYTHON_CMD -m pip install -r \"$REQ\""
-            exit 1
-        fi
-
-        if ! python_has_deps "$PYTHON_CMD"; then
-            notify_error "Required Python libraries (pandas, numpy, matplotlib, pillow, ase) are still missing after installation."
-            exit 1
-        fi
+BOOT_PY="$(find_any_bootstrap_python || true)"
+if [ -n "$BOOT_PY" ] && [ -f "$LAUNCH_PY" ]; then
+    if [ "$FORCE_SETUP" -eq 1 ]; then
+        exec "$BOOT_PY" "$LAUNCH_PY" --recheck "$@"
     else
-        echo "Cancelled. Run Start_AutoChemy.sh again when ready."
-        exit 1
+        exec "$BOOT_PY" "$LAUNCH_PY" "$@"
     fi
 fi
 
-if [ "$OS_NAME" = "Linux" ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
-    notify_error "No graphical display found (DISPLAY and WAYLAND_DISPLAY are unset).
-If connecting over SSH, reconnect with X11 forwarding (ssh -X)."
-    exit 1
-fi
-
-if [ "$OS_NAME" = "Linux" ] && [ -z "${FONTCONFIG_PATH:-}" ] && [ -f "/etc/fonts/fonts.conf" ]; then
-    HAS_OUTLINE_FONT="$("$PYTHON_CMD" -c 'import tkinter as tk, tkinter.font as f; r=tk.Tk(); r.withdraw(); fams={x.lower() for x in f.families(r)}; r.destroy(); print(1 if any(k in fams for k in ("ubuntu","cantarell","noto sans","liberation sans","dejavu sans")) else 0)' 2>/dev/null || echo 1)"
-    if [ "$HAS_OUTLINE_FONT" = "0" ]; then
-        export FONTCONFIG_PATH="/etc/fonts"
-    fi
-fi
-
-printf '%s\n' "$PYTHON_CMD" > "$CFG"
-echo "Opening AutoChemy using $PYTHON_CMD..."
-cd "$ROOT" || exit 1
-
-nohup "$PYTHON_CMD" "$ROOT/autochemy.py" >"$LOG_FILE" 2>&1 </dev/null &
-APP_PID=$!
-
-sleep 2
-if ! kill -0 "$APP_PID" 2>/dev/null; then
-    wait "$APP_PID" 2>/dev/null
-    RC=$?
-    if [ "$RC" -ne 0 ]; then
-        ERR_TAIL="$(tail -n 25 "$LOG_FILE" 2>/dev/null || true)"
-        notify_error "AutoChemy failed to start (exit code $RC).
-See log: $LOG_FILE
-
-$ERR_TAIL"
-        exit "$RC"
-    fi
-fi
+notify_error "Python installation completed, but no Python executable was detected automatically.
+Manual command: $HINT"
+exit 1
