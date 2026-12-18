@@ -1,52 +1,197 @@
-AutoChemy
+<div align="center">
 
-AutoChemy is a free and user-friendly computational chemistry platform designed to simplify quantum chemistry workflows for students, researchers, and educators. The software provides an integrated graphical environment for preparing, running, and analyzing calculations without requiring extensive command-line experience.
+<img src="modules/data/autochemy_logo.png" alt="AutoChemy — Automate Computational Chemistry" width="460" />
 
-AutoChemy supports both molecular and periodic systems. ORCA and Quantum ESPRESSO are both integrated, enabling workflows for molecular quantum chemistry as well as periodic (solid-state) calculations within a single application.
+### *A free, cross-platform computational chemistry suite for preparing, running, analyzing, and visualizing molecular and periodic quantum chemistry workflows — from input generation to publication-ready figures.*
 
+<p>
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-0f172a?style=for-the-badge" alt="Platforms: Windows, macOS, Linux" />
+  <img src="https://img.shields.io/badge/Python-3.10%2B-2563eb?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20(Academic%20%2F%20Non--Commercial)-16a34a?style=for-the-badge" alt="License: MIT (Academic / Non-Commercial)" /></a>
+</p>
 
-Installation Guide video : https://www.youtube.com/watch?v=PWoCmkNO5gs
+<p>
+  <a href="https://www.youtube.com/watch?v=PWoCmkNO5gs"><img src="https://img.shields.io/badge/YouTube-Installation%20Guide-ef4444?style=flat-square&logo=youtube&logoColor=white" alt="YouTube Installation Guide" /></a>
+  <a href="AutoChemy_Feature_Overview.pdf"><img src="https://img.shields.io/badge/Docs-Feature%20Overview%20PDF-f97316?style=flat-square&logo=adobeacrobatreader&logoColor=white" alt="Feature Overview PDF" /></a>
+  <a href="mailto:autochemy.xyz@gmail.com"><img src="https://img.shields.io/badge/Contact-autochemy.xyz%40gmail.com-0ea5e9?style=flat-square&logo=gmail&logoColor=white" alt="Contact autochemy.xyz@gmail.com" /></a>
+</p>
 
-Key Features
-Support for molecular and periodic systems
-ORCA integration for molecular quantum chemistry (input generation and job setup)
-Quantum ESPRESSO integration for periodic systems
-xTB-based geometry optimization and semiempirical calculations
-Potential Energy Surface (PES) analysis and plotting
-Conformational sampling and molecular structure analysis
-Orbital localization and orbital visualization tools
-Distortion–Interaction Analysis (DIA)
-Bond length and molecular geometry analysis
-Output parsing and visualization utilities
-Local and remote HPC job management support
-Interactive molecular viewers and analysis tools
-Purpose
+<p>
+  <a href="#why-autochemy">Highlights</a> •
+  <a href="#modules">Modules</a> •
+  <a href="#quick-start">Quick Start</a> •
+  <a href="#the-autochemy-team">The Team</a> •
+  <a href="#community--collaboration">Join &amp; Collaborate</a> •
+  <a href="#citation">Citation</a> •
+  <a href="#disclaimer--license">License</a>
+</p>
 
-AutoChemy aims to make computational chemistry more accessible by combining commonly used workflows into a single graphical application. With ORCA and Quantum ESPRESSO integrated, it covers both molecular and periodic systems and is particularly useful for teaching, learning, and performing routine quantum chemistry calculations efficiently.
+</div>
 
-Current Release
+---
 
-Version: Beta v1.1
-Platform: Windows
+## Why AutoChemy?
 
-Installation & Setup
+AutoChemy brings everyday quantum chemistry, electronic structure analysis, machine learning, and publication-grade figure generation into a single, cohesive desktop application — built by researchers to help students, educators, and computational chemists spend less time wrestling with scripts and more time on science.
 
-To start using AutoChemy:
-1. Ensure you have Python 3.10+ installed on your system.
-2. Double-click `Start AutoChemy.bat` to install dependencies and launch the application.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Unified Molecular &amp; Periodic Workflows</h3>
+      <p>Prepare inputs, inspect results, and visualize structures across <strong>ORCA</strong>, <strong>xTB / g-xTB</strong>, <strong>CREST / GOAT</strong>, <strong>TURBOMOLE</strong>, <strong>Quantum ESPRESSO</strong>, and <strong>ASE</strong> inside one consistent interface.</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Publication-Class 2D &amp; 3D Rendering</h3>
+      <p>Powered by a native <strong>C++17 accelerated engine</strong> (with automatic NumPy fallback) for studio-lit 3D molecules, SSAO, orbital isosurfaces, PowerPoint 3D (<code>.glb</code>) animations, and ACS-style 2D skeletal structures.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Adaptive &amp; Ergonomic Interface</h3>
+      <p>Switch seamlessly between <strong>Beginner</strong> and <strong>Experienced</strong> modes, toggle <strong>Light / Dark</strong> themes, customize editor font sizes, and pick up right where you left off with automatic session restore.</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Zero-Friction Cross-Platform Setup</h3>
+      <p>Unified launchers auto-detect Python, Conda, Miniforge, Anaconda, or <code>.venv</code> on Windows, macOS, and Linux — complemented by a built-in <strong>One-Click xTB / g-xTB Installer</strong> and SSH/SFTP HPC job management.</p>
+    </td>
+  </tr>
+</table>
 
-> **Note for Windows Users**: Because you downloaded this project from the internet, Windows may display a "Publisher could not be verified" security warning when you first run the `.bat` file. This is completely normal. Simply uncheck the **"Always ask before opening this file"** box and click **Run** to proceed.
+---
 
-License
+## Modules
 
-This project is distributed under the terms of the included license file.
+### Molecular Workspace
 
-Disclaimer
+| # | Module | Capabilities |
+| :-: | :--- | :--- |
+| **1** | **Input Creator** | Guided ORCA input deck builder with Beginner & Experienced modes, functional/basis/solvent presets, geometry tools, and direct handoff to Orbitals and local or HPC job execution. |
+| **2** | **Output Viewer** | Interactive ORCA output dashboard featuring summary cards, 3D geometry viewer, optimization convergence plots, IR & UV-Vis spectra, thermochemistry, population analysis, diagnostics, and batch tables. |
+| **3** | **Orbitals** | Standalone Frontier Molecular Orbital (HOMO–LUMO) visualizer with clickable energy-level diagrams, synchronized 3D isosurfaces (C++17 Surface-Nets + NumPy fallback), and Gaussian `.cube` / TURBOMOLE `.plt` support. |
+| **4** | **Excited State** | Dedicated excited-state / CC2 / TURBOMOLE (`jobex`) analysis suite with read-only run inspection, state-resolved spectra, linked Natural Transition Orbitals (NTOs), offline HTML dashboards, and a dockable/detachable terminal. |
+| **5** | **PES Plot** | Interactive Potential Energy Surface & reaction-coordinate profile builder from ORCA outputs, supporting multi-pathway layouts, `+ / −` reagent arrows, custom styling, annotations, and high-resolution export. |
+| **6** | **Publication Studio** | CYLview-class native 3D renderer (3-light studio shading, soft cast shadows, SSAO, depth-of-field, crisp outlines), **PowerPoint 3D (`.glb`) static & animated trajectory export** (IRC, NEB, optimization, TS imaginary modes), and a **2D ChemDraw & Slide tab** (ACS 1996 skeletal conversion, CDXML/SVG/PNG, ReShiki bridge, PowerPoint copy/paste). |
+| **7** | **DIA** | Distortion–Interaction (Activation-Strain) Analysis along IRC/scan trajectories with automatic fragment detection, ORCA single-point generation, and $\Delta E = \Delta E_{\text{dist}} + \Delta E_{\text{int}}$ plotting. |
+| **8** | **Orbital Creator** | Localized orbital & QRO workflows (`orca_loc` / `orca_plot`) for generating Gaussian `.cube` and `.plt` files. |
+| **9** | **ML** | Chemistry descriptor regression workbench: CSV loader, feature selection (SIS, distance correlation, mutual information), model training, and evaluation. |
+| **10** | **xTB & Conformational Analysis** | Standalone GFN-xTB / g-xTB workflow hub and CREST/GOAT conformational sampling, powered by a built-in **One-Click xTB / g-xTB Installer** for macOS, Windows, and Linux. |
 
-AutoChemy is developed as an academic and educational project. While every effort is made to ensure scientific accuracy, users should independently verify computational results before using them in research publications.
+### Periodic Workspace & HPC Job Management
 
-Feedback and Support
+| Workspace | Capabilities |
+| :--- | :--- |
+| **Periodic (`AutoChemy Materials`)** | Embedded ASE-powered structure workspace for periodic and solid-state modeling alongside Quantum ESPRESSO workflows. |
+| **Job Manager (Local & Remote HPC)** | Multi-cluster SSH/SFTP manager (Paramiko) with per-user cluster profiles, live job submission and queue monitoring, remote file browser/downloader, and an embedded terminal (passwords and OTPs are never saved). |
 
-We are researcher-developers and continuously improving AutoChemy. If you encounter bugs, scientific inconsistencies, or feature requests, please report them through the GitHub repository.
+---
 
-If you find AutoChemy useful, please consider supporting the project by sharing it with fellow students, researchers, and computational chemists.
+## Quick Start
+
+### 1. Prerequisites
+- **Python 3.10+** (on launch, AutoChemy's unified launcher automatically discovers Python, Conda/Miniforge/Anaconda, or `.venv` and installs dependencies from [`requirements.txt`](requirements.txt)).
+
+### 2. Clone the Repository
+```bash
+git clone https://github.com/NitishAuto/Autochemy.git
+cd Autochemy
+```
+
+### 3. Launch AutoChemy
+
+| Platform | How to Launch |
+| :--- | :--- |
+| **Windows** | Double-click `Start AutoChemy.bat` |
+| **macOS** | Double-click `Start_AutoChemy.command` (or run `bash ./Start_AutoChemy.sh`) |
+| **Linux** | Run `bash ./Start_AutoChemy.sh` (or launch via `AutoChemy.desktop`) |
+
+> [!NOTE]
+> **Windows Users:** When you first run `Start AutoChemy.bat`, Windows may show a *"Publisher could not be verified"* security prompt because the script was downloaded from the internet. Uncheck **"Always ask before opening this file"** and click **Run** to proceed.
+
+> [!TIP]
+> - Need **xTB / g-xTB**? Use the built-in **One-Click xTB / g-xTB Installer** directly inside AutoChemy (automatically verified via SHA-256).
+> - Prefer a visual walkthrough? Watch the **[Installation Guide Video](https://www.youtube.com/watch?v=PWoCmkNO5gs)** or browse the **[AutoChemy Feature Overview PDF](AutoChemy_Feature_Overview.pdf)**.
+
+---
+
+## The AutoChemy Team
+
+<table align="center">
+  <tr>
+    <td align="center" width="33%" valign="top">
+      <img src="docs/assets/team_nitish.png" width="128" alt="Nitish Kumar Singh" /><br /><br />
+      <strong>Nitish Kumar Singh</strong><br />
+      <sub>Input Creator · PES Plot · xTB · Conformational Analysis · Publication Studio · Orbitals · Excited State</sub>
+    </td>
+    <td align="center" width="33%" valign="top">
+      <img src="docs/assets/team_saurabh.png" width="128" alt="Saurabh Singh Negi" /><br /><br />
+      <strong>Saurabh Singh Negi</strong><br />
+      <sub>Output Viewer · DIA · Orbital Creator · ML</sub>
+    </td>
+    <td align="center" width="33%" valign="top">
+      <img src="docs/assets/team_anson.png" width="128" alt="Anson Thomas" /><br /><br />
+      <strong>Anson Thomas</strong><br />
+      <sub>AutoChemy Materials</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Community & Collaboration
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Motivated by Science</h3>
+      <p>Built by young researchers to support the scientific community, helping you save time and focus on what matters most: new ideas and science.</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Never Settle for Less</h3>
+      <p>We are committed to ensuring you never have to compromise on quality or features.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Feedback &amp; Support</h3>
+      <p>We are researchers and learning developers doing our best to improve AutoChemy. If you find any bugs, scientific inaccuracies, or unexpected results, please <a href="https://github.com/NitishAuto/Autochemy/issues">open an issue</a> or email <a href="mailto:autochemy.xyz@gmail.com">autochemy.xyz@gmail.com</a> so we can fix them for everyone.</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Share</h3>
+      <p>AutoChemy is free and open-source. We would be thrilled to see it used in workshops to teach computational chemistry, or to help researchers save valuable time. Please share it with fellow students, educators, and computational chemists!</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Join Us</h3>
+      <p>We are looking for contributors for testing and development. If you would like to contribute to AutoChemy, join us!<br /><br />Email: <a href="mailto:autochemy.xyz@gmail.com">autochemy.xyz@gmail.com</a></p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Collaborate with Us</h3>
+      <p>Working on an experimental or computational project, or stuck with a system in AutoChemy? Reach out to discuss computational support, consultations, or a research collaboration.<br /><br />Email: <a href="mailto:autochemy.xyz@gmail.com">autochemy.xyz@gmail.com</a></p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Citation
+
+If AutoChemy helps your research or teaching, please consider citing it in your publications:
+
+```bibtex
+@software{autochemy,
+  title = {{AutoChemy: Computational Chemistry Suite}},
+  url   = {https://github.com/NitishAuto/Autochemy}
+}
+```
+
+---
+
+## Disclaimer & License
+
+> **Scientific Verification Disclaimer:** AutoChemy is developed as an academic and educational project. While every effort is made to ensure scientific accuracy, users should independently verify computational results before using them in research publications.
+
+AutoChemy is distributed under the **MIT License (with Commercial Use Exception)** — see [`LICENSE`](LICENSE) for full terms:
+- **Permitted without separate commercial permission:** personal projects, academic and non-commercial research, teaching, training, workshops, educational demonstrations, and open-source distribution with attribution.
+- **Commercial use:** requires prior written permission from the copyright holders (**Nitish Kumar Singh** and **Saurabh Negi**) via [`autochemy.xyz@gmail.com`](mailto:autochemy.xyz@gmail.com).
+- **Third-party components:** external tools and upstream packages (such as CREST, xTB/g-xTB, and ASE) remain governed by their own respective licenses.
