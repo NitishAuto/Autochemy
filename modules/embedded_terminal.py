@@ -745,13 +745,37 @@ class EmbeddedTerminal(ttk.Frame):
         key_filename: str = "",
         prompt_callback=None,
         prefer_system_ssh: bool = False,
+        proxy_jump: str = "",
+        jump_mode: str = "auto",
+        remote_alias: str = "",
     ) -> str:
-        """Start a remote shell. Returns a short status string."""
+        """Start a remote shell. Supports Direct, ProxyJump (-J), and Remote-Hop chains."""
         if self.is_live():
             self.text.focus_set()
             return "Already connected."
         self.close(show_placeholder=False)
         self._reset_screen()
+
+        # Auto-resolve proxy_jump / remote_alias from AutoChemy stores & ~/.ssh/config if omitted.
+        eff_jump = (proxy_jump or "").strip()
+        eff_mode = (jump_mode or "auto").strip().lower()
+        eff_alias = (remote_alias or "").strip()
+        try:
+            from modules import hpc_backend as _hb
+            info = _hb._lookup_hop_info(host)
+            if info:
+                if not eff_jump and info.get("proxy_jump"):
+                    eff_jump = str(info["proxy_jump"]).strip()
+                if not eff_alias and info.get("remote_alias"):
+                    eff_alias = str(info["remote_alias"]).strip()
+                if not username and info.get("username"):
+                    username = str(info["username"]).strip()
+                if eff_mode == "auto" and info.get("jump_mode"):
+                    eff_mode = str(info["jump_mode"]).strip().lower() or "auto"
+        except Exception:
+            pass
+
+        hops = [h.strip() for h in eff_jump.split(",") if h.strip() and h.strip().lower() != "none"]
 
         # Prefer system ssh + PTY (MobaXterm-style): password / OTP is typed
         # in the terminal itself. Paramiko is only a fallback when ssh is missing
@@ -759,11 +783,7 @@ class EmbeddedTerminal(ttk.Frame):
         ssh_bin = shutil.which("ssh")
         use_system = (os.name != "nt") and (prefer_system_ssh or not password)
         if use_system and ssh_bin:
-            # accept-new = auto-answer the first-time "Are you sure... yes/no?"
-            # host-key prompt (no typing "yes"). Changed keys are repaired by
-            # the UI layer (ssh-keygen -R + one reconnect).
-            cmd = [
-                ssh_bin,
+            base_opts = [
                 "-tt",
                 "-o",
                 "StrictHostKeyChecking=accept-new",
@@ -771,14 +791,43 @@ class EmbeddedTerminal(ttk.Frame):
                 "UpdateHostKeys=yes",
                 "-o",
                 "ConnectTimeout=25",
+            ]
+            if hops and (eff_mode == "remote_hop" or (eff_mode == "auto" and eff_alias)):
+                # Hop through each jump server so the jump server's own ~/.ssh/config & keys are used.
+                import shlex as _shlex
+                target_dest = eff_alias or (f"{username}@{host}" if username else host)
+                target_port_part = f"-p {int(port)} " if (not eff_alias and int(port or 22) != 22) else ""
+                inner = f"ssh -tt -o StrictHostKeyChecking=accept-new {target_port_part}{_shlex.quote(target_dest)}"
+                for hop in reversed(hops[1:]):
+                    inner = f"ssh -tt -o StrictHostKeyChecking=accept-new {_shlex.quote(hop)} {_shlex.quote(inner)}"
+                cmd = [ssh_bin] + base_opts
+                if key_filename:
+                    cmd += ["-i", key_filename]
+                cmd += [hops[0], inner]
+                self.open(cmd)
+                self.text.focus_set()
+                route = " -> ".join(hops + [eff_alias or host])
+                return f"Opened chained SSH [D{len(hops) + 1}: {route}] via jump server keys."
+
+            # Direct or standard ProxyJump (-J)
+            cmd = [ssh_bin] + base_opts
+            if key_filename:
+                cmd += ["-i", key_filename]
+            if hops:
+                cmd += ["-J", ",".join(hops)]
+            cmd += [
                 "-p",
                 str(int(port or 22)),
-                f"{username}@{host}",
+                f"{username}@{host}" if username else host,
             ]
-            if key_filename:
-                cmd[1:1] = ["-i", key_filename]
             self.open(cmd)
             self.text.focus_set()
+            if hops:
+                route = " -> ".join(hops + [host])
+                return (
+                    f"Opened ssh [D{len(hops) + 1}: {route}] via ProxyJump. "
+                    "Type your password / challenge in this terminal if asked."
+                )
             return (
                 f"Opened ssh to {username}@{host}:{port}. "
                 "Type your password / challenge in this terminal if asked."

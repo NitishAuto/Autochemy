@@ -209,6 +209,12 @@ class SSHSetupDialog(tk.Toplevel):
 
     _KEY_AUTO_LABEL = "Auto-create ~/.ssh/id_ed25519"
     _KEY_BROWSE_LABEL = "Browse local key..."
+    _JUMP_MODE_LABELS = {
+        "auto": "Auto (Local key -> Remote hop)",
+        "proxy_jump": "ProxyJump (Local key)",
+        "remote_hop": "Remote Hop (Jump server key)",
+    }
+    _JUMP_LABEL_TO_CODE = {v: k for k, v in _JUMP_MODE_LABELS.items()}
 
     def __init__(
         self,
@@ -225,14 +231,17 @@ class SSHSetupDialog(tk.Toplevel):
         self.on_changed = on_changed
         self._busy = False
         self._edit_old_name: Optional[str] = None
+        self._edit_remote_alias: str = ""
+        self._edit_remote_key_hint: str = ""
+        self._edit_discovered_via: str = ""
         self._key_label_to_path: Dict[str, str] = {}
         self._ui_q: "queue.Queue[Callable[[], None]]" = queue.Queue()
         self._pump_job: Optional[str] = None
         self._closed = threading.Event()
 
         self.title("Passwordless SSH & Remote Files Setup")
-        self.geometry("820x640")
-        self.minsize(720, 560)
+        self.geometry("920x680")
+        self.minsize(780, 580)
         try:
             self.transient(parent.winfo_toplevel())
         except Exception:
@@ -247,6 +256,9 @@ class SSHSetupDialog(tk.Toplevel):
         self.v_port = tk.StringVar(value="22")
         self.v_remote_dir = tk.StringVar(value="~")
         self.v_key_choice = tk.StringVar()
+        self.v_proxy_jump = tk.StringVar(value="")
+        self.v_jump_mode = tk.StringVar(value=self._JUMP_MODE_LABELS["auto"])
+        self.v_max_depth = tk.StringVar(value="4")
         self.v_write_config = tk.BooleanVar(value=True)
         self.v_add_jm = tk.BooleanVar(value=True)
         self.v_status = tk.StringVar(value="Ready.")
@@ -362,6 +374,17 @@ class SSHSetupDialog(tk.Toplevel):
         self.key_combo.grid(row=2, column=3, sticky="ew", pady=4)
         self.key_combo.bind("<<ComboboxSelected>>", self._on_key_selected)
 
+        ttk.Label(form, text="Jump Host (optional):").grid(row=3, column=0, sticky="w", pady=4, padx=(0, 6))
+        ttk.Entry(form, textvariable=self.v_proxy_jump).grid(row=3, column=1, sticky="ew", pady=4, padx=(0, 14))
+        ttk.Label(form, text="Jump Mode:").grid(row=3, column=2, sticky="w", pady=4, padx=(0, 6))
+        self.jump_mode_combo = ttk.Combobox(
+            form,
+            textvariable=self.v_jump_mode,
+            values=list(self._JUMP_MODE_LABELS.values()),
+            state="readonly",
+        )
+        self.jump_mode_combo.grid(row=3, column=3, sticky="ew", pady=4)
+
         opts = ttk.Frame(t_easy)
         opts.pack(fill=tk.X, pady=(8, 6))
         ttk.Checkbutton(
@@ -419,15 +442,15 @@ class SSHSetupDialog(tk.Toplevel):
         t_hosts = ttk.Frame(self.nb, padding=10)
         self.nb.add(t_hosts, text="Saved & Detected SSH Hosts")
 
-        cols = ("name", "target", "key", "source", "status")
-        heads = ("Name", "Server (user@host)", "Key", "Source", "Status")
-        widths = (130, 210, 145, 100, 150)
+        cols = ("name", "target", "route", "key", "source", "status")
+        heads = ("Name", "Server (user@host)", "Route / Depth", "Key", "Source", "Status")
+        widths = (115, 195, 175, 145, 95, 125)
         twrap = ttk.Frame(t_hosts)
         twrap.pack(fill=tk.BOTH, expand=True)
         self.hosts_tree = ttk.Treeview(twrap, columns=cols, show="headings", selectmode="browse", height=12)
         for c, h, w in zip(cols, heads, widths):
             self.hosts_tree.heading(c, text=h)
-            self.hosts_tree.column(c, width=w, minwidth=70, stretch=(c in ("target", "status")))
+            self.hosts_tree.column(c, width=w, minwidth=70, stretch=(c in ("target", "route", "status")))
         ysb = ttk.Scrollbar(twrap, orient=tk.VERTICAL, command=self.hosts_tree.yview)
         self.hosts_tree.configure(yscrollcommand=ysb.set)
         self.hosts_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -449,7 +472,25 @@ class SSHSetupDialog(tk.Toplevel):
             hbtns, text="Restore Hidden", command=self._restore_hidden_hosts
         )
         self.btn_restore_hidden.pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(hbtns, text="Rescan ~/.ssh", command=self._rescan_all).pack(side=tk.RIGHT)
+
+        hbtns2 = ttk.Frame(t_hosts)
+        hbtns2.pack(fill=tk.X, pady=(6, 0))
+        self.btn_scan_hops = ttk.Button(
+            hbtns2,
+            text="Scan Remote Hops (Loop)...",
+            command=self._scan_remote_hops,
+        )
+        self.btn_scan_hops.pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Label(hbtns2, text="Max depth:").pack(side=tk.LEFT, padx=(2, 4))
+        ttk.Spinbox(hbtns2, from_=1, to=hb.MAX_HOP_DEPTH, width=3, textvariable=self.v_max_depth).pack(
+            side=tk.LEFT, padx=(0, 8)
+        )
+        ttk.Label(
+            hbtns2,
+            text="Discovers remote ~/.ssh/config & keys on connected servers (with loop protection).",
+            font=("TkDefaultFont", 8, "italic"),
+        ).pack(side=tk.LEFT)
+        ttk.Button(hbtns2, text="Rescan ~/.ssh", command=self._rescan_all).pack(side=tk.RIGHT)
 
         # Bottom status + Close
         bot = ttk.Frame(outer)
@@ -468,6 +509,12 @@ class SSHSetupDialog(tk.Toplevel):
             self.v_port.set(str(prefill["port"]))
         if prefill.get("remote_dir"):
             self.v_remote_dir.set(str(prefill["remote_dir"]))
+        self.v_proxy_jump.set(str(prefill.get("proxy_jump") or "").strip())
+        jm = str(prefill.get("jump_mode") or "auto").strip().lower()
+        self.v_jump_mode.set(self._JUMP_MODE_LABELS.get(jm, self._JUMP_MODE_LABELS["auto"]))
+        self._edit_remote_alias = str(prefill.get("remote_alias") or "").strip()
+        self._edit_remote_key_hint = str(prefill.get("remote_key_hint") or "").strip()
+        self._edit_discovered_via = str(prefill.get("discovered_via") or "").strip()
         kp = str(prefill.get("key_path") or "").strip()
         if kp:
             for lbl, path in self._key_label_to_path.items():
@@ -610,6 +657,7 @@ class SSHSetupDialog(tk.Toplevel):
             self.store.default_key_path = priv
             self.store.save()
             self._refresh_keys(select_path=priv)
+        jump_mode = self._JUMP_LABEL_TO_CODE.get(self.v_jump_mode.get(), "auto")
         return skm.SSHHostEntry(
             name=name,
             host=host,
@@ -618,6 +666,11 @@ class SSHSetupDialog(tk.Toplevel):
             key_path=kp,
             remote_dir=self.v_remote_dir.get().strip() or "~",
             source="autochemy",
+            proxy_jump=self.v_proxy_jump.get().strip(),
+            jump_mode=jump_mode,
+            remote_alias=self._edit_remote_alias,
+            remote_key_hint=self._edit_remote_key_hint,
+            discovered_via=self._edit_discovered_via,
         )
 
     def _set_busy(self, busy: bool, msg: str = "") -> None:
@@ -734,18 +787,29 @@ class SSHSetupDialog(tk.Toplevel):
         for entry in self.store.all_hosts():
             iid = f"{entry.name}::{entry.display_target()}"
             self._hosts_cache[iid] = entry
-            key_lbl = os.path.basename(entry.key_path) if entry.key_path else "(auto)"
+            if entry.remote_key_hint and not entry.key_path:
+                key_lbl = f"remote ({entry.remote_key_hint})"
+            elif entry.key_path and entry.remote_key_hint:
+                key_lbl = f"{os.path.basename(entry.key_path)} / {entry.remote_key_hint}"
+            elif entry.key_path:
+                key_lbl = os.path.basename(entry.key_path)
+            else:
+                key_lbl = "(auto)"
             if entry.passwordless_verified:
                 st = "Passwordless OK"
             elif self.pool.is_connected(entry.name):
                 st = "Connected"
             else:
                 st = "Not tested"
+            route_lbl = entry.route_label()
+            src_lbl = entry.source
+            if entry.discovered_via and not src_lbl.startswith("remote_hop"):
+                src_lbl = f"{src_lbl} + hop"
             self.hosts_tree.insert(
                 "",
                 tk.END,
                 iid=iid,
-                values=(entry.name, entry.display_target(), key_lbl, entry.source, st),
+                values=(entry.name, entry.display_target(), route_lbl, key_lbl, src_lbl, st),
             )
         if hasattr(self, "btn_restore_hidden"):
             n_hidden = len(self.store.ignored_hosts)
@@ -882,6 +946,94 @@ class SSHSetupDialog(tk.Toplevel):
         else:
             self.v_status.set("Rescanned ~/.ssh keys and hosts.")
 
+    def _scan_remote_hops(self) -> None:
+        if self._busy:
+            return
+        selected = self._selected_tree_host()
+        if selected is not None:
+            seeds = [selected]
+        else:
+            all_h = self.store.all_hosts()
+            seeds = [h for h in all_h if h.hop_depth() == 1] or all_h
+        if not seeds:
+            messagebox.showinfo(
+                "No SSH Hosts",
+                "Add or configure at least one SSH server before scanning remote hops.",
+                parent=self,
+            )
+            return
+        try:
+            max_depth = int(self.v_max_depth.get().strip() or "4")
+        except ValueError:
+            max_depth = 4
+        max_depth = max(1, min(max_depth, hb.MAX_HOP_DEPTH))
+        _prompt_fn, confirm_fn = _make_tk_prompt_confirm(
+            self, post_fn=self._post_ui, cancel_event=self._closed
+        )
+        self._set_busy(True, f"Scanning remote SSH hops (max depth {max_depth})...")
+        try:
+            self.btn_scan_hops.configure(state=tk.DISABLED)
+        except tk.TclError:
+            pass
+
+        def _prog(msg: str) -> None:
+            self._post_ui(lambda m=msg: self.v_status.set(m))
+
+        def _worker():
+            report = skm.discover_remote_hops(
+                seeds,
+                pool=self.pool,
+                store=self.store,
+                max_depth=max_depth,
+                recursive=True,
+                confirm=confirm_fn,
+                progress=_prog,
+                connect_timeout=8.0,
+            )
+
+            def _done():
+                self._set_busy(False)
+                try:
+                    self.btn_scan_hops.configure(state=tk.NORMAL)
+                except tk.TclError:
+                    pass
+                self._refresh_hosts_tree()
+                self._notify_changed()
+                disc = report["discovered"]
+                n_ok = sum(1 for h in disc if h.passwordless_verified)
+                max_d = report["max_depth_reached"]
+                n_cyc = len(report["cycles"])
+                summary = (
+                    f"Remote hop scan complete: {len(disc)} hop(s) found "
+                    f"({n_ok} passwordless), max depth reached: D{max_d}/{report['depth_limit']}"
+                )
+                if n_cyc:
+                    summary += f", {n_cyc} loop(s) prevented"
+                self.v_status.set(summary)
+                if disc or report["remote_keys"]:
+                    lines = [summary, ""]
+                    for srv, keys in report["remote_keys"].items():
+                        lines.append(f"Remote keys on {srv}: {', '.join(keys)}")
+                    if disc:
+                        lines.append("")
+                        for h in disc:
+                            st = "Passwordless OK" if h.passwordless_verified else "Discovered"
+                            lines.append(f"  - [{h.route_label()}] {h.display_target()} ({st})")
+                    if report["cycles"]:
+                        lines.append("")
+                        lines.extend(report["cycles"][:5])
+                    messagebox.showinfo("Remote SSH Hops Discovered", "\n".join(lines), parent=self)
+                elif report["errors"]:
+                    messagebox.showwarning(
+                        "Remote Hop Scan",
+                        "No downstream SSH hops found.\n\nDetails:\n" + "\n".join(report["errors"][:5]),
+                        parent=self,
+                    )
+
+            self._post_ui(_done)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
 
 # --------------------------------------------------------------------------
 # Unified Local + Remote SSH File Browser
@@ -936,6 +1088,7 @@ class SmartFileDialog(tk.Toplevel):
         self._nav_loading = False
         self._transfer_active = False
         self._nav_gen = 0
+        self._auto_scanned_hosts: set[str] = set()
         self._closed = threading.Event()
         self._ui_q: "queue.Queue[Callable[[], None]]" = queue.Queue()
         self._pump_job: Optional[str] = None
@@ -1087,8 +1240,11 @@ class SmartFileDialog(tk.Toplevel):
         self.loc_tree.tag_configure("connected", foreground="#15803d")
         self.loc_tree.tag_configure("muted", foreground="#64748b")
 
+        ttk.Button(side, text="Scan Remote Hops...", command=self._scan_remote_hops_sidebar).pack(
+            fill=tk.X, pady=(6, 0)
+        )
         ttk.Button(side, text="+ Setup / Manage SSH...", command=self._open_ssh_setup).pack(
-            fill=tk.X, pady=(8, 0)
+            fill=tk.X, pady=(4, 0)
         )
 
         # Right pane
@@ -1196,6 +1352,17 @@ class SmartFileDialog(tk.Toplevel):
         )
         self.btn_ok.pack(side=tk.RIGHT, padx=(0, 6))
 
+    @staticmethod
+    def _sidebar_host_label(entry: skm.SSHHostEntry, is_live: bool, parent_found: bool) -> str:
+        dot = "●" if is_live else "○"
+        depth = entry.hop_depth()
+        if depth <= 1:
+            return f"{dot}  {entry.name}"
+        if parent_found:
+            return f"{dot}  {entry.name}  [D{depth}]"
+        via = " -> ".join(entry.hop_list())
+        return f"{dot}  {entry.name}  [D{depth} via {via}]"
+
     def _refresh_sidebar(self) -> None:
         self._suppress_loc_select = True
         try:
@@ -1204,6 +1371,7 @@ class SmartFileDialog(tk.Toplevel):
             self._loc_map: Dict[str, Tuple[str, str]] = {}
             self._host_map = {}
             self._host_iid_map = {}
+            self._host_nested_map: Dict[str, bool] = {}
 
             local_root = self.loc_tree.insert("", tk.END, text="This Computer", open=True)
             home = os.path.expanduser("~")
@@ -1224,26 +1392,129 @@ class SmartFileDialog(tk.Toplevel):
             if not hosts:
                 self.loc_tree.insert(ssh_root, tk.END, text="(No SSH hosts yet)", tags=("muted",))
             else:
-                for entry in hosts:
+                # Insert hosts ordered by hop depth so parent hops exist before children
+                name_to_iid_lower: Dict[str, str] = {}
+                host_to_iid_lower: Dict[str, str] = {}
+                for entry in sorted(hosts, key=lambda e: (e.hop_depth(), e.name.lower())):
                     self._host_map[entry.name] = entry
                     is_live = self.pool.is_connected(entry.name) or entry.passwordless_verified
-                    dot = "●" if is_live else "○"
                     tag = ("connected",) if is_live else ()
-                    iid = self.loc_tree.insert(ssh_root, tk.END, text=f"{dot}  {entry.name}", tags=tag)
+                    hops = entry.hop_list()
+                    parent_iid = ssh_root
+                    parent_found = False
+                    if hops:
+                        # Last hop in proxy_jump is the immediate parent in the hop chain
+                        _, hop_host, _ = hb.parse_jump_spec(hops[-1])
+                        hop_key = hop_host.strip().lower()
+                        cand_parent = name_to_iid_lower.get(hop_key) or host_to_iid_lower.get(hop_key)
+                        if cand_parent is not None:
+                            parent_iid = cand_parent
+                            parent_found = True
+                    lbl = self._sidebar_host_label(entry, is_live, parent_found)
+                    iid = self.loc_tree.insert(parent_iid, tk.END, text=lbl, open=True, tags=tag)
                     self._loc_map[iid] = ("remote", entry.name)
                     self._host_iid_map[entry.name] = iid
+                    self._host_nested_map[entry.name] = parent_found
+                    name_to_iid_lower[entry.name.strip().lower()] = iid
+                    host_to_iid_lower[entry.host.strip().lower()] = iid
         finally:
             self._suppress_loc_select = False
 
     def _mark_host_live(self, name: str) -> None:
         iid = self._host_iid_map.get(name)
-        if not iid:
+        entry = self._host_map.get(name)
+        if not iid or entry is None:
             return
         try:
             if self.loc_tree.exists(iid):
-                self.loc_tree.item(iid, text=f"●  {name}", tags=("connected",))
+                lbl = self._sidebar_host_label(entry, True, self._host_nested_map.get(name, False))
+                self.loc_tree.item(iid, text=lbl, tags=("connected",))
         except tk.TclError:
             pass
+
+    def _scan_remote_hops_sidebar(self) -> None:
+        seeds = [self._cur_entry] if self._cur_entry is not None else [
+            h for h in self.store.all_hosts() if h.hop_depth() == 1
+        ]
+        if not seeds:
+            seeds = self.store.all_hosts()
+        if not seeds:
+            self._with_released_grab(
+                lambda: messagebox.showinfo("No SSH Hosts", "Set up an SSH host first.", parent=self)
+            )
+            return
+        _prompt_fn, confirm_fn = _make_tk_prompt_confirm(
+            self, post_fn=self._post_ui, cancel_event=self._closed
+        )
+        self._show_nav_loading(True, "Scanning remote SSH hops (up to Depth 4)...")
+
+        def _prog(msg: str) -> None:
+            self._post_ui(lambda m=msg: self.v_status.set(m))
+
+        def _worker():
+            existing = {}
+            for s in seeds:
+                if self.pool.is_connected(s.name):
+                    try:
+                        existing[s.name] = self.pool.get(s.to_cluster_profile(), prompt=None, confirm=confirm_fn)
+                    except Exception:
+                        pass
+            report = skm.discover_remote_hops(
+                seeds,
+                existing_conns=existing,
+                pool=self.pool,
+                store=self.store,
+                max_depth=4,
+                recursive=True,
+                confirm=confirm_fn,
+                progress=_prog,
+                connect_timeout=8.0,
+            )
+
+            def _done():
+                if self._closed.is_set():
+                    return
+                self._show_nav_loading(False)
+                self._refresh_sidebar()
+                disc = report["discovered"]
+                n_ok = sum(1 for h in disc if h.passwordless_verified)
+                self.v_status.set(
+                    f"Remote hops: {len(disc)} found ({n_ok} passwordless), max depth D{report['max_depth_reached']}."
+                )
+
+            self._post_ui(_done)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _background_discover_from_connected(self, entry: skm.SSHHostEntry) -> None:
+        """Quietly inspect a newly connected server once per dialog session for downstream hops."""
+        if entry.name in self._auto_scanned_hosts:
+            return
+        if entry.hop_depth() >= 4:
+            return
+        self._auto_scanned_hosts.add(entry.name)
+
+        def _worker():
+            try:
+                if not self.pool.is_connected(entry.name):
+                    return
+                conn = self.pool.get(entry.to_cluster_profile(), prompt=None, confirm=None)
+                report = skm.discover_remote_hops(
+                    [entry],
+                    existing_conns={entry.name: conn},
+                    pool=self.pool,
+                    store=self.store,
+                    max_depth=4,
+                    recursive=True,
+                    confirm=None,
+                    connect_timeout=6.0,
+                )
+                if report["discovered"] and not self._closed.is_set():
+                    self._post_ui(self._refresh_sidebar)
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _on_loc_selected(self, _ev=None) -> None:
         if self._suppress_loc_select:
@@ -1355,7 +1626,8 @@ class SmartFileDialog(tk.Toplevel):
         prompt_fn, confirm_fn = _make_tk_prompt_confirm(
             self, post_fn=self._post_ui, cancel_event=self._closed
         )
-        self._show_nav_loading(True, f"Connecting to {entry.display_target()} ...")
+        route_hint = entry.route_label()
+        self._show_nav_loading(True, f"Connecting to {entry.display_target()} [{route_hint}] ...")
         try:
             self.configure(cursor="watch")
         except tk.TclError:
@@ -1364,20 +1636,22 @@ class SmartFileDialog(tk.Toplevel):
         def _worker():
             expanded = path or "~"
             items: List[hb.RemoteEntry] = []
+            active_mode = "direct"
             err: Optional[Exception] = None
             try:
                 def _op(conn: hb.Connection):
                     target = path or "~"
                     exp = conn.expand(target)
+                    mode_name = getattr(conn, "active_mode", "direct")
                     try:
-                        return exp, hb.list_remote_dir(conn, exp)
+                        return exp, hb.list_remote_dir(conn, exp), mode_name
                     except hb.HPCError as first_exc:
                         if target != "~" and "Folder not found" in str(first_exc):
                             home_exp = conn.expand("~")
-                            return home_exp, hb.list_remote_dir(conn, home_exp)
+                            return home_exp, hb.list_remote_dir(conn, home_exp), mode_name
                         raise
 
-                expanded, items = self.pool.run_with_reconnect(
+                expanded, items, active_mode = self.pool.run_with_reconnect(
                     entry.to_cluster_profile(),
                     _op,
                     prompt=prompt_fn,
@@ -1413,7 +1687,9 @@ class SmartFileDialog(tk.Toplevel):
                 self.store.set_last_remote_dir(entry.name, expanded)
                 self._render_entries()
                 self._mark_host_live(entry.name)
-                self.v_status.set(f"SSH ({entry.name}): {expanded}  ({len(items)} items)")
+                mode_tag = {"proxy_jump": " | ProxyJump", "remote_hop": " | Remote Hop"}.get(active_mode, "")
+                self.v_status.set(f"SSH [{entry.route_label()}{mode_tag}]: {expanded}  ({len(items)} items)")
+                self._background_discover_from_connected(entry)
 
             self._post_ui(_done)
 

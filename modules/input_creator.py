@@ -1914,6 +1914,8 @@ class InputCreatorModule5:
             self.ssh_port.set(str(data.get("ssh_port") or "22"))
             self.ssh_user.set(data.get("ssh_user") or "")
             self.ssh_key.set(data.get("ssh_key") or "")
+            if hasattr(self, "ssh_proxy_jump"):
+                self.ssh_proxy_jump.set(data.get("ssh_proxy_jump") or "")
             
             parts = data.get("partitions", [])
             if hasattr(self, 'queue_cb'):
@@ -1985,6 +1987,7 @@ class InputCreatorModule5:
             "username": (self.ssh_user.get() or "").strip(),
             "port": port,
             "key_path": (self.ssh_key.get() or "").strip(),
+            "proxy_jump": (self.ssh_proxy_jump.get() or "").strip() if hasattr(self, "ssh_proxy_jump") else "",
             "scheduler": sched,
         }
 
@@ -2139,6 +2142,7 @@ class InputCreatorModule5:
         host = (self.ssh_host.get() or "").strip()
         user = (self.ssh_user.get() or "").strip()
         key = (self.ssh_key.get() or "").strip()
+        proxy_jump = (self.ssh_proxy_jump.get() or "").strip() if hasattr(self, "ssh_proxy_jump") else ""
         try:
             port = int((self.ssh_port.get() or "22").strip() or "22")
         except ValueError:
@@ -2171,6 +2175,7 @@ class InputCreatorModule5:
                 key_filename=key,
                 prompt_callback=self._ssh_prompt,
                 prefer_system_ssh=True,
+                proxy_jump=proxy_jump,
             )
             self.ssh_status.set(status)
             term.text.focus_set()
@@ -2501,6 +2506,7 @@ class InputCreatorModule5:
         self.ssh_user = tk.StringVar(value="")
         self.ssh_password = tk.StringVar(value="")
         self.ssh_key = tk.StringVar(value="")
+        self.ssh_proxy_jump = tk.StringVar(value="")
         self.ssh_status = tk.StringVar(value="Not connected.")
         self._master_paths_prompted = False
         self._master_paths_file = ""
@@ -3905,9 +3911,11 @@ class InputCreatorModule5:
 
         ttk.Label(ssh_cred, text="SSH key (optional):").grid(row=1, column=0, sticky="w", pady=2)
         key_wrap = ttk.Frame(ssh_cred)
-        key_wrap.grid(row=1, column=1, columnspan=4, sticky="ew", padx=(4, 0))
+        key_wrap.grid(row=1, column=1, columnspan=2, sticky="ew", padx=(4, 8))
         ttk.Entry(key_wrap, textvariable=self.ssh_key).pack(side=tk.LEFT, fill=tk.X, expand=True)
         ttk.Button(key_wrap, text="Browse", width=8, command=self._browse_hpc_ssh_key).pack(side=tk.LEFT, padx=(4, 0))
+        ttk.Label(ssh_cred, text="Jump host:").grid(row=1, column=3, sticky="w")
+        ttk.Entry(ssh_cred, textvariable=self.ssh_proxy_jump, width=18).grid(row=1, column=4, columnspan=2, padx=(4, 0), sticky="ew")
         ttk.Label(
             ssh_cred,
             text="Password is typed in the terminal after Connect (like MobaXterm).",
@@ -5254,6 +5262,7 @@ class InputCreatorModule5:
             "ssh_port",
             "ssh_user",
             "ssh_key",
+            "ssh_proxy_jump",
         )
         vars_blob = {}
         for key in var_keys:

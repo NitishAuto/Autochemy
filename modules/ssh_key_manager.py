@@ -124,6 +124,28 @@ class SSHHostEntry:
     last_verified_at: float = 0.0
     source: str = "autochemy"
     proxy_jump: str = ""
+    jump_mode: str = "auto"         # "auto" | "proxy_jump" | "remote_hop"
+    remote_alias: str = ""          # alias as configured on the immediate jump server
+    remote_key_hint: str = ""       # display hint for remote key on jump server
+    discovered_via: str = ""        # jump server name that discovered this host
+
+    def hop_list(self) -> List[str]:
+        raw = (self.proxy_jump or "").strip()
+        if not raw or raw.lower() == "none":
+            return []
+        return [tok.strip() for tok in raw.split(",") if tok.strip() and tok.strip().lower() != "none"]
+
+    def hop_depth(self) -> int:
+        return 1 + len(self.hop_list())
+
+    def route_chain(self) -> List[str]:
+        return self.hop_list() + [self.name or self.host]
+
+    def route_label(self) -> str:
+        hops = self.hop_list()
+        if not hops:
+            return "Direct (D1)"
+        return f"D{len(hops) + 1}: {' -> '.join(self.route_chain())}"
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -132,6 +154,9 @@ class SSHHostEntry:
     def from_dict(cls, data: dict) -> "SSHHostEntry":
         known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
         clean = {k: v for k, v in (data or {}).items() if k in known}
+        jm = str(clean.get("jump_mode") or "auto").strip().lower()
+        if jm not in hb.JUMP_MODES:
+            jm = "auto"
         entry = cls(
             name=str(clean.get("name") or clean.get("host") or "").strip(),
             host=str(clean.get("host") or "").strip(),
@@ -143,6 +168,10 @@ class SSHHostEntry:
             last_verified_at=float(clean.get("last_verified_at") or 0.0),
             source=str(clean.get("source") or "autochemy").strip() or "autochemy",
             proxy_jump=str(clean.get("proxy_jump") or "").strip(),
+            jump_mode=jm,
+            remote_alias=str(clean.get("remote_alias") or "").strip(),
+            remote_key_hint=str(clean.get("remote_key_hint") or "").strip(),
+            discovered_via=str(clean.get("discovered_via") or "").strip(),
         )
         try:
             entry.port = int(clean.get("port") or 22)
@@ -162,6 +191,9 @@ class SSHHostEntry:
             scheduler="SLURM",
             remote_base_dir=self.remote_dir or "~",
             connection="ssh",
+            proxy_jump=self.proxy_jump,
+            jump_mode=self.jump_mode or "auto",
+            remote_alias=self.remote_alias,
         )
 
     def display_target(self) -> str:
@@ -479,18 +511,23 @@ def _read_ssh_config_lines(cfg_path: str, root: str, visited: set) -> List[str]:
     return expanded
 
 
-def parse_ssh_config_hosts(ssh_dir: Optional[str] = None) -> List[SSHHostEntry]:
-    """Parse concrete hosts from ~/.ssh/config (including Include files)."""
-    root = os.path.expanduser(ssh_dir) if ssh_dir else _default_ssh_dir()
-    cfg_path = os.path.join(root, "config")
-    lines = _read_ssh_config_lines(cfg_path, root, set())
+def parse_ssh_config_text(
+    lines: Sequence[str],
+    *,
+    default_user: str = "",
+    source: str = "ssh_config",
+    expand_local_paths: bool = True,
+    ssh_dir: Optional[str] = None,
+) -> List[SSHHostEntry]:
+    """Parse concrete Host entries from ssh_config text lines (local or remote)."""
     if not lines:
         return []
 
+    root = os.path.expanduser(ssh_dir) if ssh_dir else _default_ssh_dir()
     blocks: List[Tuple[List[str], Dict[str, str]]] = []
     cur_aliases: List[str] = []
     cur_opts: Dict[str, str] = {}
-    default_user = _local_username()
+    fallback_user = default_user if default_user is not None else _local_username()
 
     for line in lines:
         parsed = _split_ssh_config_line(line)
@@ -519,7 +556,7 @@ def parse_ssh_config_hosts(ssh_dir: Optional[str] = None) -> List[SSHHostEntry]:
     results: List[SSHHostEntry] = []
     for aliases, opts in blocks:
         hostname = opts.get("hostname", "")
-        user = opts.get("user", default_user)
+        user = opts.get("user", fallback_user)
         try:
             port = int(opts.get("port", "22"))
         except ValueError:
@@ -527,7 +564,7 @@ def parse_ssh_config_hosts(ssh_dir: Optional[str] = None) -> List[SSHHostEntry]:
         if port < 1 or port > 65535:
             port = 22
         ident = opts.get("identityfile", "")
-        if ident:
+        if ident and expand_local_paths:
             if ident.startswith("~"):
                 ident = os.path.expanduser(ident)
             elif not os.path.isabs(ident):
@@ -538,6 +575,8 @@ def parse_ssh_config_hosts(ssh_dir: Optional[str] = None) -> List[SSHHostEntry]:
             target_host = hostname or alias
             if _is_wildcard_or_git_host(alias, target_host):
                 continue
+            if _is_ignored_discovered_host(target_host):
+                continue
             results.append(SSHHostEntry(
                 name=alias,
                 host=target_host,
@@ -547,10 +586,24 @@ def parse_ssh_config_hosts(ssh_dir: Optional[str] = None) -> List[SSHHostEntry]:
                 remote_dir="~",
                 passwordless_verified=False,
                 last_verified_at=0.0,
-                source="ssh_config",
+                source=source,
                 proxy_jump=proxy_jump,
             ))
     return results
+
+
+def parse_ssh_config_hosts(ssh_dir: Optional[str] = None) -> List[SSHHostEntry]:
+    """Parse concrete hosts from ~/.ssh/config (including Include files)."""
+    root = os.path.expanduser(ssh_dir) if ssh_dir else _default_ssh_dir()
+    cfg_path = os.path.join(root, "config")
+    lines = _read_ssh_config_lines(cfg_path, root, set())
+    return parse_ssh_config_text(
+        lines,
+        default_user=_local_username(),
+        source="ssh_config",
+        expand_local_paths=True,
+        ssh_dir=root,
+    )
 
 
 # --------------------------------------------------------------------------
@@ -935,6 +988,7 @@ class SSHHostStore:
         self.last_remote_dirs: Dict[str, str] = {}
         self.ignored_hosts: set[str] = set()
         self.hosts: Dict[str, SSHHostEntry] = {}
+        self.remote_hops: Dict[str, SSHHostEntry] = {}
         self.load()
 
     @staticmethod
@@ -963,6 +1017,16 @@ class SSHHostStore:
                         entry = SSHHostEntry.from_dict(item)
                         if entry.host:
                             self.hosts[entry.name] = entry
+            self.remote_hops = {}
+            hops_raw = raw.get("remote_hops", {})
+            if isinstance(hops_raw, dict):
+                for name, data in hops_raw.items():
+                    if isinstance(data, dict):
+                        item = dict(data)
+                        item.setdefault("name", name)
+                        entry = SSHHostEntry.from_dict(item)
+                        if entry.host:
+                            self.remote_hops[entry.name] = entry
 
     def save(self) -> None:
         with self._lock:
@@ -974,8 +1038,32 @@ class SSHHostStore:
                 "last_remote_dirs": dict(self.last_remote_dirs),
                 "ignored_hosts": sorted(self.ignored_hosts),
                 "hosts": {n: e.to_dict() for n, e in sorted(self.hosts.items())},
+                "remote_hops": {n: e.to_dict() for n, e in sorted(self.remote_hops.items())},
             }
             hb._atomic_write_json(self.path, payload)
+
+    def upsert_remote_hops(self, entries: Sequence[SSHHostEntry]) -> int:
+        """Persist remote-discovered multi-hop entries (deduped by name)."""
+        changed = 0
+        with self._lock:
+            for entry in entries:
+                if not entry.host.strip():
+                    continue
+                key_name = entry.name.strip() or entry.host.strip()
+                prev = self.remote_hops.get(key_name)
+                if prev is not None and prev.to_dict() == entry.to_dict():
+                    continue
+                self.remote_hops[key_name] = SSHHostEntry.from_dict(entry.to_dict())
+                changed += 1
+            if changed:
+                self.save()
+        return changed
+
+    def delete_remote_hop(self, name: str) -> None:
+        with self._lock:
+            if name in self.remote_hops:
+                self.remote_hops.pop(name, None)
+                self.save()
 
     def ignore_host(self, entry: SSHHostEntry) -> None:
         with self._lock:
@@ -1003,12 +1091,13 @@ class SSHHostStore:
     def delete_host(self, name: str) -> None:
         with self._lock:
             self.hosts.pop(name, None)
+            self.remote_hops.pop(name, None)
             self.last_remote_dirs.pop(name, None)
             self.save()
 
     def mark_verified(self, name: str, verified: bool, remote_dir: str = "") -> None:
         with self._lock:
-            entry = self.hosts.get(name)
+            entry = self.hosts.get(name) or self.remote_hops.get(name)
             if entry is not None:
                 entry.passwordless_verified = bool(verified)
                 entry.last_verified_at = time.time() if verified else 0.0
@@ -1064,9 +1153,17 @@ class SSHHostStore:
                         existing.last_verified_at = cand.last_verified_at
                     if not existing.proxy_jump and cand.proxy_jump:
                         existing.proxy_jump = cand.proxy_jump
+                    if (not existing.jump_mode or existing.jump_mode == "auto") and cand.jump_mode and cand.jump_mode != "auto":
+                        existing.jump_mode = cand.jump_mode
+                    if not existing.remote_alias and cand.remote_alias:
+                        existing.remote_alias = cand.remote_alias
+                    if not existing.remote_key_hint and cand.remote_key_hint:
+                        existing.remote_key_hint = cand.remote_key_hint
+                    if not existing.discovered_via and cand.discovered_via:
+                        existing.discovered_via = cand.discovered_via
                     return
                 copy_entry = SSHHostEntry.from_dict(cand.to_dict())
-                if not copy_entry.key_path:
+                if not copy_entry.key_path and not copy_entry.remote_key_hint:
                     matched = _match_key_for_host(copy_entry.host, copy_entry.username, local_keys)
                     if matched:
                         copy_entry.key_path = matched
@@ -1075,7 +1172,7 @@ class SSHHostStore:
                 merged.append(copy_entry)
 
             # 1) Saved AutoChemy SSH hosts
-            for entry in sorted(self.hosts.values(), key=lambda e: e.name.lower()):
+            for entry in sorted(self.hosts.values(), key=lambda e: (e.hop_depth(), e.name.lower())):
                 _add(entry, is_saved=True)
 
             # 2) Job Manager SSH profiles
@@ -1095,6 +1192,9 @@ class SSHHostStore:
                             remote_dir=(prof.remote_base_dir or "~").strip() or "~",
                             passwordless_verified=False,
                             source="job_manager",
+                            proxy_jump=(prof.proxy_jump or "").strip(),
+                            jump_mode=(prof.jump_mode or "auto").strip() or "auto",
+                            remote_alias=(prof.remote_alias or "").strip(),
                         ))
                 except Exception:
                     pass
@@ -1104,17 +1204,22 @@ class SSHHostStore:
                 for entry in parse_ssh_config_hosts(ssh_dir):
                     _add(entry)
 
-            # 4) Shell RC aliases & history (skip real ~ when caller passed isolated ssh_dir without home_dir)
+            # 4) Remote-discovered multi-hop entries (also enrich existing ssh_config hosts)
+            for entry in sorted(self.remote_hops.values(), key=lambda e: (e.hop_depth(), e.name.lower())):
+                _add(entry)
+
+            # 5) Shell RC aliases & history (skip real ~ when caller passed isolated ssh_dir without home_dir)
             if include_shell_history and (home_dir is not None or ssh_dir is None):
                 for entry in parse_shell_ssh_hosts(home_dir):
                     _add(entry)
 
-            # 5) ~/.ssh/known_hosts (only fill hosts not already seen from higher-priority sources)
+            # 6) ~/.ssh/known_hosts (only fill hosts not already seen from higher-priority sources)
             if include_known_hosts:
                 extra_kh = hb.KNOWN_HOSTS_PATH if ssh_dir is None else None
                 for entry in parse_known_hosts(ssh_dir, extra_known_hosts=extra_kh):
                     _add(entry, skip_if_host_port_seen=True)
 
+            merged.sort(key=lambda e: (e.hop_depth(), e.name.lower()))
             return merged
 
     def has_remote_access_available(
@@ -1147,7 +1252,7 @@ def test_passwordless_ssh(
     confirm: Optional[hb.ConfirmFn] = None,
     timeout: float = 10.0,
 ) -> Tuple[bool, str]:
-    """Verify key/agent-only SSH + SFTP login with zero password prompting."""
+    """Verify key/agent-only SSH + SFTP login (Direct, ProxyJump, or Remote Hop)."""
     prof = entry.to_cluster_profile()
     conn = hb.SSHConnection(
         prof,
@@ -1159,15 +1264,24 @@ def test_passwordless_ssh(
     try:
         conn.connect()
         home = conn.home()
-        return True, f"Passwordless SSH verified ({entry.display_target()}, home: {home})"
+        mode_desc = {
+            "direct": "Direct",
+            "proxy_jump": "ProxyJump (local key)",
+            "remote_hop": "Remote Hop (jump server key)",
+        }.get(conn.active_mode, conn.active_mode)
+        route = entry.route_label()
+        return True, (
+            f"Passwordless SSH verified via {mode_desc} "
+            f"[{route}] ({entry.display_target()}, home: {home})"
+        )
     except hb.HostKeyChanged as exc:
         return False, str(exc)
     except hb.AuthCancelled as exc:
         msg = str(exc)
-        if "password" in msg.lower() or "otp" in msg.lower():
+        if "password" in msg.lower() or "otp" in msg.lower() or "neither local" in msg.lower():
             return False, (
-                f"Server {entry.display_target()} still asks for a password or OTP. "
-                "Install your public key first."
+                f"Server {entry.display_target()} [{entry.route_label()}] still asks for a password or OTP. "
+                "Install your public key or verify the jump server's SSH key."
             )
         return False, msg
     except hb.HPCError as exc:
@@ -1176,6 +1290,280 @@ def test_passwordless_ssh(
         return False, f"SSH test failed: {exc}"
     finally:
         conn.close()
+
+
+# --------------------------------------------------------------------------
+# Recursive Remote SSH Key & Multi-Hop Host Discovery ("The Loop")
+# --------------------------------------------------------------------------
+
+_REMOTE_INSPECT_SCRIPT = (
+    "printf '__AC_USER__%s\\n' \"${USER:-$(whoami 2>/dev/null)}\"; "
+    "printf '__AC_HOST__%s\\n' \"$(hostname -s 2>/dev/null || hostname 2>/dev/null)\"; "
+    "printf '__AC_KEYS_START__\\n'; "
+    "if [ -d ~/.ssh ]; then "
+    "  for p in ~/.ssh/*.pub; do "
+    "    [ -f \"$p\" ] && basename \"$p\" .pub; "
+    "  done; "
+    "fi; "
+    "printf '__AC_KEYS_END__\\n'; "
+    "printf '__AC_CFG_START__\\n'; "
+    "[ -r ~/.ssh/config ] && cat ~/.ssh/config; "
+    "if [ -d ~/.ssh/config.d ]; then "
+    "  for f in ~/.ssh/config.d/*; do "
+    "    [ -r \"$f\" ] && printf '\\n' && cat \"$f\"; "
+    "  done; "
+    "fi; "
+    "printf '\\n__AC_CFG_END__\\n'"
+)
+
+
+def inspect_remote_ssh_env(conn: hb.Connection, timeout: float = 15.0) -> dict:
+    """Read-only inspection of a connected remote server's ~/.ssh/config and public keys."""
+    rc, out, err = conn.run(_REMOTE_INSPECT_SCRIPT, timeout=timeout)
+    if rc != 0 and "__AC_CFG_START__" not in out:
+        raise hb.HPCError(f"Could not inspect remote ~/.ssh: {(err or out).strip()}")
+
+    remote_user = ""
+    remote_host = ""
+    remote_keys: List[str] = []
+    cfg_lines: List[str] = []
+    section = ""
+
+    for line in out.splitlines():
+        if line.startswith("__AC_USER__"):
+            remote_user = line[len("__AC_USER__"):].strip()
+            continue
+        if line.startswith("__AC_HOST__"):
+            remote_host = line[len("__AC_HOST__"):].strip()
+            continue
+        if line == "__AC_KEYS_START__":
+            section = "keys"
+            continue
+        if line == "__AC_KEYS_END__":
+            section = ""
+            continue
+        if line == "__AC_CFG_START__":
+            section = "cfg"
+            continue
+        if line == "__AC_CFG_END__":
+            section = ""
+            continue
+        if section == "keys":
+            k = line.strip()
+            if k and k not in _IGNORE_KEY_FILENAMES and k not in remote_keys:
+                remote_keys.append(k)
+        elif section == "cfg":
+            cfg_lines.append(line)
+
+    hosts = parse_ssh_config_text(
+        cfg_lines,
+        default_user=remote_user,
+        source="remote_ssh_config",
+        expand_local_paths=False,
+    )
+    return {
+        "user": remote_user,
+        "hostname": remote_host,
+        "keys": remote_keys,
+        "hosts": hosts,
+    }
+
+
+def discover_remote_hops(
+    seed_entries: Sequence[SSHHostEntry],
+    *,
+    existing_conns: Optional[Dict[str, hb.Connection]] = None,
+    pool: Optional[hb.ConnectionPool] = None,
+    store: Optional[SSHHostStore] = None,
+    max_depth: int = 4,
+    recursive: bool = True,
+    confirm: Optional[hb.ConfirmFn] = None,
+    progress: Optional[Callable[[str], None]] = None,
+    connect_timeout: float = 8.0,
+) -> dict:
+    """Recursively discover downstream SSH hosts & remote keys up to max_depth with cycle guards.
+
+    Returns a dict:
+      {
+        "discovered": List[SSHHostEntry],
+        "remote_keys": Dict[str, List[str]],
+        "max_depth_reached": int,
+        "depth_limit": int,
+        "cycles": List[str],
+        "errors": List[str],
+      }
+    """
+    from collections import deque
+
+    depth_limit = max(1, min(int(max_depth or 4), hb.MAX_HOP_DEPTH))
+    discovered: List[SSHHostEntry] = []
+    discovered_by_key: Dict[Tuple[str, str, int], SSHHostEntry] = {}
+    remote_keys_map: Dict[str, List[str]] = {}
+    cycles: List[str] = []
+    errors: List[str] = []
+    max_depth_reached = 1
+
+    # Queue items: (entry, chain_names, visited_host_ports, visited_names, pre_conn)
+    queue_items = deque()
+    temp_conns: List[hb.Connection] = []
+    inspected_nodes: set = set()
+
+    def _say(msg: str) -> None:
+        if progress is not None:
+            try:
+                progress(msg)
+            except Exception:
+                pass
+
+    for seed in seed_entries:
+        if not seed or not seed.host.strip():
+            continue
+        chain = seed.route_chain()
+        v_hp = {(seed.host.strip().lower(), int(seed.port or 22))}
+        v_names = {c.strip().lower() for c in chain if c}
+        pre = existing_conns.get(seed.name) if existing_conns else None
+        queue_items.append((seed, chain, v_hp, v_names, pre))
+        max_depth_reached = max(max_depth_reached, len(chain))
+
+    try:
+        while queue_items:
+            cur_entry, cur_chain, v_hp, v_names, pre_conn = queue_items.popleft()
+            cur_depth = len(cur_chain)
+            if cur_depth >= depth_limit:
+                continue
+
+            node_sig = (cur_entry.host.strip().lower(), int(cur_entry.port or 22), cur_entry.username.strip())
+            if node_sig in inspected_nodes:
+                continue
+            inspected_nodes.add(node_sig)
+
+            _say(f"Scanning Depth {cur_depth} ({' -> '.join(cur_chain)}) for remote SSH keys/hosts...")
+            conn = pre_conn
+            if conn is None or not conn.is_alive():
+                try:
+                    if pool is not None and pool.is_connected(cur_entry.name):
+                        conn = pool.get(cur_entry.to_cluster_profile(), prompt=None, confirm=confirm,
+                                        connect_timeout=connect_timeout)
+                    else:
+                        c_new = hb.SSHConnection(
+                            cur_entry.to_cluster_profile(),
+                            prompt=None,
+                            confirm=confirm,
+                            connect_timeout=connect_timeout,
+                            io_timeout=max(connect_timeout, 12.0),
+                        ).connect()
+                        temp_conns.append(c_new)
+                        conn = c_new
+                except Exception as exc:
+                    errors.append(f"D{cur_depth} ({cur_entry.name}): {exc}")
+                    continue
+
+            try:
+                env_info = inspect_remote_ssh_env(conn, timeout=max(connect_timeout, 12.0))
+            except Exception as exc:
+                errors.append(f"Inspect {cur_entry.name}: {exc}")
+                continue
+
+            r_keys = env_info.get("keys") or []
+            if r_keys:
+                remote_keys_map[cur_entry.name] = list(r_keys)
+            r_hostname = (env_info.get("hostname") or "").strip().lower()
+            v_names_ext = set(v_names)
+            if r_hostname:
+                v_names_ext.add(r_hostname)
+
+            for rh in env_info.get("hosts") or []:
+                rh_host_l = rh.host.strip().lower()
+                rh_name_l = rh.name.strip().lower()
+                rh_port = int(rh.port or 22)
+                if (rh_host_l, rh_port) in v_hp or rh_name_l in v_names_ext or rh_host_l in v_names_ext:
+                    cycles.append(f"Loop skipped: {' -> '.join(cur_chain)} -> {rh.name} (already in chain)")
+                    continue
+
+                next_depth = cur_depth + 1
+                next_chain = cur_chain + [rh.name]
+                key_hint = ""
+                if rh.key_path:
+                    key_hint = f"{cur_entry.name}:{os.path.basename(rh.key_path)}"
+                elif r_keys:
+                    key_hint = f"{cur_entry.name}:{r_keys[0]}" + (f" (+{len(r_keys) - 1})" if len(r_keys) > 1 else "")
+
+                child = SSHHostEntry(
+                    name=rh.name,
+                    host=rh.host,
+                    username=rh.username or cur_entry.username,
+                    port=rh_port,
+                    key_path="",
+                    remote_dir="~",
+                    passwordless_verified=False,
+                    last_verified_at=0.0,
+                    source=f"remote_hop:{cur_entry.name}",
+                    proxy_jump=",".join(cur_chain),
+                    jump_mode="auto",
+                    remote_alias=rh.name,
+                    remote_key_hint=key_hint,
+                    discovered_via=cur_entry.name,
+                )
+
+                # Probe passwordless reachability by hopping directly through the live `conn`
+                # (fast: reuses parent transport and works at Depth 3+ even before store save)
+                child_conn: Optional[hb.Connection] = None
+                if recursive and isinstance(conn, hb.SSHConnection):
+                    _say(f"Probing Depth {next_depth} ({' -> '.join(next_chain)})...")
+                    try:
+                        helper = hb.SSHConnection(
+                            child.to_cluster_profile(),
+                            prompt=None,
+                            confirm=confirm,
+                            connect_timeout=connect_timeout,
+                            io_timeout=max(connect_timeout, 12.0),
+                        )
+                        c_probe = helper._connect_step_via_parent(
+                            conn,
+                            child.to_cluster_profile(),
+                            allow_interactive=False,
+                        )
+                        temp_conns.append(c_probe)
+                        child_conn = c_probe
+                        child.passwordless_verified = True
+                        child.last_verified_at = time.time()
+                        try:
+                            child.remote_dir = c_probe.home() or "~"
+                        except Exception:
+                            pass
+                    except Exception:
+                        child_conn = None
+
+                max_depth_reached = max(max_depth_reached, next_depth)
+                d_key = (child.host.lower(), child.username, child.port)
+                if d_key not in discovered_by_key or (
+                    child.passwordless_verified and not discovered_by_key[d_key].passwordless_verified
+                ):
+                    discovered_by_key[d_key] = child
+
+                if recursive and child_conn is not None and next_depth < depth_limit:
+                    next_v_hp = set(v_hp) | {(rh_host_l, rh_port)}
+                    next_v_names = set(v_names_ext) | {rh_name_l, rh_host_l}
+                    queue_items.append((child, next_chain, next_v_hp, next_v_names, child_conn))
+    finally:
+        for tc in reversed(temp_conns):
+            try:
+                tc.close()
+            except Exception:
+                pass
+
+    discovered = sorted(discovered_by_key.values(), key=lambda e: (e.hop_depth(), e.name.lower()))
+    if store is not None and discovered:
+        store.upsert_remote_hops(discovered)
+
+    return {
+        "discovered": discovered,
+        "remote_keys": remote_keys_map,
+        "max_depth_reached": max_depth_reached,
+        "depth_limit": depth_limit,
+        "cycles": cycles,
+        "errors": errors,
+    }
 
 
 def _append_authorized_key_sftp(conn: hb.SSHConnection, key_line: str) -> None:

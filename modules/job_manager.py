@@ -1135,6 +1135,9 @@ class ProfileDialog(tk.Toplevel):
             "port": tk.StringVar(value=str(p.port)),
             "username": tk.StringVar(value=p.username),
             "key_path": tk.StringVar(value=p.key_path),
+            "proxy_jump": tk.StringVar(value=p.proxy_jump),
+            "jump_mode": tk.StringVar(value=p.jump_mode or "auto"),
+            "remote_alias": tk.StringVar(value=p.remote_alias),
             "scheduler": tk.StringVar(value=p.scheduler),
             "remote_base_dir": tk.StringVar(value=p.remote_base_dir),
             "pre_command": tk.StringVar(value=p.pre_command),
@@ -1173,6 +1176,16 @@ class ProfileDialog(tk.Toplevel):
         ttk.Button(key_row, text="Browse", command=self._browse_key).pack(side=tk.LEFT, padx=(6, 0))
         ttk.Button(key_row, text="Setup Passwordless SSH...", command=self._open_ssh_setup).pack(side=tk.LEFT, padx=(6, 0))
         self.ssh_widgets.append(add("SSH key (optional)", key_row, "leave empty to use password/OTP"))
+        self.ssh_widgets.append(add(
+            "Jump host (optional)",
+            ttk.Entry(f, textvariable=self.v["proxy_jump"]),
+            "e.g. kiel or hop1,hop2 (ProxyJump)",
+        ))
+        self.ssh_widgets.append(add(
+            "Jump mode",
+            ttk.Combobox(f, textvariable=self.v["jump_mode"], state="readonly", values=list(hb.JUMP_MODES)),
+            "auto tries local key then jump server's SSH key",
+        ))
         sched_combo = add("Scheduler", ttk.Combobox(f, textvariable=self.v["scheduler"], state="readonly",
                                                     values=list(hb.SCHEDULERS)), "SLURM = sbatch, PBS = qsub")
         add("Remote job folder", ttk.Entry(f, textvariable=self.v["remote_base_dir"]),
@@ -1241,6 +1254,9 @@ class ProfileDialog(tk.Toplevel):
                 "port": self.v["port"].get().strip() or "22",
                 "remote_dir": self.v["remote_base_dir"].get().strip() or "~",
                 "key_path": self.v["key_path"].get().strip(),
+                "proxy_jump": self.v["proxy_jump"].get().strip(),
+                "jump_mode": self.v["jump_mode"].get().strip() or "auto",
+                "remote_alias": self.v["remote_alias"].get().strip(),
             }
             dlg = SSHSetupDialog(self, on_changed=self.manager._notify_app_ssh_changed, prefill=prefill)
             self.wait_window(dlg)
@@ -1257,6 +1273,9 @@ class ProfileDialog(tk.Toplevel):
             connection="local" if self.v["connection"].get() == "This computer" else "ssh",
             host=self.v["host"].get().strip(), port=port,
             username=self.v["username"].get().strip(), key_path=self.v["key_path"].get().strip(),
+            proxy_jump=self.v["proxy_jump"].get().strip(),
+            jump_mode=self.v["jump_mode"].get().strip() or "auto",
+            remote_alias=self.v["remote_alias"].get().strip(),
             scheduler=self.v["scheduler"].get(), remote_base_dir=self.v["remote_base_dir"].get().strip(),
             pre_command=self.v["pre_command"].get().strip(), submit_cmd=self.v["submit_cmd"].get().strip(),
             status_cmd=self.v["status_cmd"].get().strip(), cancel_cmd=self.v["cancel_cmd"].get().strip(),
@@ -1299,15 +1318,19 @@ class ProfileDialog(tk.Toplevel):
                 conn = hb.SSHConnection(prof, prompt=self.manager._prompt_from_worker,
                                         confirm=self.manager._confirm_from_worker).connect()
             try:
-                return conn.run(sched._wrap(cmd), timeout=60)
+                rc, out, err = conn.run(sched._wrap(cmd), timeout=60)
+                mode = getattr(conn, "active_mode", "direct")
+                route = prof.hop_path_label()
+                return rc, out, err, mode, route
             finally:
                 if prof.connection != "local":
                     conn.close()
 
         def done(res):
-            rc, out, err = res
+            rc, out, err, mode, route = res
             info = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
-            text = f"Logged in OK - host {info.get('HOST', '?')}"
+            mode_tag = {"proxy_jump": " via ProxyJump", "remote_hop": " via Remote Hop"}.get(mode, "")
+            text = f"Logged in OK ({route}{mode_tag}) - host {info.get('HOST', '?')}"
             if info.get("SCHED") == "missing":
                 text += f".  '{check}' not found: set 'Run before commands' (e.g. module load ...)."
             elif info.get("SCHED") == "ok":

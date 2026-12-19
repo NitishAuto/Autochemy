@@ -54,6 +54,8 @@ KNOWN_HOSTS_PATH = os.path.join(USER_DATA_DIR, "hpc_known_hosts")
 STAGING_DIR = os.path.join(USER_DATA_DIR, "hpc_staging")
 
 SCHEDULERS = ("SLURM", "PBS", "SGE", "LSF", "Custom")
+JUMP_MODES = ("auto", "proxy_jump", "remote_hop")
+MAX_HOP_DEPTH = 6
 
 # Normalised job states shown in the UI
 QUEUED = "Queued"
@@ -316,6 +318,29 @@ class ClusterProfile:
     # "ssh" = connect over SSH, "local" = run on this computer
     connection: str = "ssh"
     notes: str = ""
+    # Optional jump host chain (comma-separated, e.g. "kiel" or "user@jump1:22,jump2")
+    proxy_jump: str = ""
+    # "auto" (ProxyJump local key -> remote hop fallback -> interactive),
+    # "proxy_jump" (direct-tcpip tunnel only), or "remote_hop" (jump server's SSH client/keys)
+    jump_mode: str = "auto"
+    # Optional alias defined on the last jump server's ~/.ssh/config (e.g. "oxyflame")
+    remote_alias: str = ""
+
+    def hop_list(self) -> List[str]:
+        raw = (self.proxy_jump or "").strip()
+        if not raw or raw.lower() == "none":
+            return []
+        return [tok.strip() for tok in raw.split(",") if tok.strip() and tok.strip().lower() != "none"]
+
+    def hop_depth(self) -> int:
+        return 1 + len(self.hop_list())
+
+    def hop_path_label(self) -> str:
+        hops = self.hop_list()
+        if not hops:
+            return "Direct (D1)"
+        target = self.name or self.host or "?"
+        return f"D{len(hops) + 1}: {' -> '.join(hops + [target])}"
 
     def validate(self) -> List[str]:
         problems = []
@@ -328,6 +353,10 @@ class ClusterProfile:
                 problems.append("Username is required.")
             if not (1 <= int(self.port or 0) <= 65535):
                 problems.append("Port must be between 1 and 65535.")
+            if self.jump_mode and self.jump_mode not in JUMP_MODES:
+                problems.append(f"Jump mode must be one of: {', '.join(JUMP_MODES)}.")
+            if self.hop_depth() > MAX_HOP_DEPTH:
+                problems.append(f"SSH jump chain exceeds maximum depth ({MAX_HOP_DEPTH}).")
         if self.scheduler not in SCHEDULERS:
             problems.append(f"Scheduler must be one of: {', '.join(SCHEDULERS)}.")
         if self.scheduler == "Custom":
@@ -342,6 +371,10 @@ class ClusterProfile:
     def label(self) -> str:
         if self.connection == "local":
             return f"{self.name}  (this computer, {self.scheduler})"
+        hops = self.hop_list()
+        if hops:
+            via = " -> ".join(hops)
+            return f"{self.name}  ({self.username}@{self.host} via {via} [D{len(hops) + 1}], {self.scheduler})"
         return f"{self.name}  ({self.username}@{self.host}, {self.scheduler})"
 
     @classmethod
@@ -354,6 +387,10 @@ class ClusterProfile:
             prof.port = int(prof.port or 22)
         except (TypeError, ValueError):
             prof.port = 22
+        prof.proxy_jump = str(prof.proxy_jump or "").strip()
+        jm = str(prof.jump_mode or "auto").strip().lower()
+        prof.jump_mode = jm if jm in JUMP_MODES else "auto"
+        prof.remote_alias = str(prof.remote_alias or "").strip()
         return prof
 
     def to_dict(self) -> dict:
@@ -561,55 +598,652 @@ def host_key_fingerprint(key) -> str:
     return "SHA256:" + base64.b64encode(digest).decode().rstrip("=")
 
 
+def parse_jump_spec(spec: str) -> Tuple[str, str, int]:
+    """Parse '[user@]host[:port]' (or '[user@][ipv6]:port') -> (username, host, port)."""
+    raw = (spec or "").strip()
+    user = ""
+    if "@" in raw:
+        user, raw = raw.split("@", 1)
+        user = user.strip()
+        raw = raw.strip()
+    port = 22
+    host = raw
+    if raw.startswith("["):
+        m = re.match(r"^\[([^\]]+)\](?::(\d+))?$", raw)
+        if m:
+            host = m.group(1).strip()
+            if m.group(2):
+                try:
+                    p = int(m.group(2))
+                    if 1 <= p <= 65535:
+                        port = p
+                except ValueError:
+                    pass
+    elif raw.count(":") == 1:
+        h_part, p_part = raw.rsplit(":", 1)
+        if p_part.isdigit():
+            p = int(p_part)
+            if 1 <= p <= 65535:
+                host, port = h_part.strip(), p
+    return user, host, port
+
+
+def _parse_local_ssh_config_map(ssh_dir: Optional[str] = None) -> Dict[str, dict]:
+    """Lightweight ~/.ssh/config lookup map keyed by lowercase alias -> option dict."""
+    import glob as _glob
+
+    root = os.path.expanduser(ssh_dir) if ssh_dir else os.path.expanduser("~/.ssh")
+    cfg_path = os.path.join(root, "config")
+    visited: set = set()
+
+    def _read_lines(path: str) -> List[str]:
+        real = os.path.realpath(path)
+        if real in visited or not os.path.isfile(path):
+            return []
+        visited.add(real)
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                raw_lines = fh.readlines()
+        except OSError:
+            return []
+        out: List[str] = []
+        for ln in raw_lines:
+            s = ln.strip()
+            if not s or s.startswith("#"):
+                continue
+            m_inc = re.match(r"^include\s*(?:=|\s)\s*(.+)$", s, re.I)
+            if m_inc:
+                try:
+                    pats = shlex.split(m_inc.group(1))
+                except ValueError:
+                    pats = m_inc.group(1).split()
+                for pat in pats:
+                    fp = os.path.expanduser(pat)
+                    if not os.path.isabs(fp):
+                        fp = os.path.join(root, fp)
+                    for match in sorted(_glob.glob(fp)):
+                        if os.path.isfile(match):
+                            out.extend(_read_lines(match))
+                continue
+            out.append(ln)
+        return out
+
+    lines = _read_lines(cfg_path)
+    if not lines:
+        return {}
+
+    blocks: List[Tuple[List[str], Dict[str, str]]] = []
+    cur_aliases: List[str] = []
+    cur_opts: Dict[str, str] = {}
+    for ln in lines:
+        s = ln.strip()
+        if not s or s.startswith("#"):
+            continue
+        # Strip inline comment outside quotes
+        out_chars: List[str] = []
+        in_q = ""
+        for ch in s:
+            if ch in ('"', "'") and not in_q:
+                in_q = ch
+            elif ch == in_q:
+                in_q = ""
+            elif ch == "#" and not in_q:
+                break
+            out_chars.append(ch)
+        cleaned = "".join(out_chars).strip()
+        m = re.match(r"^([A-Za-z][A-Za-z0-9]*)\s*(?:=|\s)\s*(.+)$", cleaned)
+        if not m:
+            continue
+        k, v = m.group(1).lower(), m.group(2).strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
+            v = v[1:-1]
+        if k == "host":
+            if cur_aliases:
+                blocks.append((cur_aliases, cur_opts))
+            try:
+                cur_aliases = [a for a in shlex.split(v) if a]
+            except ValueError:
+                cur_aliases = [a for a in v.split() if a]
+            cur_opts = {}
+        elif k == "match":
+            if cur_aliases:
+                blocks.append((cur_aliases, cur_opts))
+            cur_aliases = []
+            cur_opts = {}
+        elif cur_aliases:
+            cur_opts.setdefault(k, v)
+    if cur_aliases:
+        blocks.append((cur_aliases, cur_opts))
+
+    result: Dict[str, dict] = {}
+    for aliases, opts in blocks:
+        for alias in aliases:
+            if any(ch in alias for ch in ("*", "?", "!")):
+                continue
+            key = alias.lower()
+            if key in result:
+                continue
+            ident = opts.get("identityfile", "")
+            if ident:
+                if ident.startswith("~"):
+                    ident = os.path.expanduser(ident)
+                elif not os.path.isabs(ident):
+                    ident = os.path.join(root, ident)
+            try:
+                port = int(opts.get("port", "22"))
+            except ValueError:
+                port = 22
+            if not (1 <= port <= 65535):
+                port = 22
+            result[key] = {
+                "name": alias,
+                "host": opts.get("hostname", "") or alias,
+                "username": opts.get("user", ""),
+                "port": port,
+                "key_path": ident,
+                "proxy_jump": opts.get("proxyjump", ""),
+                "jump_mode": "auto",
+                "remote_alias": "",
+            }
+    return result
+
+
+def _lookup_hop_info(alias_or_host: str, ssh_dir: Optional[str] = None) -> Optional[dict]:
+    """Look up a jump hop by alias or hostname across AutoChemy stores and ~/.ssh/config."""
+    needle = (alias_or_host or "").strip().lower()
+    if not needle:
+        return None
+
+    # 1) Saved AutoChemy SSH connections (includes saved remote hops)
+    ssh_json = os.path.join(USER_DATA_DIR, "ssh_connections.json")
+    raw_ssh = _read_json(ssh_json, {})
+    if isinstance(raw_ssh, dict):
+        for bucket_key in ("hosts", "remote_hops"):
+            bucket = raw_ssh.get(bucket_key, {})
+            if isinstance(bucket, dict):
+                for name, data in bucket.items():
+                    if not isinstance(data, dict):
+                        continue
+                    h_name = str(data.get("name") or name).strip()
+                    h_host = str(data.get("host") or "").strip()
+                    if h_name.lower() == needle or h_host.lower() == needle:
+                        return {
+                            "name": h_name,
+                            "host": h_host or h_name,
+                            "username": str(data.get("username") or "").strip(),
+                            "port": int(data.get("port") or 22),
+                            "key_path": str(data.get("key_path") or "").strip(),
+                            "proxy_jump": str(data.get("proxy_jump") or "").strip(),
+                            "jump_mode": str(data.get("jump_mode") or "auto").strip() or "auto",
+                            "remote_alias": str(data.get("remote_alias") or "").strip(),
+                        }
+
+    # 2) Job Manager cluster profiles
+    raw_profs = _read_json(PROFILES_PATH, {})
+    items = raw_profs.get("profiles", raw_profs) if isinstance(raw_profs, dict) else {}
+    if isinstance(items, dict):
+        for name, data in items.items():
+            if not isinstance(data, dict) or data.get("connection") == "local":
+                continue
+            p_name = str(data.get("name") or name).strip()
+            p_host = str(data.get("host") or "").strip()
+            if p_name.lower() == needle or p_host.lower() == needle:
+                return {
+                    "name": p_name,
+                    "host": p_host or p_name,
+                    "username": str(data.get("username") or "").strip(),
+                    "port": int(data.get("port") or 22),
+                    "key_path": str(data.get("key_path") or "").strip(),
+                    "proxy_jump": str(data.get("proxy_jump") or "").strip(),
+                    "jump_mode": str(data.get("jump_mode") or "auto").strip() or "auto",
+                    "remote_alias": str(data.get("remote_alias") or "").strip(),
+                }
+
+    # 3) ~/.ssh/config
+    cfg_map = _parse_local_ssh_config_map(ssh_dir)
+    if needle in cfg_map:
+        return dict(cfg_map[needle])
+    for info in cfg_map.values():
+        if str(info.get("host") or "").lower() == needle:
+            return dict(info)
+    return None
+
+
+def resolve_jump_chain(
+    profile: ClusterProfile,
+    *,
+    max_depth: int = MAX_HOP_DEPTH,
+    ssh_dir: Optional[str] = None,
+) -> List[ClusterProfile]:
+    """Expand profile.proxy_jump into an ordered list of jump ClusterProfiles with cycle detection."""
+    raw_hops = profile.hop_list()
+    if not raw_hops:
+        return []
+
+    fallback_user = (profile.username or os.environ.get("USER") or getpass.getuser() or "").strip()
+    chain: List[ClusterProfile] = []
+    seen_targets: set = set()
+    seen_aliases: set = set()
+    trail: List[str] = []
+
+    target_key = ((profile.host or "").strip().lower(), int(profile.port or 22))
+    target_alias = (profile.name or "").strip().lower()
+
+    def _expand_spec(spec: str, stack: List[str]) -> None:
+        user_o, host_o, port_o = parse_jump_spec(spec)
+        if not host_o:
+            return
+        info = _lookup_hop_info(host_o, ssh_dir=ssh_dir)
+        alias_l = (info["name"] if info else host_o).strip().lower()
+        res_host = (info["host"] if info else host_o).strip()
+        res_user = user_o or (info["username"] if info else "") or fallback_user
+        res_port = port_o if (":" in spec and port_o != 22) else (int(info["port"]) if info else port_o)
+        res_key = (info["key_path"] if info else "").strip()
+        res_mode = (info["jump_mode"] if info else "auto").strip() or "auto"
+        res_ralias = (info["remote_alias"] if info else "").strip()
+        sub_jump = (info["proxy_jump"] if info else "").strip()
+
+        node_key = (res_host.lower(), int(res_port))
+        if node_key == target_key or (target_alias and alias_l == target_alias):
+            raise HPCError(
+                f"SSH jump loop detected: {' -> '.join(trail + [alias_l])} cycles back to target '{profile.name or profile.host}'."
+            )
+        if alias_l in stack or node_key in seen_targets:
+            # Already expanded earlier in an explicit multi-hop spec (e.g. "kiel,oxyflame" where oxyflame has ProxyJump kiel):
+            # if it's in the active recursion stack, that's a real cycle; otherwise skip duplicate prefix safely.
+            if alias_l in stack:
+                raise HPCError(f"SSH jump loop detected: {' -> '.join(stack + [alias_l])}.")
+            return
+
+        if sub_jump and sub_jump.lower() != "none":
+            for sub in [x.strip() for x in sub_jump.split(",") if x.strip()]:
+                _expand_spec(sub, stack + [alias_l])
+
+        if node_key in seen_targets or alias_l in seen_aliases:
+            return
+
+        if len(chain) + 2 > max_depth:
+            raise HPCError(
+                f"SSH jump chain exceeds maximum depth ({max_depth}): "
+                f"{' -> '.join(trail + [alias_l, profile.name or profile.host])}."
+            )
+
+        hop_prof = ClusterProfile(
+            name=(info["name"] if info else host_o),
+            host=res_host,
+            username=res_user,
+            port=res_port,
+            key_path=res_key,
+            connection="ssh",
+            jump_mode=res_mode,
+            remote_alias=res_ralias,
+        )
+        chain.append(hop_prof)
+        seen_targets.add(node_key)
+        seen_aliases.add(alias_l)
+        trail.append(hop_prof.name)
+
+    for hop_spec in raw_hops:
+        _expand_spec(hop_spec, [])
+
+    return chain
+
+
+_REMOTE_HOP_SSH_OPTS = (
+    "-o BatchMode=yes -o LogLevel=ERROR "
+    "-o StrictHostKeyChecking=accept-new -o ConnectTimeout={timeout}"
+)
+
+
+def _format_hop_target_args(target: str, user: str = "", port: int = 22) -> str:
+    parts: List[str] = []
+    if int(port or 22) != 22:
+        parts.extend(["-p", str(int(port))])
+    dest = f"{user}@{target}" if user else target
+    parts.append(shlex.quote(dest))
+    return " ".join(parts)
+
+
+def _build_remote_hop_sftp_cmd(
+    targets: Sequence[Tuple[str, str, int]],
+    connect_timeout: float = 10.0,
+) -> str:
+    """Build an inside-out nested ssh command that invokes SFTP on the final hop."""
+    if not targets:
+        raise HPCError("Remote hop target list cannot be empty.")
+    t_sec = max(3, int(round(connect_timeout)))
+    opts = _REMOTE_HOP_SSH_OPTS.format(timeout=t_sec)
+    last_t, last_u, last_p = targets[-1]
+    cmd = f"ssh -T -e none {opts} {_format_hop_target_args(last_t, last_u, last_p)} -s sftp"
+    for hop_t, hop_u, hop_p in reversed(targets[:-1]):
+        cmd = f"ssh -T -e none {opts} {_format_hop_target_args(hop_t, hop_u, hop_p)} -- {shlex.quote(cmd)}"
+    return cmd
+
+
+def _build_remote_hop_exec_cmd(
+    targets: Sequence[Tuple[str, str, int]],
+    command: str,
+    connect_timeout: float = 10.0,
+) -> str:
+    """Build an inside-out nested ssh command that runs `bash -lc <command>` on the final hop."""
+    if not targets:
+        return "bash -lc " + shlex.quote(command)
+    t_sec = max(3, int(round(connect_timeout)))
+    opts = _REMOTE_HOP_SSH_OPTS.format(timeout=t_sec)
+    inner = "bash -lc " + shlex.quote(command)
+    for hop_t, hop_u, hop_p in reversed(targets):
+        inner = f"ssh -T {opts} {_format_hop_target_args(hop_t, hop_u, hop_p)} -- {shlex.quote(inner)}"
+    return inner
+
+
+def _remote_hop_candidates(profile: ClusterProfile) -> List[Tuple[str, str, int]]:
+    """Return ordered (target, user, port) candidates to try on the jump server."""
+    cands: List[Tuple[str, str, int]] = []
+    seen: set = set()
+
+    def _push(target: str, user: str, port: int) -> None:
+        t = (target or "").strip()
+        u = (user or "").strip()
+        p = int(port or 22)
+        if not t:
+            return
+        key = (t.lower(), u, p)
+        if key not in seen:
+            seen.add(key)
+            cands.append((t, u, p))
+
+    # 1) Explicit alias defined on the jump server's ~/.ssh/config (uses its User/IdentityFile)
+    if profile.remote_alias and not any(ch.isspace() for ch in profile.remote_alias):
+        _push(profile.remote_alias, "", 22)
+    # 2) Entry nickname if it looks like an SSH config alias (e.g. "oxyflame")
+    pname = (profile.name or "").strip()
+    if pname and not any(ch.isspace() for ch in pname) and pname.lower() != (profile.host or "").strip().lower():
+        _push(pname, "", 22)
+    # 3) Explicit user@host[:port] fallback
+    _push(profile.host, profile.username, int(profile.port or 22))
+    return cands
+
+
 class SSHConnection(Connection):
-    """SSH + SFTP over one paramiko Transport (one login, many operations)."""
+    """SSH + SFTP over Paramiko with optional multi-hop ProxyJump & Remote-Hop support."""
 
     def __init__(self, profile: ClusterProfile, prompt: Optional[PromptFn] = None,
                  confirm: Optional[ConfirmFn] = None, known_hosts_path: str = KNOWN_HOSTS_PATH,
-                 connect_timeout: float = 12.0, io_timeout: float = 15.0):
+                 connect_timeout: float = 12.0, io_timeout: float = 15.0,
+                 ssh_dir: Optional[str] = None):
         self.profile = profile
         self.prompt = prompt
         self.confirm = confirm
         self.known_hosts_path = known_hosts_path
         self.connect_timeout = float(connect_timeout)
         self.io_timeout = float(io_timeout)
+        self._ssh_dir = ssh_dir
         self._transport = None
+        self._base_transport = None
         self._sftp = None
+        self._sftp_chan = None
+        self._jump_conns: List["SSHConnection"] = []
+        self._remote_hop_targets: List[Tuple[str, str, int]] = []
+        self.active_mode: str = "direct"   # "direct" | "proxy_jump" | "remote_hop"
+        self.hop_chain: List[str] = []
         self._home: Optional[str] = None
         self._lock = threading.RLock()
 
+    @property
+    def hop_depth(self) -> int:
+        return max(1, len(self.hop_chain) or self.profile.hop_depth())
+
     # -- connect -----------------------------------------------------------
     def connect(self) -> "SSHConnection":
+        p = self.profile
+        if p.hop_list():
+            return self._connect_via_jumps()
+        return self._connect_direct(sock=None)
+
+    def _connect_direct(
+        self,
+        sock=None,
+        *,
+        allow_interactive: bool = True,
+        mode: str = "direct",
+        hop_chain: Optional[List[str]] = None,
+    ) -> "SSHConnection":
         paramiko = _paramiko()
         p = self.profile
         host, port, user = p.host.strip(), int(p.port or 22), p.username.strip()
-        try:
-            sock = socket.create_connection((host, port), timeout=self.connect_timeout)
-        except OSError as exc:
-            raise HPCError(
-                f"Cannot reach {host}:{port} ({exc}).\n"
-                "Check the address, your network, and whether a VPN is needed."
-            ) from exc
+        if sock is None:
+            try:
+                sock = socket.create_connection((host, port), timeout=self.connect_timeout)
+            except OSError as exc:
+                raise HPCError(
+                    f"Cannot reach {host}:{port} ({exc}).\n"
+                    "Check the address, your network, and whether a VPN is needed."
+                ) from exc
         transport = paramiko.Transport(sock)
         hs_timeout = min(20.0, max(10.0, float(self.connect_timeout)))
         transport.banner_timeout = hs_timeout
         try:
             transport.start_client(timeout=hs_timeout)
             self._verify_host_key(transport, host, port)
-            self._authenticate(transport, user)
+            self._authenticate(transport, user, allow_interactive=allow_interactive)
         except Exception:
             transport.close()
             raise
         transport.set_keepalive(15)
         self._transport = transport
+        self._base_transport = transport
+        self._remote_hop_targets = []
         sftp = paramiko.SFTPClient.from_transport(transport)
         try:
             chan = sftp.get_channel()
             if chan is not None:
                 chan.settimeout(self.io_timeout)
+            self._sftp_chan = chan
         except Exception:
             pass
         self._sftp = sftp
+        self.active_mode = mode
+        self.hop_chain = list(hop_chain) if hop_chain else [p.name or host]
+        return self
+
+    def _open_remote_hop_sftp(
+        self,
+        base_transport,
+        targets: Sequence[Tuple[str, str, int]],
+    ) -> Tuple[object, object, str]:
+        """Open a Paramiko SFTPClient tunnelled over chained remote `ssh ... -s sftp`."""
+        paramiko = _paramiko()
+        cmd = _build_remote_hop_sftp_cmd(targets, connect_timeout=self.connect_timeout)
+        chan = base_transport.open_session(timeout=self.connect_timeout)
+        chan.settimeout(max(self.connect_timeout, self.io_timeout))
+        try:
+            chan.exec_command(cmd)
+            sftp = paramiko.SFTPClient(chan)
+            # Verify the SFTP session is truly alive by resolving "."
+            home = sftp.normalize(".")
+            chan.settimeout(self.io_timeout)
+            return sftp, chan, home
+        except Exception as exc:
+            stderr_txt = ""
+            try:
+                time.sleep(0.05)
+                if chan.recv_stderr_ready():
+                    stderr_txt = chan.recv_stderr(4096).decode("utf-8", "replace").strip()
+            except Exception:
+                pass
+            try:
+                chan.close()
+            except Exception:
+                pass
+            detail = stderr_txt or str(exc)
+            raise HPCError(f"Remote hop SSH failed: {detail}") from exc
+
+    def _connect_step_via_parent(
+        self,
+        parent: "SSHConnection",
+        target_prof: ClusterProfile,
+        *,
+        allow_interactive: bool = True,
+    ) -> "SSHConnection":
+        """Connect to target_prof through an already-connected parent SSHConnection."""
+        child = SSHConnection(
+            target_prof,
+            prompt=self.prompt,
+            confirm=self.confirm,
+            known_hosts_path=self.known_hosts_path,
+            connect_timeout=self.connect_timeout,
+            io_timeout=self.io_timeout,
+            ssh_dir=self._ssh_dir,
+        )
+        chain_names = list(parent.hop_chain) + [target_prof.name or target_prof.host]
+        mode = (target_prof.jump_mode or "auto").strip().lower()
+
+        def _try_direct_tcpip(interactive: bool) -> "SSHConnection":
+            host = target_prof.host.strip()
+            port = int(target_prof.port or 22)
+            try:
+                chan = parent._transport.open_channel(
+                    "direct-tcpip",
+                    (host, port),
+                    ("127.0.0.1", 0),
+                    timeout=self.connect_timeout,
+                )
+            except Exception as exc:
+                raise HPCError(
+                    f"Cannot tunnel through {parent.profile.name or parent.profile.host} "
+                    f"to {host}:{port} ({exc})."
+                ) from exc
+            try:
+                return child._connect_direct(
+                    sock=chan,
+                    allow_interactive=interactive,
+                    mode="proxy_jump",
+                    hop_chain=chain_names,
+                )
+            except Exception:
+                try:
+                    chan.close()
+                except Exception:
+                    pass
+                raise
+
+        def _try_remote_hop() -> "SSHConnection":
+            base_t = parent._base_transport or parent._transport
+            if base_t is None or not base_t.is_active():
+                raise HPCError("Parent jump SSH transport is not active.")
+            prefix = list(parent._remote_hop_targets)
+            last_err: Optional[Exception] = None
+            for cand in _remote_hop_candidates(target_prof):
+                targets = prefix + [cand]
+                try:
+                    sftp, sftp_chan, home = self._open_remote_hop_sftp(base_t, targets)
+                    child._transport = None
+                    child._base_transport = base_t
+                    child._remote_hop_targets = targets
+                    child._sftp = sftp
+                    child._sftp_chan = sftp_chan
+                    child._home = home
+                    child.active_mode = "remote_hop"
+                    child.hop_chain = chain_names
+                    return child
+                except Exception as exc:
+                    last_err = exc
+            raise HPCError(
+                f"Remote hop from {parent.profile.name or parent.profile.host} to "
+                f"{target_prof.name or target_prof.host} failed ({last_err})."
+            ) from last_err
+
+        # If the parent itself is already a remote_hop connection (Depth 3+),
+        # we don't have a direct Paramiko Transport to the parent, so extend remote_hop.
+        if parent.active_mode == "remote_hop" or parent._transport is None:
+            return _try_remote_hop()
+
+        if mode == "remote_hop":
+            return _try_remote_hop()
+
+        if mode == "proxy_jump":
+            return _try_direct_tcpip(interactive=allow_interactive)
+
+        # mode == "auto":
+        # 1) Try passwordless local-key ProxyJump (direct-tcpip) first.
+        direct_err: Optional[Exception] = None
+        tunnel_reachable = True
+        try:
+            return _try_direct_tcpip(interactive=False)
+        except HostKeyChanged:
+            raise
+        except Exception as exc:
+            direct_err = exc
+            if "Cannot tunnel through" in str(exc):
+                tunnel_reachable = False
+
+        # 2) Fall back to jump server's own SSH client & keys (remote_hop).
+        hop_err: Optional[Exception] = None
+        try:
+            return _try_remote_hop()
+        except Exception as exc:
+            hop_err = exc
+
+        # 3) If both passwordless paths failed and interactive prompting is allowed,
+        #    prompt for password/OTP over direct-tcpip ProxyJump.
+        if allow_interactive and self.prompt is not None and tunnel_reachable:
+            return _try_direct_tcpip(interactive=True)
+
+        if self.prompt is None and isinstance(direct_err, AuthCancelled):
+            raise AuthCancelled(
+                f"Neither local SSH key nor remote key on {parent.profile.name or parent.profile.host} "
+                f"logged into {target_prof.name or target_prof.host} without a password. "
+                f"({hop_err or direct_err})"
+            )
+        raise HPCError(
+            f"Could not connect to {target_prof.name or target_prof.host} via "
+            f"{' -> '.join(parent.hop_chain)}.\n"
+            f"ProxyJump: {direct_err}\nRemote hop: {hop_err}"
+        )
+
+    def _connect_via_jumps(self) -> "SSHConnection":
+        jump_profiles = resolve_jump_chain(self.profile, ssh_dir=self._ssh_dir)
+        if not jump_profiles:
+            return self._connect_direct(sock=None)
+
+        opened: List[SSHConnection] = []
+        try:
+            # Hop 1: direct connection to the first jump server
+            first = SSHConnection(
+                jump_profiles[0],
+                prompt=self.prompt,
+                confirm=self.confirm,
+                known_hosts_path=self.known_hosts_path,
+                connect_timeout=self.connect_timeout,
+                io_timeout=self.io_timeout,
+                ssh_dir=self._ssh_dir,
+            )._connect_direct(sock=None)
+            opened.append(first)
+            cur = first
+
+            # Intermediate hops (Depth 2 .. N-1)
+            for hop_prof in jump_profiles[1:]:
+                nxt = self._connect_step_via_parent(cur, hop_prof, allow_interactive=True)
+                opened.append(nxt)
+                cur = nxt
+
+            # Final target hop (Depth N)
+            final = self._connect_step_via_parent(cur, self.profile, allow_interactive=True)
+        except Exception:
+            for c in reversed(opened):
+                c.close()
+            raise
+
+        # Adopt the final connection's live handles and retain jump_conns for cleanup.
+        self._jump_conns = opened
+        self._transport = final._transport
+        self._base_transport = final._base_transport
+        self._sftp = final._sftp
+        self._sftp_chan = final._sftp_chan
+        self._remote_hop_targets = list(final._remote_hop_targets)
+        self._home = final._home
+        self.active_mode = final.active_mode
+        self.hop_chain = list(final.hop_chain)
         return self
 
     def _host_id(self, host: str, port: int) -> str:
@@ -693,7 +1327,7 @@ class SSHConnection(Connection):
         raise HPCError(f"Could not read SSH key {path}: {last_error}. "
                        "If it is a PuTTY .ppk key, export it to OpenSSH format first.")
 
-    def _authenticate(self, transport, user: str) -> None:
+    def _authenticate(self, transport, user: str, allow_interactive: bool = True) -> None:
         paramiko = _paramiko()
         allowed: Optional[List[str]] = None
 
@@ -714,7 +1348,17 @@ class SSHConnection(Connection):
             if not os.path.isfile(key_path):
                 raise HPCError(f"SSH key file not found: {key_path}")
             tried_paths.add(os.path.abspath(key_path))
-            try_key(self._load_key(key_path))
+            if allow_interactive:
+                try_key(self._load_key(key_path))
+            else:
+                key_classes = [getattr(paramiko, n) for n in
+                               ("Ed25519Key", "ECDSAKey", "RSAKey", "DSSKey") if hasattr(paramiko, n)]
+                for cls in key_classes:
+                    try:
+                        try_key(cls.from_private_key_file(key_path, password=None))
+                        break
+                    except Exception:
+                        continue
         if not transport.is_authenticated() and (allowed is None or "publickey" in allowed):
             try:
                 for agent_key in paramiko.Agent().get_keys():
@@ -724,7 +1368,7 @@ class SSHConnection(Connection):
             except Exception:
                 pass
         if not transport.is_authenticated() and (allowed is None or "publickey" in allowed):
-            ssh_dir = os.path.expanduser("~/.ssh")
+            ssh_dir = os.path.expanduser(self._ssh_dir) if self._ssh_dir else os.path.expanduser("~/.ssh")
             cand_paths: List[str] = []
             for fname in ("id_ed25519", "autochemy_ed25519"):
                 p_cand = os.path.join(ssh_dir, fname)
@@ -786,6 +1430,9 @@ class SSHConnection(Connection):
             if transport.is_authenticated():
                 return
 
+        if not allow_interactive:
+            raise AuthCancelled("A password/OTP is required for direct SSH login.")
+
         if "keyboard-interactive" in allowed:
             def handler(title, instructions, prompt_list):
                 answers = []
@@ -824,19 +1471,37 @@ class SSHConnection(Connection):
 
     # -- operations --------------------------------------------------------
     def is_alive(self) -> bool:
+        if self.active_mode == "remote_hop":
+            t = self._base_transport
+            chan = self._sftp_chan
+            if t is None or not t.is_active() or not t.is_authenticated():
+                return False
+            if chan is None or getattr(chan, "closed", False) or chan.exit_status_ready():
+                return False
+            return True
         t = self._transport
         return bool(t is not None and t.is_active() and t.is_authenticated())
 
     def close(self) -> None:
         # Deliberately lock-free so cancelling/dropping a hung connection
         # immediately closes the socket/transport instead of deadlocking on _lock.
-        sftp, transport = self._sftp, self._transport
+        sftp, sftp_chan, transport = self._sftp, self._sftp_chan, self._transport
+        jump_conns = list(self._jump_conns)
         self._sftp = None
+        self._sftp_chan = None
         self._transport = None
-        for obj in (sftp, transport):
+        self._base_transport = None
+        self._remote_hop_targets = []
+        self._jump_conns = []
+        for obj in (sftp, sftp_chan, transport):
             try:
                 if obj is not None:
                     obj.close()
+            except Exception:
+                pass
+        for jc in reversed(jump_conns):
+            try:
+                jc.close()
             except Exception:
                 pass
 
@@ -846,11 +1511,20 @@ class SSHConnection(Connection):
 
     def run(self, command: str, timeout: float = 120) -> Tuple[int, str, str]:
         self._need()
-        chan = self._transport.open_session()
+        if self.active_mode == "remote_hop":
+            chan = self._base_transport.open_session()
+            exec_str = _build_remote_hop_exec_cmd(
+                self._remote_hop_targets,
+                command,
+                connect_timeout=min(self.connect_timeout, max(5.0, float(timeout))),
+            )
+        else:
+            chan = self._transport.open_session()
+            # login shell so module systems / scheduler PATHs are loaded
+            exec_str = "bash -lc " + shlex.quote(command)
         try:
             chan.settimeout(timeout)
-            # login shell so module systems / scheduler PATHs are loaded
-            chan.exec_command("bash -lc " + shlex.quote(command))
+            chan.exec_command(exec_str)
             out, err = bytearray(), bytearray()
             deadline = _now() + timeout
             while True:
@@ -1010,7 +1684,23 @@ class ConnectionPool:
 
     @staticmethod
     def _same_target(a: ClusterProfile, b: ClusterProfile) -> bool:
-        return (a.host, a.username, int(a.port), a.key_path) == (b.host, b.username, int(b.port), b.key_path)
+        return (
+            a.host,
+            a.username,
+            int(a.port),
+            a.key_path,
+            a.proxy_jump,
+            a.jump_mode,
+            a.remote_alias,
+        ) == (
+            b.host,
+            b.username,
+            int(b.port),
+            b.key_path,
+            b.proxy_jump,
+            b.jump_mode,
+            b.remote_alias,
+        )
 
     def is_connected(self, name: str) -> bool:
         # Lock-free on purpose: the UI thread calls this while a worker may be
