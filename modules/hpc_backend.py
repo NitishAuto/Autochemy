@@ -82,6 +82,25 @@ class AuthCancelled(HPCError):
     pass
 
 
+def is_connection_error(exc: BaseException) -> bool:
+    """Return True for transient/stale SSH or socket transport failures."""
+    if isinstance(exc, (FileNotFoundError, PermissionError, AuthCancelled, HostKeyChanged)):
+        return False
+    if isinstance(exc, (EOFError, socket.timeout, TimeoutError, ConnectionError, BrokenPipeError)):
+        return True
+    if isinstance(exc, HPCError):
+        if exc.__cause__ is not None and is_connection_error(exc.__cause__):
+            return True
+        if str(exc).startswith("Not connected"):
+            return True
+        return False
+    # Avoid importing paramiko unnecessarily; check MRO class names safely.
+    for cls in type(exc).__mro__:
+        if cls.__name__ in ("SSHException", "ChannelException", "NoValidConnectionsError"):
+            return True
+    return False
+
+
 def _now() -> float:
     return time.time()
 
@@ -546,11 +565,14 @@ class SSHConnection(Connection):
     """SSH + SFTP over one paramiko Transport (one login, many operations)."""
 
     def __init__(self, profile: ClusterProfile, prompt: Optional[PromptFn] = None,
-                 confirm: Optional[ConfirmFn] = None, known_hosts_path: str = KNOWN_HOSTS_PATH):
+                 confirm: Optional[ConfirmFn] = None, known_hosts_path: str = KNOWN_HOSTS_PATH,
+                 connect_timeout: float = 12.0, io_timeout: float = 15.0):
         self.profile = profile
         self.prompt = prompt
         self.confirm = confirm
         self.known_hosts_path = known_hosts_path
+        self.connect_timeout = float(connect_timeout)
+        self.io_timeout = float(io_timeout)
         self._transport = None
         self._sftp = None
         self._home: Optional[str] = None
@@ -562,24 +584,32 @@ class SSHConnection(Connection):
         p = self.profile
         host, port, user = p.host.strip(), int(p.port or 22), p.username.strip()
         try:
-            sock = socket.create_connection((host, port), timeout=20)
+            sock = socket.create_connection((host, port), timeout=self.connect_timeout)
         except OSError as exc:
             raise HPCError(
                 f"Cannot reach {host}:{port} ({exc}).\n"
                 "Check the address, your network, and whether a VPN is needed."
-            )
+            ) from exc
         transport = paramiko.Transport(sock)
-        transport.banner_timeout = 30
+        hs_timeout = min(20.0, max(10.0, float(self.connect_timeout)))
+        transport.banner_timeout = hs_timeout
         try:
-            transport.start_client(timeout=30)
+            transport.start_client(timeout=hs_timeout)
             self._verify_host_key(transport, host, port)
             self._authenticate(transport, user)
         except Exception:
             transport.close()
             raise
-        transport.set_keepalive(30)
+        transport.set_keepalive(15)
         self._transport = transport
-        self._sftp = paramiko.SFTPClient.from_transport(transport)
+        sftp = paramiko.SFTPClient.from_transport(transport)
+        try:
+            chan = sftp.get_channel()
+            if chan is not None:
+                chan.settimeout(self.io_timeout)
+        except Exception:
+            pass
+        self._sftp = sftp
         return self
 
     def _host_id(self, host: str, port: int) -> str:
@@ -798,15 +828,17 @@ class SSHConnection(Connection):
         return bool(t is not None and t.is_active() and t.is_authenticated())
 
     def close(self) -> None:
-        with self._lock:
-            for obj in (self._sftp, self._transport):
-                try:
-                    if obj is not None:
-                        obj.close()
-                except Exception:
-                    pass
-            self._sftp = None
-            self._transport = None
+        # Deliberately lock-free so cancelling/dropping a hung connection
+        # immediately closes the socket/transport instead of deadlocking on _lock.
+        sftp, transport = self._sftp, self._transport
+        self._sftp = None
+        self._transport = None
+        for obj in (sftp, transport):
+            try:
+                if obj is not None:
+                    obj.close()
+            except Exception:
+                pass
 
     def _need(self):
         if not self.is_alive():
@@ -862,9 +894,22 @@ class SSHConnection(Connection):
         path = self.expand(path)
         with self._lock:
             attrs = self._sftp.listdir_attr(path)
-        return [RemoteEntry(a.filename, posixpath.join(path, a.filename),
-                            _stat.S_ISDIR(a.st_mode or 0), a.st_size or 0, a.st_mtime or 0)
-                for a in attrs]
+            entries: List[RemoteEntry] = []
+            for a in attrs:
+                full = posixpath.join(path, a.filename)
+                mode = a.st_mode or 0
+                size = a.st_size or 0
+                mtime = a.st_mtime or 0
+                if _stat.S_ISLNK(mode):
+                    try:
+                        st = self._sftp.stat(full)
+                        mode = st.st_mode or mode
+                        size = st.st_size if st.st_size is not None else size
+                        mtime = st.st_mtime if st.st_mtime is not None else mtime
+                    except OSError:
+                        pass
+                entries.append(RemoteEntry(a.filename, full, _stat.S_ISDIR(mode), size, mtime))
+            return entries
 
     def read_tail(self, path: str, max_bytes: int) -> Tuple[bytes, int]:
         self._need()
@@ -882,7 +927,21 @@ class SSHConnection(Connection):
         remote_path = self.expand(remote_path)
         os.makedirs(os.path.dirname(local_path) or ".", exist_ok=True)
         with self._lock:
-            self._sftp.get(remote_path, local_path, callback=progress)
+            chan = None
+            try:
+                chan = self._sftp.get_channel() if self._sftp is not None else None
+                if chan is not None:
+                    chan.settimeout(max(self.io_timeout, 30.0))
+            except Exception:
+                chan = None
+            try:
+                self._sftp.get(remote_path, local_path, callback=progress)
+            finally:
+                if chan is not None:
+                    try:
+                        chan.settimeout(self.io_timeout)
+                    except Exception:
+                        pass
 
 
 class ConnectionPool:
@@ -890,23 +949,64 @@ class ConnectionPool:
 
     def __init__(self):
         self._conns: Dict[str, Connection] = {}
+        self._host_locks: Dict[str, threading.RLock] = {}
         self._lock = threading.RLock()
 
-    def get(self, profile: ClusterProfile, prompt: Optional[PromptFn] = None,
-            confirm: Optional[ConfirmFn] = None) -> Connection:
+    def _host_lock_for(self, name: str) -> threading.RLock:
         with self._lock:
-            conn = self._conns.get(profile.name)
+            hl = self._host_locks.get(name)
+            if hl is None:
+                hl = threading.RLock()
+                self._host_locks[name] = hl
+            return hl
+
+    def get(self, profile: ClusterProfile, prompt: Optional[PromptFn] = None,
+            confirm: Optional[ConfirmFn] = None,
+            connect_timeout: Optional[float] = None) -> Connection:
+        # Hold only a per-host lock during connect() so an unreachable host
+        # never blocks connections to other hosts or drop().
+        hl = self._host_lock_for(profile.name)
+        with hl:
+            with self._lock:
+                conn = self._conns.get(profile.name)
             if conn is not None and conn.is_alive():
                 if not isinstance(conn, SSHConnection) or self._same_target(conn.profile, profile):
                     return conn
             if conn is not None:
+                with self._lock:
+                    if self._conns.get(profile.name) is conn:
+                        self._conns.pop(profile.name, None)
                 conn.close()
             if profile.connection == "local":
                 conn = LocalConnection()
             else:
-                conn = SSHConnection(profile, prompt=prompt, confirm=confirm).connect()
-            self._conns[profile.name] = conn
+                kw = {}
+                if connect_timeout is not None:
+                    kw["connect_timeout"] = connect_timeout
+                conn = SSHConnection(profile, prompt=prompt, confirm=confirm, **kw).connect()
+            with self._lock:
+                self._conns[profile.name] = conn
             return conn
+
+    def run_with_reconnect(self, profile: ClusterProfile, fn: Callable[[Connection], object],
+                           *, prompt: Optional[PromptFn] = None,
+                           confirm: Optional[ConfirmFn] = None,
+                           connect_timeout: Optional[float] = None):
+        """Run fn(conn); if a reused connection failed due to stale socket, drop & retry once."""
+        reused = self.is_connected(profile.name)
+        conn = self.get(profile, prompt=prompt, confirm=confirm, connect_timeout=connect_timeout)
+        try:
+            return fn(conn)
+        except Exception as exc:
+            if not reused:
+                raise
+            if isinstance(exc, (AuthCancelled, HostKeyChanged, FileNotFoundError, PermissionError)):
+                raise
+            if not (is_connection_error(exc) or not conn.is_alive()):
+                raise
+            self.drop(profile.name)
+            conn2 = self.get(profile, prompt=prompt, confirm=confirm, connect_timeout=connect_timeout)
+            return fn(conn2)
 
     @staticmethod
     def _same_target(a: ClusterProfile, b: ClusterProfile) -> bool:
@@ -914,7 +1014,7 @@ class ConnectionPool:
 
     def is_connected(self, name: str) -> bool:
         # Lock-free on purpose: the UI thread calls this while a worker may be
-        # holding the lock waiting for the user to type an OTP.
+        # holding a lock waiting for the user to type an OTP.
         conn = self._conns.get(name)
         return bool(conn and conn.is_alive())
 
@@ -1720,8 +1820,10 @@ def list_remote_dir(conn: Connection, path: str) -> List[RemoteEntry]:
         raise HPCError(f"Folder not found on the cluster: {path}")
     except PermissionError:
         raise HPCError(f"No permission to read: {path}")
+    except (socket.timeout, TimeoutError, ConnectionError, EOFError) as exc:
+        raise HPCError(f"Connection timed out listing {path}: {exc}") from exc
     except OSError as exc:
-        raise HPCError(f"Could not list {path}: {exc}")
+        raise HPCError(f"Could not list {path}: {exc}") from exc
     return sorted(entries, key=lambda e: (not e.is_dir, e.name.lower()))
 
 
@@ -1751,13 +1853,18 @@ def _walk(conn: Connection, path: str) -> Iterable[Tuple[str, RemoteEntry]]:
 
 def download_paths(conn: Connection, entries: Sequence[RemoteEntry], local_dir: str,
                    log: Optional[Callable[[str], None]] = None,
-                   max_total_bytes: int = 5 * 1024 ** 3) -> List[str]:
+                   max_total_bytes: int = 5 * 1024 ** 3,
+                   cancel_event: Optional[threading.Event] = None) -> List[str]:
     """Download files/folders into local_dir. Returns local paths written."""
     say = log or (lambda _m: None)
     plan: List[Tuple[str, str, int]] = []
     for e in entries:
+        if cancel_event is not None and cancel_event.is_set():
+            raise AuthCancelled("Transfer cancelled.")
         if e.is_dir:
             for rel, sub in _walk(conn, e.path):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise AuthCancelled("Transfer cancelled.")
                 plan.append((sub.path, os.path.join(local_dir, e.name, *rel.split("/")), sub.size))
         else:
             plan.append((e.path, os.path.join(local_dir, e.name), e.size))
@@ -1767,12 +1874,20 @@ def download_paths(conn: Connection, entries: Sequence[RemoteEntry], local_dir: 
                        f"(limit {max_total_bytes / 1024 ** 3:.0f} GB).")
     written = []
     root = os.path.abspath(local_dir)
+
+    def _check_cancel(_done: int, _total: int) -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise AuthCancelled("Transfer cancelled.")
+
+    prog_cb = _check_cancel if cancel_event is not None else None
     for remote, local, size in plan:
+        if cancel_event is not None and cancel_event.is_set():
+            raise AuthCancelled("Transfer cancelled.")
         local_abs = os.path.abspath(local)
         if not local_abs.startswith(root + os.sep) and local_abs != root:
             continue   # never write outside the chosen folder
         say(f"Downloading {posixpath.basename(remote)} ({size:,} bytes)")
-        conn.get_file(remote, local_abs)
+        conn.get_file(remote, local_abs, progress=prog_cb)
         written.append(local_abs)
     return written
 

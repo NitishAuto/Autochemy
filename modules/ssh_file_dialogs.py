@@ -16,8 +16,10 @@ import fnmatch
 import os
 import posixpath
 import queue
+import sys
 import threading
 import tkinter as tk
+import traceback
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -91,7 +93,9 @@ def _matches_patterns(name: str, patterns: Sequence[str]) -> bool:
 
 
 def _make_tk_prompt_confirm(
-    window: tk.Misc, post_fn: Optional[Callable[[Callable[[], None]], None]] = None
+    window: tk.Misc,
+    post_fn: Optional[Callable[[Callable[[], None]], None]] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Tuple[hb.PromptFn, hb.ConfirmFn]:
     """Return thread-safe (prompt_fn, confirm_fn) marshalled onto the Tk thread."""
 
@@ -105,52 +109,92 @@ def _make_tk_prompt_confirm(
         except Exception:
             return False
 
+    def _wait_ev(ev: threading.Event) -> bool:
+        while not ev.wait(0.1):
+            if cancel_event is not None and cancel_event.is_set():
+                return False
+        return True
+
+    def _run_modal_with_grab_release(self_fn):
+        had_grab = False
+        try:
+            if window.winfo_exists() and window.grab_current() == window:
+                window.grab_release()
+                had_grab = True
+        except Exception:
+            pass
+        try:
+            return self_fn()
+        finally:
+            if had_grab:
+                try:
+                    if window.winfo_exists() and (cancel_event is None or not cancel_event.is_set()):
+                        window.grab_set()
+                except Exception:
+                    pass
+
     def _prompt(text: str, secret: bool) -> Optional[str]:
+        if cancel_event is not None and cancel_event.is_set():
+            return None
         if threading.current_thread() is threading.main_thread():
-            return simpledialog.askstring(
-                "SSH Authentication",
-                text,
-                show="*" if secret else None,
-                parent=window,
+            return _run_modal_with_grab_release(
+                lambda: simpledialog.askstring(
+                    "SSH Authentication",
+                    text,
+                    show="*" if secret else None,
+                    parent=window,
+                )
             )
         ev = threading.Event()
         box: Dict[str, Optional[str]] = {"val": None}
 
         def _ask():
             try:
-                if window.winfo_exists():
-                    box["val"] = simpledialog.askstring(
-                        "SSH Authentication",
-                        text,
-                        show="*" if secret else None,
-                        parent=window,
+                if (cancel_event is None or not cancel_event.is_set()) and window.winfo_exists():
+                    box["val"] = _run_modal_with_grab_release(
+                        lambda: simpledialog.askstring(
+                            "SSH Authentication",
+                            text,
+                            show="*" if secret else None,
+                            parent=window,
+                        )
                     )
             finally:
                 ev.set()
 
         if not _schedule(_ask):
             return None
-        ev.wait()
+        if not _wait_ev(ev):
+            return None
         return box["val"]
 
     def _confirm(text: str) -> bool:
+        if cancel_event is not None and cancel_event.is_set():
+            return False
         if threading.current_thread() is threading.main_thread():
-            return bool(messagebox.askyesno("SSH Host Key Verification", text, parent=window))
+            return bool(
+                _run_modal_with_grab_release(
+                    lambda: messagebox.askyesno("SSH Host Key Verification", text, parent=window)
+                )
+            )
         ev = threading.Event()
         box: Dict[str, bool] = {"val": False}
 
         def _ask():
             try:
-                if window.winfo_exists():
+                if (cancel_event is None or not cancel_event.is_set()) and window.winfo_exists():
                     box["val"] = bool(
-                        messagebox.askyesno("SSH Host Key Verification", text, parent=window)
+                        _run_modal_with_grab_release(
+                            lambda: messagebox.askyesno("SSH Host Key Verification", text, parent=window)
+                        )
                     )
             finally:
                 ev.set()
 
         if not _schedule(_ask):
             return False
-        ev.wait()
+        if not _wait_ev(ev):
+            return False
         return box["val"]
 
     return _prompt, _confirm
@@ -184,6 +228,7 @@ class SSHSetupDialog(tk.Toplevel):
         self._key_label_to_path: Dict[str, str] = {}
         self._ui_q: "queue.Queue[Callable[[], None]]" = queue.Queue()
         self._pump_job: Optional[str] = None
+        self._closed = threading.Event()
 
         self.title("Passwordless SSH & Remote Files Setup")
         self.geometry("820x640")
@@ -192,6 +237,7 @@ class SSHSetupDialog(tk.Toplevel):
             self.transient(parent.winfo_toplevel())
         except Exception:
             pass
+        self.protocol("WM_DELETE_WINDOW", self._close_dialog)
 
         self.v_enable = tk.BooleanVar(value=self.store.enable_remote_dialogs)
         self.v_key_badge = tk.StringVar(value="Scanning ~/.ssh ...")
@@ -214,12 +260,30 @@ class SSHSetupDialog(tk.Toplevel):
             self._apply_prefill(prefill)
         self._start_ui_pump()
 
+    def _close_dialog(self) -> None:
+        self._closed.set()
+        if self._pump_job is not None:
+            try:
+                self.after_cancel(self._pump_job)
+            except tk.TclError:
+                pass
+            self._pump_job = None
+        try:
+            self.destroy()
+        except tk.TclError:
+            pass
+
     def _post_ui(self, fn: Callable[[], None]) -> None:
-        self._ui_q.put(fn)
+        if not self._closed.is_set():
+            self._ui_q.put(fn)
 
     def _start_ui_pump(self) -> None:
+        if self._closed.is_set():
+            self._pump_job = None
+            return
         try:
             if not self.winfo_exists():
+                self._pump_job = None
                 return
             while True:
                 try:
@@ -228,9 +292,16 @@ class SSHSetupDialog(tk.Toplevel):
                     break
                 try:
                     cb()
-                except Exception:
-                    pass
-            self._pump_job = self.after(30, self._start_ui_pump)
+                except Exception as exc:
+                    traceback.print_exc(file=sys.stderr)
+                    try:
+                        self.v_status.set(f"Error: {exc}")
+                    except tk.TclError:
+                        pass
+            if not self._closed.is_set():
+                self._pump_job = self.after(30, self._start_ui_pump)
+            else:
+                self._pump_job = None
         except tk.TclError:
             self._pump_job = None
 
@@ -384,7 +455,7 @@ class SSHSetupDialog(tk.Toplevel):
         bot = ttk.Frame(outer)
         bot.pack(fill=tk.X, pady=(8, 0))
         ttk.Label(bot, textvariable=self.v_status, anchor="w").pack(side=tk.LEFT, fill=tk.X, expand=True)
-        ttk.Button(bot, text="Close", command=self.destroy).pack(side=tk.RIGHT)
+        ttk.Button(bot, text="Close", command=self._close_dialog).pack(side=tk.RIGHT)
 
     def _apply_prefill(self, prefill: dict) -> None:
         if prefill.get("name"):
@@ -609,7 +680,9 @@ class SSHSetupDialog(tk.Toplevel):
             )
             return
 
-        prompt_fn, confirm_fn = _make_tk_prompt_confirm(self, post_fn=self._post_ui)
+        prompt_fn, confirm_fn = _make_tk_prompt_confirm(
+            self, post_fn=self._post_ui, cancel_event=self._closed
+        )
         self._set_busy(True, f"Connecting to {entry.display_target()} to install SSH key...")
 
         def _worker():
@@ -634,7 +707,9 @@ class SSHSetupDialog(tk.Toplevel):
         entry = self._build_entry_from_form(require_key=False)
         if entry is None:
             return
-        _prompt_fn, confirm_fn = _make_tk_prompt_confirm(self, post_fn=self._post_ui)
+        _prompt_fn, confirm_fn = _make_tk_prompt_confirm(
+            self, post_fn=self._post_ui, cancel_event=self._closed
+        )
         self._set_busy(True, f"Testing passwordless SSH to {entry.display_target()}...")
 
         def _worker():
@@ -690,7 +765,7 @@ class SSHSetupDialog(tk.Toplevel):
         if entry is None:
             messagebox.showinfo("Select Host", "Select an SSH host first.", parent=self)
             return
-        dlg = SmartFileDialog(
+        SmartFileDialog(
             self,
             mode="browse",
             title=f"Remote Files — {entry.name}",
@@ -698,15 +773,14 @@ class SSHSetupDialog(tk.Toplevel):
             store=self.store,
             pool=self.pool,
         )
-        self.wait_window(dlg)
-        self._refresh_hosts_tree()
-        self._notify_changed()
 
     def _test_selected_host(self) -> None:
         entry = self._selected_tree_host()
         if entry is None:
             return
-        _prompt_fn, confirm_fn = _make_tk_prompt_confirm(self, post_fn=self._post_ui)
+        _prompt_fn, confirm_fn = _make_tk_prompt_confirm(
+            self, post_fn=self._post_ui, cancel_event=self._closed
+        )
         self.v_status.set(f"Testing {entry.display_target()}...")
 
         def _worker():
@@ -731,7 +805,9 @@ class SSHSetupDialog(tk.Toplevel):
         entries = list(self._hosts_cache.values())
         if not entries:
             return
-        _prompt_fn, confirm_fn = _make_tk_prompt_confirm(self, post_fn=self._post_ui)
+        _prompt_fn, confirm_fn = _make_tk_prompt_confirm(
+            self, post_fn=self._post_ui, cancel_event=self._closed
+        )
         self.v_status.set(f"Testing {len(entries)} SSH host(s)...")
 
         def _worker():
@@ -854,6 +930,13 @@ class SmartFileDialog(tk.Toplevel):
         self._sort_rev = False
         self._transfer_cancel = threading.Event()
         self._host_map: Dict[str, skm.SSHHostEntry] = {}
+        self._host_iid_map: Dict[str, str] = {}
+        self._suppress_loc_select = False
+        self._loading_host: Optional[str] = None
+        self._nav_loading = False
+        self._transfer_active = False
+        self._nav_gen = 0
+        self._closed = threading.Event()
         self._ui_q: "queue.Queue[Callable[[], None]]" = queue.Queue()
         self._pump_job: Optional[str] = None
 
@@ -890,17 +973,67 @@ class SmartFileDialog(tk.Toplevel):
         else:
             self._load_local_dir(self._cur_path)
 
+        if self.mode != "browse":
+            try:
+                self.grab_set()
+            except tk.TclError:
+                pass
+
+    def _release_grab(self) -> None:
         try:
-            self.grab_set()
+            self.grab_release()
+        except tk.TclError:
+            pass
+
+    def _with_released_grab(self, fn: Callable[[], object]):
+        had_grab = False
+        try:
+            if self.mode != "browse" and self.winfo_exists() and self.grab_current() == self:
+                self.grab_release()
+                had_grab = True
+        except tk.TclError:
+            pass
+        try:
+            return fn()
+        finally:
+            if had_grab and self.mode != "browse" and not self._closed.is_set():
+                try:
+                    if self.winfo_exists():
+                        self.grab_set()
+                except tk.TclError:
+                    pass
+
+    def _close_dialog(self) -> None:
+        self._closed.set()
+        self._transfer_cancel.set()
+        self._nav_gen += 1
+        if self._pump_job is not None:
+            try:
+                self.after_cancel(self._pump_job)
+            except tk.TclError:
+                pass
+            self._pump_job = None
+        try:
+            self.configure(cursor="")
+        except tk.TclError:
+            pass
+        self._release_grab()
+        try:
+            self.destroy()
         except tk.TclError:
             pass
 
     def _post_ui(self, fn: Callable[[], None]) -> None:
-        self._ui_q.put(fn)
+        if not self._closed.is_set():
+            self._ui_q.put(fn)
 
     def _start_ui_pump(self) -> None:
+        if self._closed.is_set():
+            self._pump_job = None
+            return
         try:
             if not self.winfo_exists():
+                self._pump_job = None
                 return
             while True:
                 try:
@@ -909,9 +1042,19 @@ class SmartFileDialog(tk.Toplevel):
                     break
                 try:
                     cb()
-                except Exception:
-                    pass
-            self._pump_job = self.after(25, self._start_ui_pump)
+                except Exception as exc:
+                    traceback.print_exc(file=sys.stderr)
+                    try:
+                        self.configure(cursor="")
+                        self._show_nav_loading(False)
+                        self._show_progress(False)
+                        self.v_status.set(f"Error: {exc}")
+                    except tk.TclError:
+                        pass
+            if not self._closed.is_set():
+                self._pump_job = self.after(25, self._start_ui_pump)
+            else:
+                self._pump_job = None
         except tk.TclError:
             self._pump_job = None
 
@@ -1030,7 +1173,7 @@ class SmartFileDialog(tk.Toplevel):
         self.prog_bar = ttk.Progressbar(self.prog_row, mode="determinate", length=200)
         self.prog_bar.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
         self.btn_cancel_tx = ttk.Button(
-            self.prog_row, text="Cancel Transfer", command=self._transfer_cancel.set
+            self.prog_row, text="Cancel", command=self._on_cancel_busy
         )
         self.btn_cancel_tx.pack(side=tk.RIGHT)
 
@@ -1054,39 +1197,57 @@ class SmartFileDialog(tk.Toplevel):
         self.btn_ok.pack(side=tk.RIGHT, padx=(0, 6))
 
     def _refresh_sidebar(self) -> None:
-        for item in self.loc_tree.get_children():
-            self.loc_tree.delete(item)
-        self._loc_map: Dict[str, Tuple[str, str]] = {}
-        self._host_map = {}
+        self._suppress_loc_select = True
+        try:
+            for item in self.loc_tree.get_children():
+                self.loc_tree.delete(item)
+            self._loc_map: Dict[str, Tuple[str, str]] = {}
+            self._host_map = {}
+            self._host_iid_map = {}
 
-        local_root = self.loc_tree.insert("", tk.END, text="This Computer", open=True)
-        home = os.path.expanduser("~")
-        places = [("Home", home)]
-        for label in ("Desktop", "Documents", "Downloads"):
-            p = os.path.join(home, label)
-            if os.path.isdir(p):
-                places.append((label, p))
-        if self._initialdir and os.path.isdir(self._initialdir):
-            if os.path.abspath(self._initialdir) not in {os.path.abspath(p) for _, p in places}:
-                places.append(("Current Folder", self._initialdir))
-        for label, path in places:
-            iid = self.loc_tree.insert(local_root, tk.END, text=label)
-            self._loc_map[iid] = ("local", path)
+            local_root = self.loc_tree.insert("", tk.END, text="This Computer", open=True)
+            home = os.path.expanduser("~")
+            places = [("Home", home)]
+            for label in ("Desktop", "Documents", "Downloads"):
+                p = os.path.join(home, label)
+                if os.path.isdir(p):
+                    places.append((label, p))
+            if self._initialdir and os.path.isdir(self._initialdir):
+                if os.path.abspath(self._initialdir) not in {os.path.abspath(p) for _, p in places}:
+                    places.append(("Current Folder", self._initialdir))
+            for label, path in places:
+                iid = self.loc_tree.insert(local_root, tk.END, text=label)
+                self._loc_map[iid] = ("local", path)
 
-        hosts = self.store.all_hosts()
-        ssh_root = self.loc_tree.insert("", tk.END, text="Remote SSH", open=True)
-        if not hosts:
-            self.loc_tree.insert(ssh_root, tk.END, text="(No SSH hosts yet)", tags=("muted",))
-        else:
-            for entry in hosts:
-                self._host_map[entry.name] = entry
-                is_live = self.pool.is_connected(entry.name) or entry.passwordless_verified
-                dot = "●" if is_live else "○"
-                tag = ("connected",) if is_live else ()
-                iid = self.loc_tree.insert(ssh_root, tk.END, text=f"{dot}  {entry.name}", tags=tag)
-                self._loc_map[iid] = ("remote", entry.name)
+            hosts = self.store.all_hosts()
+            ssh_root = self.loc_tree.insert("", tk.END, text="Remote SSH", open=True)
+            if not hosts:
+                self.loc_tree.insert(ssh_root, tk.END, text="(No SSH hosts yet)", tags=("muted",))
+            else:
+                for entry in hosts:
+                    self._host_map[entry.name] = entry
+                    is_live = self.pool.is_connected(entry.name) or entry.passwordless_verified
+                    dot = "●" if is_live else "○"
+                    tag = ("connected",) if is_live else ()
+                    iid = self.loc_tree.insert(ssh_root, tk.END, text=f"{dot}  {entry.name}", tags=tag)
+                    self._loc_map[iid] = ("remote", entry.name)
+                    self._host_iid_map[entry.name] = iid
+        finally:
+            self._suppress_loc_select = False
+
+    def _mark_host_live(self, name: str) -> None:
+        iid = self._host_iid_map.get(name)
+        if not iid:
+            return
+        try:
+            if self.loc_tree.exists(iid):
+                self.loc_tree.item(iid, text=f"●  {name}", tags=("connected",))
+        except tk.TclError:
+            pass
 
     def _on_loc_selected(self, _ev=None) -> None:
+        if self._suppress_loc_select:
+            return
         sel = self.loc_tree.selection()
         if not sel:
             return
@@ -1104,11 +1265,21 @@ class SmartFileDialog(tk.Toplevel):
                 self._select_remote_host(entry)
 
     def _open_ssh_setup(self) -> None:
-        dlg = SSHSetupDialog(self, store=self.store, pool=self.pool)
-        self.wait_window(dlg)
-        self._refresh_sidebar()
+        def _run():
+            dlg = SSHSetupDialog(self, store=self.store, pool=self.pool, on_changed=self._refresh_sidebar)
+            self.wait_window(dlg)
+        self._with_released_grab(_run)
+        if self.winfo_exists() and not self._closed.is_set():
+            self._refresh_sidebar()
 
     def _load_local_dir(self, path: str) -> None:
+        self._nav_gen += 1
+        self._loading_host = None
+        self._show_nav_loading(False)
+        try:
+            self.configure(cursor="")
+        except tk.TclError:
+            pass
         target = os.path.abspath(os.path.expanduser(path or "~"))
         if not os.path.isdir(target):
             target = self._pick_initial_local_dir()
@@ -1123,7 +1294,7 @@ class SmartFileDialog(tk.Toplevel):
                 is_dir = os.path.isdir(full)
                 items.append(hb.RemoteEntry(name, full, is_dir, int(st.st_size), float(st.st_mtime)))
         except OSError as exc:
-            messagebox.showerror("Folder Error", str(exc), parent=self)
+            self._with_released_grab(lambda: messagebox.showerror("Folder Error", str(exc), parent=self))
             return
         self._cur_location = "local"
         self._cur_entry = None
@@ -1133,31 +1304,106 @@ class SmartFileDialog(tk.Toplevel):
         self._render_entries()
         self.v_status.set(f"Local: {target}  ({len(items)} items)")
 
+    def _on_cancel_busy(self) -> None:
+        if self._transfer_active:
+            self._transfer_cancel.set()
+            self.v_status.set("Cancelling transfer...")
+        if self._nav_loading:
+            self._cancel_active_load()
+
+    def _cancel_active_load(self) -> None:
+        host = self._loading_host
+        self._nav_gen += 1
+        self._loading_host = None
+        self._show_nav_loading(False)
+        try:
+            self.configure(cursor="")
+        except tk.TclError:
+            pass
+        self.v_status.set("Cancelled.")
+        if host:
+            threading.Thread(target=self.pool.drop, args=(host,), daemon=True).start()
+
+    def _show_nav_loading(self, active: bool, message: str = "") -> None:
+        self._nav_loading = bool(active)
+        if active:
+            self.prog_bar.configure(mode="indeterminate", maximum=100, value=0)
+            self.prog_bar.start(12)
+            self.btn_cancel_tx.configure(text="Cancel")
+            if not self.prog_row.winfo_ismapped():
+                self.prog_row.pack(fill=tk.X, pady=(6, 0))
+            if message:
+                self.v_status.set(message)
+        else:
+            if not self._transfer_active:
+                try:
+                    self.prog_bar.stop()
+                except tk.TclError:
+                    pass
+                self.prog_bar.configure(mode="determinate", value=0)
+                if self.prog_row.winfo_ismapped():
+                    self.prog_row.pack_forget()
+
     def _select_remote_host(self, entry: skm.SSHHostEntry, target_path: Optional[str] = None) -> None:
         path = target_path or self.store.get_last_remote_dir(entry.name, entry.remote_dir or "~")
         self._load_remote_dir(entry, path)
 
     def _load_remote_dir(self, entry: skm.SSHHostEntry, path: str) -> None:
-        prompt_fn, confirm_fn = _make_tk_prompt_confirm(self, post_fn=self._post_ui)
-        self.v_status.set(f"Connecting to {entry.display_target()} ...")
-        self.configure(cursor="watch")
+        self._nav_gen += 1
+        gen = self._nav_gen
+        self._loading_host = entry.name
+        prompt_fn, confirm_fn = _make_tk_prompt_confirm(
+            self, post_fn=self._post_ui, cancel_event=self._closed
+        )
+        self._show_nav_loading(True, f"Connecting to {entry.display_target()} ...")
+        try:
+            self.configure(cursor="watch")
+        except tk.TclError:
+            pass
 
         def _worker():
+            expanded = path or "~"
+            items: List[hb.RemoteEntry] = []
+            err: Optional[Exception] = None
             try:
-                conn = self.pool.get(entry.to_cluster_profile(), prompt=prompt_fn, confirm=confirm_fn)
-                expanded = conn.expand(path or "~")
-                items = hb.list_remote_dir(conn, expanded)
-                err = None
+                def _op(conn: hb.Connection):
+                    target = path or "~"
+                    exp = conn.expand(target)
+                    try:
+                        return exp, hb.list_remote_dir(conn, exp)
+                    except hb.HPCError as first_exc:
+                        if target != "~" and "Folder not found" in str(first_exc):
+                            home_exp = conn.expand("~")
+                            return home_exp, hb.list_remote_dir(conn, home_exp)
+                        raise
+
+                expanded, items = self.pool.run_with_reconnect(
+                    entry.to_cluster_profile(),
+                    _op,
+                    prompt=prompt_fn,
+                    confirm=confirm_fn,
+                    connect_timeout=10.0,
+                )
             except Exception as exc:
-                expanded = path
-                items = []
                 err = exc
 
             def _done():
-                self.configure(cursor="")
+                if self._closed.is_set():
+                    return
+                if gen != self._nav_gen:
+                    return
+                self._loading_host = None
+                self._show_nav_loading(False)
+                try:
+                    self.configure(cursor="")
+                except tk.TclError:
+                    pass
                 if err is not None:
                     self.v_status.set(f"SSH error: {err}")
-                    messagebox.showerror("SSH Error", str(err), parent=self)
+                    if not isinstance(err, hb.AuthCancelled):
+                        self._with_released_grab(
+                            lambda: messagebox.showerror("SSH Error", str(err), parent=self)
+                        )
                     return
                 self._cur_location = entry.name
                 self._cur_entry = entry
@@ -1166,7 +1412,7 @@ class SmartFileDialog(tk.Toplevel):
                 self._entries = items
                 self.store.set_last_remote_dir(entry.name, expanded)
                 self._render_entries()
-                self._refresh_sidebar()
+                self._mark_host_live(entry.name)
                 self.v_status.set(f"SSH ({entry.name}): {expanded}  ({len(items)} items)")
 
             self._post_ui(_done)
@@ -1250,26 +1496,39 @@ class SmartFileDialog(tk.Toplevel):
             self._load_local_dir(self._cur_path)
 
     def _new_folder(self) -> None:
-        name = simpledialog.askstring("New Folder", "Folder name:", parent=self)
+        name = self._with_released_grab(
+            lambda: simpledialog.askstring("New Folder", "Folder name:", parent=self)
+        )
         if not name or not name.strip():
             return
         name = name.strip()
         if self._cur_entry is not None:
             entry = self._cur_entry
             target = posixpath.join(self._cur_path.rstrip("/") or "/", name)
-            prompt_fn, confirm_fn = _make_tk_prompt_confirm(self, post_fn=self._post_ui)
+            prompt_fn, confirm_fn = _make_tk_prompt_confirm(
+                self, post_fn=self._post_ui, cancel_event=self._closed
+            )
 
             def _worker():
                 try:
-                    conn = self.pool.get(entry.to_cluster_profile(), prompt=prompt_fn, confirm=confirm_fn)
-                    conn.mkdir_p(target)
+                    self.pool.run_with_reconnect(
+                        entry.to_cluster_profile(),
+                        lambda conn: conn.mkdir_p(target),
+                        prompt=prompt_fn,
+                        confirm=confirm_fn,
+                        connect_timeout=10.0,
+                    )
                     err = None
                 except Exception as exc:
                     err = exc
 
                 def _done():
+                    if self._closed.is_set():
+                        return
                     if err is not None:
-                        messagebox.showerror("New Folder Failed", str(err), parent=self)
+                        self._with_released_grab(
+                            lambda: messagebox.showerror("New Folder Failed", str(err), parent=self)
+                        )
                     else:
                         self._load_remote_dir(entry, self._cur_path)
 
@@ -1282,7 +1541,9 @@ class SmartFileDialog(tk.Toplevel):
                 os.makedirs(target, exist_ok=True)
                 self._load_local_dir(self._cur_path)
             except OSError as exc:
-                messagebox.showerror("New Folder Failed", str(exc), parent=self)
+                self._with_released_grab(
+                    lambda: messagebox.showerror("New Folder Failed", str(exc), parent=self)
+                )
 
     def _on_tree_select(self, _ev=None) -> None:
         if self.mode != "save_file":
@@ -1314,13 +1575,19 @@ class SmartFileDialog(tk.Toplevel):
             self._confirm_selection()
 
     def _show_progress(self, show: bool, val: float = 0.0, max_val: float = 100.0) -> None:
+        self._transfer_active = bool(show)
         if show:
-            self.prog_bar.configure(maximum=max(1.0, max_val), value=val)
+            try:
+                self.prog_bar.stop()
+            except tk.TclError:
+                pass
+            self.prog_bar.configure(mode="determinate", maximum=max(1.0, max_val), value=val)
+            self.btn_cancel_tx.configure(text="Cancel Transfer")
             if not self.prog_row.winfo_ismapped():
                 self.prog_row.pack(fill=tk.X, pady=(6, 0))
             self.btn_ok.configure(state=tk.DISABLED)
         else:
-            if self.prog_row.winfo_ismapped():
+            if not self._nav_loading and self.prog_row.winfo_ismapped():
                 self.prog_row.pack_forget()
             self.btn_ok.configure(state=tk.NORMAL)
 
@@ -1336,7 +1603,7 @@ class SmartFileDialog(tk.Toplevel):
             if self._cur_entry is None:
                 self.result_paths = [chosen_dir]
                 self.result_is_remote = False
-                self.destroy()
+                self._close_dialog()
                 return
             self._download_remote_dir(self._cur_entry, chosen_dir)
             return
@@ -1344,7 +1611,9 @@ class SmartFileDialog(tk.Toplevel):
         if self.mode == "save_file":
             fname = self.v_filename.get().strip()
             if not fname:
-                messagebox.showwarning("Filename Required", "Enter a file name.", parent=self)
+                self._with_released_grab(
+                    lambda: messagebox.showwarning("Filename Required", "Enter a file name.", parent=self)
+                )
                 return
             if self.defaultextension and "." not in os.path.basename(fname):
                 ext = self.defaultextension if self.defaultextension.startswith(".") else f".{self.defaultextension}"
@@ -1352,7 +1621,7 @@ class SmartFileDialog(tk.Toplevel):
             if self._cur_entry is None:
                 self.result_paths = [os.path.join(self._cur_path, fname)]
                 self.result_is_remote = False
-                self.destroy()
+                self._close_dialog()
                 return
             entry = self._cur_entry
             local_stage, start_watcher = self.rfm.stage_remote_save_target(entry, self._cur_path, fname)
@@ -1364,19 +1633,25 @@ class SmartFileDialog(tk.Toplevel):
                 "filename": fname,
                 "start_watcher": start_watcher,
             }
-            self.destroy()
+            self._close_dialog()
             return
 
         if self.mode == "browse":
             if not sel_ents:
-                messagebox.showinfo("Select Files", "Select one or more files or folders to download.", parent=self)
+                self._with_released_grab(
+                    lambda: messagebox.showinfo(
+                        "Select Files", "Select one or more files or folders to download.", parent=self
+                    )
+                )
                 return
             if self._cur_entry is None:
                 self.result_paths = [e.path for e in sel_ents]
                 self.result_is_remote = False
                 self.v_status.set(f"Selected {len(sel_ents)} local item(s).")
                 return
-            dest = _ORIG_DIR(parent=self, title="Choose Local Download Folder")
+            dest = self._with_released_grab(
+                lambda: _ORIG_DIR(parent=self, title="Choose Local Download Folder")
+            )
             if not dest:
                 return
             self._download_entries_to(self._cur_entry, sel_ents, dest)
@@ -1388,7 +1663,9 @@ class SmartFileDialog(tk.Toplevel):
             if sel_ents and sel_ents[0].is_dir:
                 self._on_tree_activate()
                 return
-            messagebox.showinfo("Select File", "Please select a file first.", parent=self)
+            self._with_released_grab(
+                lambda: messagebox.showinfo("Select File", "Please select a file first.", parent=self)
+            )
             return
         if self.mode == "open_file":
             file_ents = [file_ents[0]]
@@ -1396,13 +1673,15 @@ class SmartFileDialog(tk.Toplevel):
         if self._cur_entry is None:
             self.result_paths = [e.path for e in file_ents]
             self.result_is_remote = False
-            self.destroy()
+            self._close_dialog()
             return
         self._download_remote_files(self._cur_entry, file_ents)
 
     def _download_remote_files(self, entry: skm.SSHHostEntry, file_ents: List[hb.RemoteEntry]) -> None:
         self._transfer_cancel.clear()
-        prompt_fn, confirm_fn = _make_tk_prompt_confirm(self, post_fn=self._post_ui)
+        prompt_fn, confirm_fn = _make_tk_prompt_confirm(
+            self, post_fn=self._post_ui, cancel_event=self._closed
+        )
         self._show_progress(True, 0, max(1, len(file_ents)))
         self.v_status.set(f"Downloading {len(file_ents)} file(s) from {entry.name}...")
 
@@ -1410,33 +1689,52 @@ class SmartFileDialog(tk.Toplevel):
             local_paths: List[str] = []
             err = None
             try:
-                conn = self.pool.get(entry.to_cluster_profile(), prompt=prompt_fn, confirm=confirm_fn)
-                for idx, ent in enumerate(file_ents, start=1):
-                    if self._transfer_cancel.is_set():
-                        raise hb.AuthCancelled("Transfer cancelled.")
-                    self._post_ui(
-                        lambda i=idx, n=ent.name: (
-                            self.prog_bar.configure(value=i - 1),
-                            self.v_status.set(f"Downloading {i}/{len(file_ents)}: {n}"),
+                def _op(conn: hb.Connection) -> List[str]:
+                    paths: List[str] = []
+                    for idx, ent in enumerate(file_ents, start=1):
+                        if self._transfer_cancel.is_set():
+                            raise hb.AuthCancelled("Transfer cancelled.")
+                        self._post_ui(
+                            lambda i=idx, n=ent.name: (
+                                self.prog_bar.configure(value=i - 1),
+                                self.v_status.set(f"Downloading {i}/{len(file_ents)}: {n}"),
+                            )
                         )
-                    )
-                    local_paths.append(
-                        self.rfm.fetch_remote_file(entry, ent.path, conn=conn)
-                    )
+                        paths.append(
+                            self.rfm.fetch_remote_file(
+                                entry,
+                                ent.path,
+                                conn=conn,
+                                cancel_event=self._transfer_cancel,
+                            )
+                        )
+                    return paths
+
+                local_paths = self.pool.run_with_reconnect(
+                    entry.to_cluster_profile(),
+                    _op,
+                    prompt=prompt_fn,
+                    confirm=confirm_fn,
+                    connect_timeout=10.0,
+                )
             except Exception as exc:
                 err = exc
 
             def _done():
+                if self._closed.is_set():
+                    return
                 self._show_progress(False)
                 if err is not None:
                     self.v_status.set(f"Download stopped: {err}")
                     if not isinstance(err, hb.AuthCancelled):
-                        messagebox.showerror("Download Error", str(err), parent=self)
+                        self._with_released_grab(
+                            lambda: messagebox.showerror("Download Error", str(err), parent=self)
+                        )
                     return
                 self.result_paths = local_paths
                 self.result_is_remote = True
                 self.store.set_last_remote_dir(entry.name, self._cur_path)
-                self.destroy()
+                self._close_dialog()
 
             self._post_ui(_done)
 
@@ -1444,7 +1742,9 @@ class SmartFileDialog(tk.Toplevel):
 
     def _download_remote_dir(self, entry: skm.SSHHostEntry, remote_dir: str) -> None:
         self._transfer_cancel.clear()
-        prompt_fn, confirm_fn = _make_tk_prompt_confirm(self, post_fn=self._post_ui)
+        prompt_fn, confirm_fn = _make_tk_prompt_confirm(
+            self, post_fn=self._post_ui, cancel_event=self._closed
+        )
         skip_scratch = bool(self.v_skip_scratch.get())
         recursive = bool(self.v_recursive.get())
         self._show_progress(True, 0, 100)
@@ -1462,30 +1762,39 @@ class SmartFileDialog(tk.Toplevel):
             local_dir = ""
             err = None
             try:
-                conn = self.pool.get(entry.to_cluster_profile(), prompt=prompt_fn, confirm=confirm_fn)
-                local_dir = self.rfm.fetch_remote_directory(
-                    entry,
-                    remote_dir,
-                    conn=conn,
-                    progress=_prog,
-                    cancel_event=self._transfer_cancel,
-                    skip_scratch=skip_scratch,
-                    recursive=recursive,
+                local_dir = self.pool.run_with_reconnect(
+                    entry.to_cluster_profile(),
+                    lambda conn: self.rfm.fetch_remote_directory(
+                        entry,
+                        remote_dir,
+                        conn=conn,
+                        progress=_prog,
+                        cancel_event=self._transfer_cancel,
+                        skip_scratch=skip_scratch,
+                        recursive=recursive,
+                    ),
+                    prompt=prompt_fn,
+                    confirm=confirm_fn,
+                    connect_timeout=10.0,
                 )
             except Exception as exc:
                 err = exc
 
             def _done():
+                if self._closed.is_set():
+                    return
                 self._show_progress(False)
                 if err is not None:
                     self.v_status.set(f"Sync stopped: {err}")
                     if not isinstance(err, hb.AuthCancelled):
-                        messagebox.showerror("Folder Sync Error", str(err), parent=self)
+                        self._with_released_grab(
+                            lambda: messagebox.showerror("Folder Sync Error", str(err), parent=self)
+                        )
                     return
                 self.result_paths = [local_dir]
                 self.result_is_remote = True
                 self.store.set_last_remote_dir(entry.name, remote_dir)
-                self.destroy()
+                self._close_dialog()
 
             self._post_ui(_done)
 
@@ -1495,7 +1804,9 @@ class SmartFileDialog(tk.Toplevel):
         self, entry: skm.SSHHostEntry, entries: List[hb.RemoteEntry], local_dest: str
     ) -> None:
         self._transfer_cancel.clear()
-        prompt_fn, confirm_fn = _make_tk_prompt_confirm(self, post_fn=self._post_ui)
+        prompt_fn, confirm_fn = _make_tk_prompt_confirm(
+            self, post_fn=self._post_ui, cancel_event=self._closed
+        )
         self._show_progress(True, 0, max(1, len(entries)))
         self.v_status.set(f"Downloading {len(entries)} item(s) to {local_dest}...")
 
@@ -1503,27 +1814,40 @@ class SmartFileDialog(tk.Toplevel):
             written: List[str] = []
             err = None
             try:
-                conn = self.pool.get(entry.to_cluster_profile(), prompt=prompt_fn, confirm=confirm_fn)
-                written = hb.download_paths(
-                    conn,
-                    entries,
-                    local_dest,
-                    log=lambda msg: self._post_ui(lambda m=msg: self.v_status.set(m)),
+                written = self.pool.run_with_reconnect(
+                    entry.to_cluster_profile(),
+                    lambda conn: hb.download_paths(
+                        conn,
+                        entries,
+                        local_dest,
+                        log=lambda msg: self._post_ui(lambda m=msg: self.v_status.set(m)),
+                        cancel_event=self._transfer_cancel,
+                    ),
+                    prompt=prompt_fn,
+                    confirm=confirm_fn,
+                    connect_timeout=10.0,
                 )
             except Exception as exc:
                 err = exc
 
             def _done():
+                if self._closed.is_set():
+                    return
                 self._show_progress(False)
                 if err is not None:
                     self.v_status.set(f"Download error: {err}")
-                    messagebox.showerror("Download Error", str(err), parent=self)
+                    if not isinstance(err, hb.AuthCancelled):
+                        self._with_released_grab(
+                            lambda: messagebox.showerror("Download Error", str(err), parent=self)
+                        )
                     return
                 self.v_status.set(f"Downloaded {len(written)} file(s) to {local_dest}.")
-                messagebox.showinfo(
-                    "Download Complete",
-                    f"Saved {len(written)} file(s) to:\n{local_dest}",
-                    parent=self,
+                self._with_released_grab(
+                    lambda: messagebox.showinfo(
+                        "Download Complete",
+                        f"Saved {len(written)} file(s) to:\n{local_dest}",
+                        parent=self,
+                    )
                 )
 
             self._post_ui(_done)
@@ -1533,13 +1857,13 @@ class SmartFileDialog(tk.Toplevel):
     def _use_native(self) -> None:
         self.use_native_dialog = True
         self.result_paths = []
-        self.destroy()
+        self._close_dialog()
 
     def _cancel(self) -> None:
         self._transfer_cancel.set()
         self.result_paths = []
         self.use_native_dialog = False
-        self.destroy()
+        self._close_dialog()
 
 
 # --------------------------------------------------------------------------

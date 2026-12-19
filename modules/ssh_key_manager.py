@@ -1149,7 +1149,13 @@ def test_passwordless_ssh(
 ) -> Tuple[bool, str]:
     """Verify key/agent-only SSH + SFTP login with zero password prompting."""
     prof = entry.to_cluster_profile()
-    conn = hb.SSHConnection(prof, prompt=None, confirm=confirm)
+    conn = hb.SSHConnection(
+        prof,
+        prompt=None,
+        confirm=confirm,
+        connect_timeout=timeout,
+        io_timeout=timeout,
+    )
     try:
         conn.connect()
         home = conn.home()
@@ -1322,7 +1328,10 @@ class RemoteFileManager:
         size: Optional[int] = None,
         mtime: Optional[float] = None,
         progress: Optional[Callable[[int, int], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> str:
+        if cancel_event is not None and cancel_event.is_set():
+            raise hb.AuthCancelled("Transfer cancelled.")
         expanded = conn.expand(remote_path)
         if size is None or mtime is None:
             size, mtime = self._remote_stat(conn, expanded)
@@ -1332,10 +1341,17 @@ class RemoteFileManager:
                 self._origin_map[os.path.abspath(local_path)] = (entry_name, expanded)
             return local_path
 
+        def _prog_cb(done_b: int, total_b: int) -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise hb.AuthCancelled("Transfer cancelled.")
+            if progress is not None:
+                progress(done_b, total_b)
+
+        cb = _prog_cb if (cancel_event is not None or progress is not None) else None
         os.makedirs(os.path.dirname(local_path) or ".", exist_ok=True)
         tmp_path = f"{local_path}.tmp-{os.getpid()}-{threading.get_ident()}"
         try:
-            conn.get_file(expanded, tmp_path, progress=progress)
+            conn.get_file(expanded, tmp_path, progress=cb)
             if mtime and mtime > 0:
                 try:
                     os.utime(tmp_path, (mtime, mtime))
@@ -1362,9 +1378,16 @@ class RemoteFileManager:
         prompt: Optional[hb.PromptFn] = None,
         confirm: Optional[hb.ConfirmFn] = None,
         progress: Optional[Callable[[int, int], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> str:
         active = conn or self.pool.get(entry.to_cluster_profile(), prompt=prompt, confirm=confirm)
-        return self._download_one(active, entry.name, remote_path, progress=progress)
+        return self._download_one(
+            active,
+            entry.name,
+            remote_path,
+            progress=progress,
+            cancel_event=cancel_event,
+        )
 
     def fetch_remote_directory(
         self,
@@ -1422,7 +1445,14 @@ class RemoteFileManager:
                 raise hb.AuthCancelled("Folder sync cancelled.")
             if progress is not None:
                 progress(idx, total, ent.name)
-            self._download_one(active, entry.name, ent.path, size=ent.size, mtime=ent.mtime)
+            self._download_one(
+                active,
+                entry.name,
+                ent.path,
+                size=ent.size,
+                mtime=ent.mtime,
+                cancel_event=cancel_event,
+            )
         return local_dir
 
     def stage_remote_save_target(
@@ -1510,7 +1540,7 @@ class RemoteFileManager:
 # Module Singletons
 # --------------------------------------------------------------------------
 
-_SINGLETON_LOCK = threading.Lock()
+_SINGLETON_LOCK = threading.RLock()
 _STORE_SINGLETON: Optional[SSHHostStore] = None
 _POOL_SINGLETON: Optional[hb.ConnectionPool] = None
 _RFM_SINGLETON: Optional[RemoteFileManager] = None
@@ -1536,5 +1566,6 @@ def get_remote_file_manager() -> RemoteFileManager:
     global _RFM_SINGLETON
     with _SINGLETON_LOCK:
         if _RFM_SINGLETON is None:
-            _RFM_SINGLETON = RemoteFileManager(pool=get_ssh_pool())
+            pool = get_ssh_pool()
+            _RFM_SINGLETON = RemoteFileManager(pool=pool)
         return _RFM_SINGLETON

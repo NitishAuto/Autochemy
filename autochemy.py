@@ -534,14 +534,34 @@ class ORCASoftwareSuite:
 
     def _open_remote_file_browser(self):
         try:
+            existing = getattr(self, "_remote_browser_dlg", None)
+            if existing is not None:
+                try:
+                    if existing.winfo_exists():
+                        existing.deiconify()
+                        existing.lift()
+                        existing.focus_force()
+                        return
+                except Exception:
+                    pass
             from modules import ssh_key_manager as skm
             from modules.ssh_file_dialogs import SmartFileDialog
             hosts = skm.get_ssh_store().all_hosts()
             if not hosts:
                 self._open_ssh_settings()
                 return
+            pool = skm.get_ssh_pool()
             initial_host = hosts[0].name
-            SmartFileDialog(
+            for h in hosts:
+                if pool.is_connected(h.name):
+                    initial_host = h.name
+                    break
+            else:
+                for h in hosts:
+                    if h.passwordless_verified:
+                        initial_host = h.name
+                        break
+            self._remote_browser_dlg = SmartFileDialog(
                 self.root,
                 mode="browse",
                 title="Remote Files (SSH)",
