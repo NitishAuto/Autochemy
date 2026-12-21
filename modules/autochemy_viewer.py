@@ -44,6 +44,15 @@ class AutoChemyViewer:
         self.vectors = None          # Optional list of (dx, dy, dz) in Angstrom per atom
         self.vector_scale = 1.0
         self.vector_color = "#f97316"
+        # Optional editor overlays (all strictly opt-in; no impact on existing viewers)
+        self.custom_bonds = None
+        self.custom_bond_order = None
+        self.show_clashes = False
+        self.clashes = []            # Optional list of (i, j, dist_ang)
+        self.show_ghost = False
+        self.ghost_norm = []         # Optional normalized coords matching self.norm frame
+        self.ghost_bonds = []        # Optional list of (i, j)
+        self.ghost_color = "#06b6d4"
 
         self.btn_frame = tk.Frame(self.canvas, bg=bg)
         self.btn_frame.place(relx=1.0, rely=0.0, anchor="ne", x=-8, y=8)
@@ -135,34 +144,47 @@ class AutoChemyViewer:
         }
         self.bonds = []
         self.bond_order = {}
-        for i in range(len(self.coords)):
-            xi, yi, zi = self.coords[i]
-            ei = self.elems[i]
-            ri = self.cov.get(ei, 0.77)
-            for j in range(i + 1, len(self.coords)):
-                xj, yj, zj = self.coords[j]
-                ej = self.elems[j]
-                rj = self.cov.get(ej, 0.77)
-                d = ((xi - xj) ** 2 + (yi - yj) ** 2 + (zi - zj) ** 2) ** 0.5
-                if (ei in self.metals) and (ej in self.metals):
-                    f, cap = 1.18, 3.00
-                elif (ei in self.metals) or (ej in self.metals):
-                    f, cap = 1.22, 2.45
-                else:
-                    f, cap = 1.13, 1.90
-                if ei == "H" or ej == "H":
-                    f, cap = min(f, 1.08), min(cap, 1.25)
-                if 0.45 < d <= min(cap, f * (ri + rj)):
-                    self.bonds.append((i, j))
-                    bo = 1
-                    if (ei not in self.metals and ej not in self.metals and ei != "H" and ej != "H"):
-                        ref = max(0.8, (ri + rj))
-                        ratio = d / ref
-                        if ratio <= 0.80:
-                            bo = 3
-                        elif ratio <= 0.90:
-                            bo = 2
-                    self.bond_order[(i, j)] = bo
+        n_coords = len(self.coords)
+        if self.custom_bonds is not None:
+            c_bo = self.custom_bond_order or {}
+            seen_e = set()
+            for edge in self.custom_bonds:
+                i, j = int(edge[0]), int(edge[1])
+                if 0 <= i < n_coords and 0 <= j < n_coords and i != j:
+                    e = (min(i, j), max(i, j))
+                    if e not in seen_e:
+                        seen_e.add(e)
+                        self.bonds.append(e)
+                        self.bond_order[e] = int(c_bo.get(e, c_bo.get((i, j), 1)))
+        else:
+            for i in range(n_coords):
+                xi, yi, zi = self.coords[i]
+                ei = self.elems[i]
+                ri = self.cov.get(ei, 0.77)
+                for j in range(i + 1, n_coords):
+                    xj, yj, zj = self.coords[j]
+                    ej = self.elems[j]
+                    rj = self.cov.get(ej, 0.77)
+                    d = ((xi - xj) ** 2 + (yi - yj) ** 2 + (zi - zj) ** 2) ** 0.5
+                    if (ei in self.metals) and (ej in self.metals):
+                        f, cap = 1.18, 3.00
+                    elif (ei in self.metals) or (ej in self.metals):
+                        f, cap = 1.22, 2.45
+                    else:
+                        f, cap = 1.13, 1.90
+                    if ei == "H" or ej == "H":
+                        f, cap = min(f, 1.08), min(cap, 1.25)
+                    if 0.45 < d <= min(cap, f * (ri + rj)):
+                        self.bonds.append((i, j))
+                        bo = 1
+                        if (ei not in self.metals and ej not in self.metals and ei != "H" and ej != "H"):
+                            ref = max(0.8, (ri + rj))
+                            ratio = d / ref
+                            if ratio <= 0.80:
+                                bo = 3
+                            elif ratio <= 0.90:
+                                bo = 2
+                        self.bond_order[(i, j)] = bo
 
     def _bind_events(self):
         self.canvas.bind("<ButtonPress-3>", self._on_press)
@@ -389,6 +411,43 @@ class AutoChemyViewer:
         image = style.molecule(self.canvas,atoms,edges,max(1.1,radius*.365),self.view["last"] is not None)
         self._img_ref = ImageTk.PhotoImage(image,master=self.canvas)
         self.canvas.create_image(0,0,image=self._img_ref,anchor="nw")
+        if getattr(self, "show_ghost", False) and self.ghost_norm:
+            gcol = getattr(self, "ghost_color", "#06b6d4")
+            gpts = []
+            for gp in self.ghost_norm:
+                gx, gy, _gz = self._project(gp)
+                gpts.append((w * 0.5 + gx * sc, h * 0.5 - gy * sc))
+            for gi, gj in (self.ghost_bonds or ()):
+                if 0 <= gi < len(gpts) and 0 <= gj < len(gpts):
+                    self.canvas.create_line(
+                        gpts[gi][0], gpts[gi][1], gpts[gj][0], gpts[gj][1],
+                        fill=gcol, width=1.8, dash=(4, 2),
+                    )
+            gr = max(2.2, min(4.5, radius * 0.28))
+            for gx, gy in gpts:
+                self.canvas.create_oval(gx - gr, gy - gr, gx + gr, gy + gr, outline=gcol, fill="", width=1.3)
+        if getattr(self, "show_clashes", False) and self.clashes:
+            for item in self.clashes:
+                ci, cj, cdist = int(item[0]), int(item[1]), float(item[2])
+                if ci in self.last and cj in self.last:
+                    x1, y1, _ = self.last[ci]
+                    x2, y2, _ = self.last[cj]
+                    self.canvas.create_line(
+                        x1, y1, x2, y2,
+                        fill="#ef4444", width=2.5, dash=(4, 3),
+                    )
+                    mx, my = (x1 + x2) * 0.5, (y1 + y2) * 0.5
+                    lbl = f"{cdist:.2f} Å!"
+                    self.canvas.create_rectangle(
+                        mx - 24, my - 8, mx + 24, my + 8,
+                        fill="#7f1d1d" if self.is_dark else "#fee2e2",
+                        outline="#ef4444", width=1,
+                    )
+                    self.canvas.create_text(
+                        mx, my, text=lbl,
+                        fill="#fecaca" if self.is_dark else "#b91c1c",
+                        font=("TkDefaultFont", 7, "bold"),
+                    )
         for i in self.selected:
             if i not in self.last:
                 continue

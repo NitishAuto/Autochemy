@@ -113,6 +113,7 @@ class ORCASoftwareSuite:
     SESSION_FILENAME = os.path.join("AutoChemy_User_Data", ".orca_last_session.json")
     MOLECULAR_MODULE_NAMES = (
         "Input Creator",
+        "Molecule Editor",
         "Output Viewer",
         "Orbitals",
         "Excited State",
@@ -662,6 +663,14 @@ class ORCASoftwareSuite:
             module_classes.append((InputCreatorModule5, "Input Creator"))
         except Exception as exc:
             msg = f"Skipping module Input Creator: {exc}"
+            print(msg)
+            skipped_modules.append(msg)
+
+        try:
+            from modules.mol_editor import MoleculeEditorModule
+            module_classes.append((MoleculeEditorModule, "Molecule Editor"))
+        except Exception as exc:
+            msg = f"Skipping module Molecule Editor: {exc}"
             print(msg)
             skipped_modules.append(msg)
 
