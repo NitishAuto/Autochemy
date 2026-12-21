@@ -1509,22 +1509,28 @@ class SSHConnection(Connection):
         if not self.is_alive():
             raise HPCError("Not connected (the SSH session ended). Connect again.")
 
-    def run(self, command: str, timeout: float = 120) -> Tuple[int, str, str]:
+    def open_exec_channel(self, command: str, timeout: float = 120, *, login_shell: bool = True):
+        """Open a Paramiko exec channel (works for Direct, ProxyJump, and Remote Hop)."""
         self._need()
+        shell_cmd = ("bash -lc " if login_shell else "sh -c ") + shlex.quote(command)
         if self.active_mode == "remote_hop":
             chan = self._base_transport.open_session()
-            exec_str = _build_remote_hop_exec_cmd(
-                self._remote_hop_targets,
-                command,
-                connect_timeout=min(self.connect_timeout, max(5.0, float(timeout))),
-            )
+            t_sec = max(3, int(round(min(self.connect_timeout, max(5.0, float(timeout))))))
+            opts = _REMOTE_HOP_SSH_OPTS.format(timeout=t_sec)
+            inner = shell_cmd
+            for hop_t, hop_u, hop_p in reversed(self._remote_hop_targets):
+                inner = f"ssh -T -e none {opts} {_format_hop_target_args(hop_t, hop_u, hop_p)} -- {shlex.quote(inner)}"
+            exec_str = inner
         else:
             chan = self._transport.open_session()
-            # login shell so module systems / scheduler PATHs are loaded
-            exec_str = "bash -lc " + shlex.quote(command)
+            exec_str = shell_cmd
+        chan.settimeout(timeout)
+        chan.exec_command(exec_str)
+        return chan
+
+    def run(self, command: str, timeout: float = 120) -> Tuple[int, str, str]:
+        chan = self.open_exec_channel(command, timeout=timeout, login_shell=True)
         try:
-            chan.settimeout(timeout)
-            chan.exec_command(exec_str)
             out, err = bytearray(), bytearray()
             deadline = _now() + timeout
             while True:

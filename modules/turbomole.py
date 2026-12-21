@@ -17,6 +17,7 @@ from modules.turbomole_terminal import TerminalDock
 from modules.turbomole_input import Creator
 from modules.turbomole_results import Results
 from modules.turbomole_nto import NTOView
+from modules.turbomole_freq import FrequenciesView, has_turbomole_freq_data
 from modules import turbomole_dashboard as tm
 from modules.autochemy_viewer import AutoChemyViewer
 from modules.base_module import BaseModule
@@ -146,7 +147,10 @@ class TurbomoleModule(BaseModule):
         self.nto = NTOView(self.output)
         self.results.frontier.on_nto = self.open_ntos
         self.output.add(self.nto,text='Natural transition orbitals')
+        self.freq_view = FrequenciesView(self.output, on_transfer=self.transfer)
+        self.output.add(self.freq_view, text='Frequencies')
         ttk.Button(self.results.category.master,text='View NTOs',command=self.from_results).pack(side='left',padx=3)
+        ttk.Button(self.results.category.master,text='View Frequencies',command=self.open_frequencies_from_results).pack(side='left',padx=3)
         ttk.Button(self.creator.mode.master,text='Generate / view NTOs…',command=self.from_creator).pack(
             before=self.creator.geo,fill='x',pady=2)
         self.main_frame.bind('<<NotebookTabChanged>>',lambda _:self.stop())
@@ -331,12 +335,30 @@ class TurbomoleModule(BaseModule):
         if not self.busy and self.frames and self.frames[self.step]['verified']:
             self.transfer(xyz_text(self.run,self.frames[self.step]))
 
+    def open_frequencies(self, path):
+        self.main_frame.select(self.output)
+        self.output.select(self.freq_view)
+        self.freq_view.load(path, auto_play=True)
+
+    def open_frequencies_from_results(self):
+        r = self.results
+        target = r.folder or (r.path.parent if getattr(r, 'path', None) else None)
+        if target and has_turbomole_freq_data(Path(target)):
+            self.open_frequencies(target)
+        else:
+            self.main_frame.select(self.output)
+            self.output.select(self.freq_view)
+            self.freq_view.open_folder()
+
     def choose(self,scan):
         folder = filedialog.askdirectory(parent=self.main_frame,mustexist=True,
                     title='Scan a project for jobex runs' if scan else 'Open a TURBOMOLE run or BACK folder',
                     initialdir=self.folders[0] if self.folders else None)
         if folder:
             if not scan and not any((tm.resolve(folder)/n).is_file() for n in ('gradient','job.0','job.start','job.last')) and not any(p.suffix[1:].isdigit() for p in tm.resolve(folder).glob('job.*')):
+                if has_turbomole_freq_data(Path(folder)):
+                    self.open_frequencies(folder)
+                    return
                 self.results.load(Path(folder))
                 return
             self.load([folder],scan)
@@ -546,6 +568,8 @@ class TurbomoleModule(BaseModule):
             self.play_id=None
         if self.main_frame is not None:
             self.play_btn.configure(text='Play')
+        if getattr(self, 'freq_view', None) is not None:
+            self.freq_view.pause()
 
     def activate(self):
         super().activate()
@@ -727,6 +751,8 @@ class TurbomoleModule(BaseModule):
             text.configure(bg=p['tree_bg'],fg=p['fg'],insertbackground=p['fg'])
         for viewer in (self.viewer,self.creator.viewer,self.results.viewer):
             self.theme_viewer(viewer,p,dark)
+        if getattr(self, 'freq_view', None) is not None:
+            self.freq_view.apply_app_theme(ctx)
         if self.run:
             self.status.configure(foreground=self.good if self.run['startCycle'] is not None and self.run['axis']=='Job' else self.alert)
         if self.frames:
@@ -743,15 +769,21 @@ class TurbomoleModule(BaseModule):
         v.request_draw(force=True)
 
     def get_session_state(self):
+        freq_state = self.freq_view.get_session_state() if getattr(self, 'freq_view', None) is not None else {}
         if not self.run:
-            return self.pending or {'folders':[]}
+            base = dict(self.pending or {'folders':[]})
+            base['frequencies'] = freq_state
+            return base
         return {'folders':self.folders,'scan':self.scan,'folder':self.run['folder'],
                 'group':self.group.get(),'job':self.frames[self.step]['job'] if self.frames else None,
-                'position':self.frames[self.step]['position'] if self.frames else None}
+                'position':self.frames[self.step]['position'] if self.frames else None,
+                'frequencies': freq_state}
 
     def apply_session_state(self,state):
         if not isinstance(state,dict):
             return
+        if getattr(self, 'freq_view', None) is not None and isinstance(state.get('frequencies'), dict):
+            self.freq_view.restore_session_state(state['frequencies'])
         paths=state.get('folders',[])
         if paths:
             self.main_frame.select(self.output)

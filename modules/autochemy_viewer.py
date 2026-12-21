@@ -40,6 +40,10 @@ class AutoChemyViewer:
 
         self.show_labels = False
         self.show_numbers = False
+        self.show_vectors = False
+        self.vectors = None          # Optional list of (dx, dy, dz) in Angstrom per atom
+        self.vector_scale = 1.0
+        self.vector_color = "#f97316"
 
         self.btn_frame = tk.Frame(self.canvas, bg=bg)
         self.btn_frame.place(relx=1.0, rely=0.0, anchor="ne", x=-8, y=8)
@@ -391,6 +395,22 @@ class AutoChemyViewer:
             x,y,_ = self.last[i]
             r = self.hit_radius[i]+3
             self.canvas.create_oval(x-r,y-r,x+r,y+r,outline="#16cbb4" if self.is_dark else "#00897e",width=2)
+        if getattr(self, "show_vectors", False) and self.vectors and len(self.vectors) == len(self.norm):
+            vscale = float(getattr(self, "vector_scale", 1.0)) / max(1e-9, self.extent)
+            vcol = getattr(self, "vector_color", "#f97316")
+            for _z, i in depth:
+                dx, dy, dz = self.vectors[i]
+                if dx * dx + dy * dy + dz * dz < 1e-6:
+                    continue
+                px, py, pz = self.norm[i]
+                tx, ty, _ = self._project((px + dx * vscale, py + dy * vscale, pz + dz * vscale))
+                sx, sy, _ = self.last[i]
+                ex, ey = w * 0.5 + tx * sc, h * 0.5 - ty * sc
+                if (ex - sx) ** 2 + (ey - sy) ** 2 >= 9.0:
+                    self.canvas.create_line(
+                        sx, sy, ex, ey,
+                        fill=vcol, width=2.2, arrow=tk.LAST, arrowshape=(8, 10, 4),
+                    )
         if w>=345 and h>=170:
             self.canvas.create_text(10,h-10,anchor="sw",fill=self.hint,
                                     font=("TkDefaultFont",8),text="Drag to rotate   ·   Scroll to zoom   ·   Click to select")

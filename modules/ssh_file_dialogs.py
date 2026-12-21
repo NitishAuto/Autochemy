@@ -1101,7 +1101,14 @@ class SmartFileDialog(tk.Toplevel):
             "browse": "Remote & Local File Browser",
         }
         self.title(title or default_titles.get(mode, "Select File"))
-        self.geometry("940x600")
+        try:
+            sw = self.winfo_screenwidth()
+            sh = self.winfo_screenheight()
+            w = min(940, max(760, sw - 80))
+            h = min(620, max(480, sh - 100))
+            self.geometry(f"{w}x{h}")
+        except Exception:
+            self.geometry("940x600")
         self.minsize(760, 480)
         try:
             self.transient(parent.winfo_toplevel())
@@ -1109,12 +1116,16 @@ class SmartFileDialog(tk.Toplevel):
             pass
         self.protocol("WM_DELETE_WINDOW", self._cancel)
 
+        title_low = (title or "").lower()
+        is_scan_dialog = ("scan" in title_low) or ("project" in title_low)
+
         self.v_path = tk.StringVar(value=self._cur_path)
         self.v_search = tk.StringVar(value="")
         self.v_filetype = tk.StringVar(value=self._filetypes[0][0])
         self.v_filename = tk.StringVar(value=initialfile or "")
         self.v_skip_scratch = tk.BooleanVar(value=True)
-        self.v_recursive = tk.BooleanVar(value=False)
+        self.v_recursive = tk.BooleanVar(value=(mode == "open_dir"))
+        self.v_lightweight_scan = tk.BooleanVar(value=is_scan_dialog)
         self.v_status = tk.StringVar(value="Ready.")
 
         self._build_ui()
@@ -1221,121 +1232,10 @@ class SmartFileDialog(tk.Toplevel):
         outer = ttk.Frame(self, padding=8)
         outer.pack(fill=tk.BOTH, expand=True)
 
-        paned = ttk.PanedWindow(outer, orient=tk.HORIZONTAL)
-        paned.pack(fill=tk.BOTH, expand=True)
-
-        # Left sidebar
-        side = ttk.Frame(paned, width=215, padding=(0, 0, 6, 0))
-        paned.add(side, weight=0)
-
-        if self.mode != "browse":
-            ttk.Button(side, text="System File Dialog...", command=self._use_native).pack(
-                fill=tk.X, pady=(0, 8)
-            )
-
-        ttk.Label(side, text="Locations", font=("TkDefaultFont", 9, "bold")).pack(anchor="w", pady=(0, 2))
-        self.loc_tree = ttk.Treeview(side, show="tree", selectmode="browse", height=16)
-        self.loc_tree.pack(fill=tk.BOTH, expand=True)
-        self.loc_tree.bind("<<TreeviewSelect>>", self._on_loc_selected)
-        self.loc_tree.tag_configure("connected", foreground="#15803d")
-        self.loc_tree.tag_configure("muted", foreground="#64748b")
-
-        ttk.Button(side, text="Scan Remote Hops...", command=self._scan_remote_hops_sidebar).pack(
-            fill=tk.X, pady=(6, 0)
-        )
-        ttk.Button(side, text="+ Setup / Manage SSH...", command=self._open_ssh_setup).pack(
-            fill=tk.X, pady=(4, 0)
-        )
-
-        # Right pane
-        right = ttk.Frame(paned, padding=(4, 0, 0, 0))
-        paned.add(right, weight=1)
-
-        nav = ttk.Frame(right)
-        nav.pack(fill=tk.X, pady=(0, 5))
-        ttk.Button(nav, text="Up", width=4, command=self._go_up).pack(side=tk.LEFT)
-        ent_p = ttk.Entry(nav, textvariable=self.v_path)
-        ent_p.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
-        ent_p.bind("<Return>", lambda _e: self._navigate_to(self.v_path.get()))
-        ttk.Button(nav, text="Go", width=4, command=lambda: self._navigate_to(self.v_path.get())).pack(
-            side=tk.LEFT
-        )
-        ttk.Button(nav, text="Home", width=6, command=self._go_home).pack(side=tk.LEFT, padx=(4, 0))
-        ttk.Button(nav, text="Refresh", width=7, command=self._refresh_current).pack(side=tk.LEFT, padx=(4, 0))
-        if self.mode in ("save_file", "open_dir", "browse"):
-            ttk.Button(nav, text="New Folder", command=self._new_folder).pack(side=tk.LEFT, padx=(4, 0))
-
-        flt = ttk.Frame(right)
-        flt.pack(fill=tk.X, pady=(0, 5))
-        ttk.Label(flt, text="Filter:").pack(side=tk.LEFT, padx=(0, 4))
-        ent_f = ttk.Entry(flt, textvariable=self.v_search)
-        ent_f.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
-        ent_f.bind("<KeyRelease>", lambda _e: self._render_entries())
-        ttk.Label(flt, text="Type:").pack(side=tk.LEFT, padx=(0, 4))
-        cb_t = ttk.Combobox(
-            flt,
-            textvariable=self.v_filetype,
-            values=[lbl for lbl, _pats in self._filetypes],
-            state="readonly",
-            width=26,
-        )
-        cb_t.pack(side=tk.LEFT)
-        cb_t.bind("<<ComboboxSelected>>", lambda _e: self._render_entries())
-
-        twrap = ttk.Frame(right)
-        twrap.pack(fill=tk.BOTH, expand=True)
-        sel_mode = "extended" if self.mode in ("open_files", "browse") else "browse"
-        self.tree = ttk.Treeview(twrap, columns=("size", "mtime"), selectmode=sel_mode, height=14)
-        self.tree.heading("#0", text="Name", command=lambda: self._sort_by("name"))
-        self.tree.heading("size", text="Size", command=lambda: self._sort_by("size"))
-        self.tree.heading("mtime", text="Modified", command=lambda: self._sort_by("mtime"))
-        self.tree.column("#0", width=360, minwidth=180, stretch=True)
-        self.tree.column("size", width=95, minwidth=70, anchor="e", stretch=False)
-        self.tree.column("mtime", width=135, minwidth=100, stretch=False)
-        ysb = ttk.Scrollbar(twrap, orient=tk.VERTICAL, command=self.tree.yview)
-        self.tree.configure(yscrollcommand=ysb.set)
-        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        ysb.pack(side=tk.LEFT, fill=tk.Y)
-        self.tree.bind("<Double-1>", lambda _e: self._on_tree_activate())
-        self.tree.bind("<Return>", lambda _e: self._on_tree_activate())
-        self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
-
-        # Remote directory options (open_dir)
-        self.dir_opts = ttk.Frame(right)
-        ttk.Checkbutton(
-            self.dir_opts,
-            text="Skip large scratch files (*.tmp, *.scr)",
-            variable=self.v_skip_scratch,
-        ).pack(side=tk.LEFT, padx=(0, 12))
-        ttk.Checkbutton(
-            self.dir_opts,
-            text="Include subfolders",
-            variable=self.v_recursive,
-        ).pack(side=tk.LEFT)
-        if self.mode == "open_dir":
-            self.dir_opts.pack(fill=tk.X, pady=(6, 0))
-
-        # Filename bar (save_file)
-        if self.mode == "save_file":
-            fname_row = ttk.Frame(right)
-            fname_row.pack(fill=tk.X, pady=(6, 0))
-            ttk.Label(fname_row, text="File name:").pack(side=tk.LEFT, padx=(0, 6))
-            ent_n = ttk.Entry(fname_row, textvariable=self.v_filename)
-            ent_n.pack(side=tk.LEFT, fill=tk.X, expand=True)
-            ent_n.bind("<Return>", lambda _e: self._confirm_selection())
-
-        # Progress row
-        self.prog_row = ttk.Frame(right)
-        self.prog_bar = ttk.Progressbar(self.prog_row, mode="determinate", length=200)
-        self.prog_bar.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
-        self.btn_cancel_tx = ttk.Button(
-            self.prog_row, text="Cancel", command=self._on_cancel_busy
-        )
-        self.btn_cancel_tx.pack(side=tk.RIGHT)
-
-        # Bottom bar
+        # Pack bottom bar FIRST with side=BOTTOM so Select Folder / Open / Cancel
+        # are ALWAYS visible and never clipped by expanding trees.
         bot = ttk.Frame(outer)
-        bot.pack(fill=tk.X, pady=(8, 0))
+        bot.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
         ttk.Label(bot, textvariable=self.v_status, anchor="w").pack(side=tk.LEFT, fill=tk.X, expand=True)
         primary_labels = {
             "open_file": "Open",
@@ -1351,6 +1251,125 @@ class SmartFileDialog(tk.Toplevel):
             command=self._confirm_selection,
         )
         self.btn_ok.pack(side=tk.RIGHT, padx=(0, 6))
+
+        paned = ttk.PanedWindow(outer, orient=tk.HORIZONTAL)
+        paned.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+
+        # Left sidebar
+        side = ttk.Frame(paned, width=215, padding=(0, 0, 6, 0))
+        paned.add(side, weight=0)
+
+        if self.mode != "browse":
+            ttk.Button(side, text="System File Dialog...", command=self._use_native).pack(
+                side=tk.TOP, fill=tk.X, pady=(0, 8)
+            )
+
+        ttk.Button(side, text="+ Setup / Manage SSH...", command=self._open_ssh_setup).pack(
+            side=tk.BOTTOM, fill=tk.X, pady=(4, 0)
+        )
+        ttk.Button(side, text="Scan Remote Hops...", command=self._scan_remote_hops_sidebar).pack(
+            side=tk.BOTTOM, fill=tk.X, pady=(6, 0)
+        )
+
+        ttk.Label(side, text="Locations", font=("TkDefaultFont", 9, "bold")).pack(side=tk.TOP, anchor="w", pady=(0, 2))
+        self.loc_tree = ttk.Treeview(side, show="tree", selectmode="browse", height=10)
+        self.loc_tree.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self.loc_tree.bind("<<TreeviewSelect>>", self._on_loc_selected)
+        self.loc_tree.tag_configure("connected", foreground="#15803d")
+        self.loc_tree.tag_configure("muted", foreground="#64748b")
+
+        # Right pane
+        right = ttk.Frame(paned, padding=(4, 0, 0, 0))
+        paned.add(right, weight=1)
+
+        nav = ttk.Frame(right)
+        nav.pack(side=tk.TOP, fill=tk.X, pady=(0, 5))
+        ttk.Button(nav, text="Up", width=4, command=self._go_up).pack(side=tk.LEFT)
+        ent_p = ttk.Entry(nav, textvariable=self.v_path)
+        ent_p.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
+        ent_p.bind("<Return>", lambda _e: self._navigate_to(self.v_path.get()))
+        ttk.Button(nav, text="Go", width=4, command=lambda: self._navigate_to(self.v_path.get())).pack(
+            side=tk.LEFT
+        )
+        ttk.Button(nav, text="Home", width=6, command=self._go_home).pack(side=tk.LEFT, padx=(4, 0))
+        ttk.Button(nav, text="Refresh", width=7, command=self._refresh_current).pack(side=tk.LEFT, padx=(4, 0))
+        if self.mode in ("save_file", "open_dir", "browse"):
+            ttk.Button(nav, text="New Folder", command=self._new_folder).pack(side=tk.LEFT, padx=(4, 0))
+
+        flt = ttk.Frame(right)
+        flt.pack(side=tk.TOP, fill=tk.X, pady=(0, 5))
+        ttk.Label(flt, text="Filter:").pack(side=tk.LEFT, padx=(0, 4))
+        ent_f = ttk.Entry(flt, textvariable=self.v_search)
+        ent_f.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+        ent_f.bind("<KeyRelease>", lambda _e: self._render_entries())
+        ttk.Label(flt, text="Type:").pack(side=tk.LEFT, padx=(0, 4))
+        cb_t = ttk.Combobox(
+            flt,
+            textvariable=self.v_filetype,
+            values=[lbl for lbl, _pats in self._filetypes],
+            state="readonly",
+            width=26,
+        )
+        cb_t.pack(side=tk.LEFT)
+        cb_t.bind("<<ComboboxSelected>>", lambda _e: self._render_entries())
+
+        # Progress row (packed on demand at bottom of right pane)
+        self.prog_row = ttk.Frame(right)
+        self.prog_bar = ttk.Progressbar(self.prog_row, mode="determinate", length=200)
+        self.prog_bar.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+        self.btn_cancel_tx = ttk.Button(
+            self.prog_row, text="Cancel", command=self._on_cancel_busy
+        )
+        self.btn_cancel_tx.pack(side=tk.RIGHT)
+
+        # Filename bar (save_file) — pack at bottom before tree expands
+        if self.mode == "save_file":
+            fname_row = ttk.Frame(right)
+            fname_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
+            ttk.Label(fname_row, text="File name:").pack(side=tk.LEFT, padx=(0, 6))
+            ent_n = ttk.Entry(fname_row, textvariable=self.v_filename)
+            ent_n.pack(side=tk.LEFT, fill=tk.X, expand=True)
+            ent_n.bind("<Return>", lambda _e: self._confirm_selection())
+
+        # Remote directory options (open_dir) — pack at bottom before tree expands
+        self.dir_opts = ttk.Frame(right)
+        ttk.Checkbutton(
+            self.dir_opts,
+            text="Skip scratch (*.tmp, *.scr)",
+            variable=self.v_skip_scratch,
+        ).pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Checkbutton(
+            self.dir_opts,
+            text="Include subfolders",
+            variable=self.v_recursive,
+        ).pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Checkbutton(
+            self.dir_opts,
+            text="Fast project scan (outputs/logs only)",
+            variable=self.v_lightweight_scan,
+        ).pack(side=tk.LEFT)
+        if self.mode == "open_dir":
+            self.dir_opts.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
+
+        twrap = ttk.Frame(right)
+        twrap.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        self._twrap = twrap
+        sel_mode = "extended" if self.mode in ("open_files", "browse") else "browse"
+        self.tree = ttk.Treeview(twrap, columns=("size", "mtime"), selectmode=sel_mode, height=12)
+        self.tree.heading("#0", text="Name", command=lambda: self._sort_by("name"))
+        self.tree.heading("size", text="Size", command=lambda: self._sort_by("size"))
+        self.tree.heading("mtime", text="Modified", command=lambda: self._sort_by("mtime"))
+        self.tree.column("#0", width=360, minwidth=180, stretch=True)
+        self.tree.column("size", width=95, minwidth=70, anchor="e", stretch=False)
+        self.tree.column("mtime", width=135, minwidth=100, stretch=False)
+        self.tree.tag_configure("muted", foreground="#64748b")
+        ysb = ttk.Scrollbar(twrap, orient=tk.VERTICAL, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=ysb.set)
+        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        ysb.pack(side=tk.LEFT, fill=tk.Y)
+        self.tree.bind("<Double-1>", lambda _e: self._on_tree_activate())
+        self.tree.bind("<Return>", lambda _e: self._on_tree_activate())
+        self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
 
     @staticmethod
     def _sidebar_host_label(entry: skm.SSHHostEntry, is_live: bool, parent_found: bool) -> str:
@@ -1602,7 +1621,7 @@ class SmartFileDialog(tk.Toplevel):
             self.prog_bar.start(12)
             self.btn_cancel_tx.configure(text="Cancel")
             if not self.prog_row.winfo_ismapped():
-                self.prog_row.pack(fill=tk.X, pady=(6, 0))
+                self.prog_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0), before=self._twrap)
             if message:
                 self.v_status.set(message)
         else:
@@ -1714,8 +1733,6 @@ class SmartFileDialog(tk.Toplevel):
         for ent in self._entries:
             if query and query not in ent.name.lower():
                 continue
-            if self.mode == "open_dir" and not ent.is_dir:
-                continue
             if not ent.is_dir and not _matches_patterns(ent.name, pats):
                 continue
             shown.append(ent)
@@ -1735,7 +1752,8 @@ class SmartFileDialog(tk.Toplevel):
             self._iid_map[iid] = ent
             label = f"[Folder] {ent.name}" if ent.is_dir else ent.name
             size_txt = "" if ent.is_dir else _fmt_size(ent.size)
-            self.tree.insert("", tk.END, iid=iid, text=label, values=(size_txt, _fmt_mtime(ent.mtime)))
+            tags = ("muted",) if (self.mode == "open_dir" and not ent.is_dir) else ()
+            self.tree.insert("", tk.END, iid=iid, text=label, values=(size_txt, _fmt_mtime(ent.mtime)), tags=tags)
 
     def _sort_by(self, col: str) -> None:
         if self._sort_col == col:
@@ -1860,7 +1878,7 @@ class SmartFileDialog(tk.Toplevel):
             self.prog_bar.configure(mode="determinate", maximum=max(1.0, max_val), value=val)
             self.btn_cancel_tx.configure(text="Cancel Transfer")
             if not self.prog_row.winfo_ismapped():
-                self.prog_row.pack(fill=tk.X, pady=(6, 0))
+                self.prog_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0), before=self._twrap)
             self.btn_ok.configure(state=tk.DISABLED)
         else:
             if not self._nav_loading and self.prog_row.winfo_ismapped():
@@ -2023,6 +2041,7 @@ class SmartFileDialog(tk.Toplevel):
         )
         skip_scratch = bool(self.v_skip_scratch.get())
         recursive = bool(self.v_recursive.get())
+        lightweight_scan = bool(self.v_lightweight_scan.get())
         self._show_progress(True, 0, 100)
         self.v_status.set(f"Syncing folder from {entry.name}:{remote_dir} ...")
 
@@ -2030,7 +2049,7 @@ class SmartFileDialog(tk.Toplevel):
             self._post_ui(
                 lambda i=idx, t=total, n=fname: (
                     self.prog_bar.configure(maximum=max(1, t), value=i),
-                    self.v_status.set(f"Syncing {i}/{t}: {n}"),
+                    self.v_status.set(f"Syncing: {n}" if t == 100 else f"Syncing {i}/{t}: {n}"),
                 )
             )
 
@@ -2048,6 +2067,7 @@ class SmartFileDialog(tk.Toplevel):
                         cancel_event=self._transfer_cancel,
                         skip_scratch=skip_scratch,
                         recursive=recursive,
+                        lightweight_scan=lightweight_scan,
                     ),
                     prompt=prompt_fn,
                     confirm=confirm_fn,

@@ -39,6 +39,23 @@ _SKIP_GIT_HOSTS = {
     "vs-ssh.visualstudio.com",
 }
 _SCRATCH_PATTERNS = ("*.tmp", "*.tmp.*", "*.scr", "*.ges", "*.gbw.tmp", "core", "core.*")
+_LIGHTWEIGHT_SCAN_SKIP_PATTERNS = _SCRATCH_PATTERNS + (
+    "mos",
+    "alpha",
+    "beta",
+    "*.oao",
+    "*.plt",
+    "*.cube",
+    "*.gbw",
+    "*.densities",
+    "*.prop",
+    "twoint*",
+    "cc2_*",
+    "ciss_*",
+    "sing_*",
+    "trip_*",
+)
+_LIGHTWEIGHT_SCAN_SKIP_DIRS = ("NTOs.*", ".git", "__pycache__")
 _PRIORITY_KEY_NAMES = ("id_ed25519", "autochemy_ed25519", "id_ecdsa", "id_rsa")
 _IGNORE_KEY_FILENAMES = {
     "config",
@@ -1777,6 +1794,171 @@ class RemoteFileManager:
             cancel_event=cancel_event,
         )
 
+    def _fetch_directory_via_tar(
+        self,
+        active: hb.SSHConnection,
+        entry_name: str,
+        base_remote: str,
+        local_dir: str,
+        *,
+        progress: Optional[Callable[[int, int, str], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+        skip_scratch: bool = True,
+        recursive: bool = True,
+        max_depth: int = 6,
+        max_files: int = 5000,
+        max_total_bytes: int = 512 * 1024 * 1024,
+        lightweight_scan: bool = False,
+    ) -> bool:
+        """Fast streaming tar.gz directory sync over SSH. Returns True on success, False to fall back."""
+        import tarfile
+
+        depth_arg = f"-maxdepth {max(1, int(max_depth) + 1)}" if recursive else "-maxdepth 1"
+        skip_pats = _LIGHTWEIGHT_SCAN_SKIP_PATTERNS if lightweight_scan else (
+            _SCRATCH_PATTERNS if skip_scratch else ()
+        )
+        prune_parts = ["-name '.*'"]
+        if lightweight_scan:
+            for dpat in _LIGHTWEIGHT_SCAN_SKIP_DIRS:
+                prune_parts.append(f"-name {shlex.quote(dpat)}")
+        prune_expr = f"\\( -type d ! -name '.' \\( {' -o '.join(prune_parts)} \\) -prune \\) -o"
+
+        not_parts = [f"! -iname {shlex.quote(pat)}" for pat in skip_pats]
+        filter_expr = " ".join(not_parts)
+
+        find_core = f"find . {depth_arg} {prune_expr} \\( -type f {filter_expr} -print0 \\)"
+        remote_cmd = (
+            f"cd {shlex.quote(base_remote)} || exit 2; "
+            f"command -v tar >/dev/null 2>&1 || exit 127; "
+            f"first=$({find_core} 2>/dev/null | head -c 1 | wc -c); "
+            f"[ \"$first\" -eq 0 ] && exit 0; "
+            f"{find_core} 2>/dev/null | tar --null -T - -czf -"
+        )
+
+        os.makedirs(local_dir, exist_ok=True)
+        tmp_tar = os.path.join(local_dir, f".autochemy_sync_{os.getpid()}_{threading.get_ident()}.tar.gz")
+        chan = None
+        total_read = 0
+        try:
+            chan = active.open_exec_channel(remote_cmd, timeout=180.0, login_shell=False)
+            last_report = 0.0
+            with open(tmp_tar, "wb") as fh:
+                eof = False
+                while not eof:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise hb.AuthCancelled("Folder sync cancelled.")
+                    progressed = False
+                    while chan.recv_ready():
+                        chunk = chan.recv(65536)
+                        if not chunk:
+                            eof = True
+                            break
+                        fh.write(chunk)
+                        total_read += len(chunk)
+                        progressed = True
+                        if total_read > max_total_bytes:
+                            raise hb.HPCError(
+                                f"Remote folder archive exceeds {max_total_bytes / (1024 ** 2):.0f} MB limit. "
+                                "Pick a smaller subfolder or enable Fast project scan."
+                            )
+                        now = time.time()
+                        if progress is not None and (now - last_report) >= 0.15:
+                            last_report = now
+                            mb = total_read / (1024.0 * 1024.0)
+                            progress(50, 100, f"Streaming archive ({mb:.1f} MB)...")
+                    while chan.recv_stderr_ready():
+                        # Drain stderr so remote buffer never stalls
+                        chan.recv_stderr(4096)
+                        progressed = True
+                    if eof:
+                        break
+                    if chan.exit_status_ready() and not chan.recv_ready():
+                        # Drain any remaining buffered bytes until true EOF (b"")
+                        chan.settimeout(5.0)
+                        while True:
+                            try:
+                                tail = chan.recv(65536)
+                            except socket.timeout:
+                                break
+                            if not tail:
+                                eof = True
+                                break
+                            fh.write(tail)
+                            total_read += len(tail)
+                        break
+                    if not progressed:
+                        time.sleep(0.02)
+            rc = chan.recv_exit_status()
+            if rc != 0:
+                return False
+            if total_read == 0:
+                return True
+
+            if progress is not None:
+                progress(80, 100, f"Extracting ({total_read / (1024.0 * 1024.0):.1f} MB)...")
+
+            root_abs = os.path.abspath(local_dir)
+            extracted = 0
+            total_unpacked = 0
+            with tarfile.open(tmp_tar, "r:gz") as tf:
+                members = tf.getmembers()
+                if len(members) > max_files:
+                    raise hb.HPCError(
+                        f"Folder has {len(members)} files (limit {max_files}). "
+                        "Pick a smaller subfolder or enable Fast project scan."
+                    )
+                for m in members:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise hb.AuthCancelled("Folder sync cancelled.")
+                    if not m.isfile():
+                        continue
+                    rel = m.name.lstrip("./").replace("\\", "/")
+                    parts = [p for p in rel.split("/") if p and p not in (".", "..")]
+                    if not parts:
+                        continue
+                    dest = os.path.abspath(os.path.join(root_abs, *parts))
+                    if not dest.startswith(root_abs + os.sep):
+                        continue
+                    total_unpacked += int(m.size or 0)
+                    if total_unpacked > max_total_bytes:
+                        raise hb.HPCError(
+                            f"Unpacked folder exceeds {max_total_bytes / (1024 ** 2):.0f} MB limit. "
+                            "Pick a smaller subfolder or enable Fast project scan."
+                        )
+                    os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    src_f = tf.extractfile(m)
+                    if src_f is None:
+                        continue
+                    with src_f, open(dest, "wb") as out_f:
+                        shutil.copyfileobj(src_f, out_f, length=65536)
+                    if m.mtime and m.mtime > 0:
+                        try:
+                            os.utime(dest, (m.mtime, m.mtime))
+                        except OSError:
+                            pass
+                    remote_full = posixpath.join(base_remote, *parts)
+                    with self._lock:
+                        self._origin_map[dest] = (entry_name, remote_full)
+                    extracted += 1
+            if progress is not None:
+                progress(100, 100, f"Synced {extracted} file(s).")
+            return True
+        except (hb.AuthCancelled, hb.HPCError):
+            raise
+        except Exception:
+            return False
+        finally:
+            if chan is not None:
+                try:
+                    chan.close()
+                except Exception:
+                    pass
+            if os.path.exists(tmp_tar):
+                try:
+                    os.unlink(tmp_tar)
+                except OSError:
+                    pass
+
     def fetch_remote_directory(
         self,
         entry: SSHHostEntry,
@@ -1788,16 +1970,52 @@ class RemoteFileManager:
         progress: Optional[Callable[[int, int, str], None]] = None,
         cancel_event: Optional[threading.Event] = None,
         skip_scratch: bool = True,
-        recursive: bool = False,
-        max_files: int = 250,
+        recursive: bool = True,
+        max_depth: int = 6,
+        max_files: int = 5000,
         max_total_bytes: int = 512 * 1024 * 1024,
+        lightweight_scan: bool = False,
     ) -> str:
         active = conn or self.pool.get(entry.to_cluster_profile(), prompt=prompt, confirm=confirm)
         base_remote = active.expand(remote_dir)
         local_dir = self._cache_path_for(entry.name, base_remote)
         os.makedirs(local_dir, exist_ok=True)
 
+        # Fast path: stream compressed tar.gz over SSH (10x-50x faster on multi-hop/deep project trees)
+        if isinstance(active, hb.SSHConnection) and active.is_alive():
+            if self._fetch_directory_via_tar(
+                active,
+                entry.name,
+                base_remote,
+                local_dir,
+                progress=progress,
+                cancel_event=cancel_event,
+                skip_scratch=skip_scratch,
+                recursive=recursive,
+                max_depth=max_depth,
+                max_files=max_files,
+                max_total_bytes=max_total_bytes,
+                lightweight_scan=lightweight_scan,
+            ):
+                return local_dir
+
+        # Fallback path: SFTP directory walk (e.g. non-POSIX remote server without tar)
         items: List[hb.RemoteEntry] = []
+        skip_pats = _LIGHTWEIGHT_SCAN_SKIP_PATTERNS if lightweight_scan else (
+            _SCRATCH_PATTERNS if skip_scratch else ()
+        )
+
+        def _should_skip_file(fname: str) -> bool:
+            low = (fname or "").lower()
+            return any(fnmatch.fnmatch(low, pat.lower()) for pat in skip_pats)
+
+        def _should_skip_dir(dname: str) -> bool:
+            if not dname or dname.startswith("."):
+                return True
+            if lightweight_scan:
+                low = dname.lower()
+                return any(fnmatch.fnmatch(low, pat.lower()) for pat in _LIGHTWEIGHT_SCAN_SKIP_DIRS)
+            return False
 
         def _collect(cur_dir: str, depth: int) -> None:
             if cancel_event is not None and cancel_event.is_set():
@@ -1805,26 +2023,26 @@ class RemoteFileManager:
             entries = hb.list_remote_dir(active, cur_dir)
             for ent in entries:
                 if ent.is_dir:
-                    if recursive and depth < 1:
+                    if recursive and depth < max_depth and not _should_skip_dir(ent.name):
                         _collect(ent.path, depth + 1)
                     continue
-                if skip_scratch and _is_scratch_name(ent.name):
+                if skip_pats and _should_skip_file(ent.name):
                     continue
                 items.append(ent)
+                if len(items) > max_files:
+                    raise hb.HPCError(
+                        f"Folder has more than {max_files} files. "
+                        "Pick a smaller subfolder or enable Fast project scan."
+                    )
 
         _collect(base_remote, 0)
 
-        if len(items) > max_files:
-            raise hb.HPCError(
-                f"Folder has {len(items)} files (limit {max_files}). "
-                "Pick a smaller subfolder or select individual files."
-            )
         total_bytes = sum(int(e.size or 0) for e in items)
         if total_bytes > max_total_bytes:
             raise hb.HPCError(
                 f"Folder size is {total_bytes / (1024 ** 2):.1f} MB "
                 f"(limit {max_total_bytes / (1024 ** 2):.0f} MB). "
-                "Enable scratch skipping or pick specific files."
+                "Enable scratch skipping or Fast project scan."
             )
 
         total = len(items)
