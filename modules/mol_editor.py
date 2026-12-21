@@ -24,6 +24,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Dict, List, Optional, Sequence, Tuple
 
+import numpy as np
+
 from modules import app_theme
 from modules import mol_editor_engine as eng
 from modules import mol_sketch_engine as ske
@@ -99,6 +101,7 @@ class MoleculeEditorModule(BaseModule):
         self._sketch_hover_bond: Optional[Tuple[int, int]] = None
         self._inline_3d_popup = None
         self._inline_2d_popup = None
+        self._drag_state: Optional[dict] = None
 
         # Theme context
         self.ctx = app_theme.build_context("light")
@@ -151,6 +154,7 @@ class MoleculeEditorModule(BaseModule):
             tmpl_menu.add_command(label=tname, command=lambda n=tname: self._load_template(n))
         self.btn_tmpl.configure(menu=tmpl_menu)
         self.btn_tmpl.pack(side="left", padx=2)
+        ttk.Button(bar, text="Clear All", command=self.action_clear_all).pack(side="left", padx=2)
 
         ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=6, pady=2)
         self.btn_undo = ttk.Button(bar, text="↶ Undo", command=self.undo)
@@ -188,14 +192,14 @@ class MoleculeEditorModule(BaseModule):
         self.left_vpaned = ttk.PanedWindow(left_wrap, orient=tk.VERTICAL)
         self.left_vpaned.grid(row=0, column=0, sticky="nsew")
 
-        # ---- Top: viewer + toolbar + optional multi-frame bar ----
+        # ---- Top: viewer + toolbar + mouse modes + optional multi-frame bar ----
         self.viewer_panel = ttk.Frame(self.left_vpaned)
         self.left_vpaned.add(self.viewer_panel, weight=3)
         self.viewer_panel.columnconfigure(0, weight=1)
-        self.viewer_panel.rowconfigure(1, weight=1)
+        self.viewer_panel.rowconfigure(2, weight=1)
 
         vbar = ttk.Frame(self.viewer_panel)
-        vbar.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        vbar.grid(row=0, column=0, sticky="ew", pady=(0, 3))
         self.v_show_labels = tk.BooleanVar(value=False)
         self.v_show_numbers = tk.BooleanVar(value=False)
         self.v_show_clashes = tk.BooleanVar(value=True)
@@ -212,18 +216,60 @@ class MoleculeEditorModule(BaseModule):
         ttk.Button(vbar, text="Center", command=self.action_center).pack(side="right", padx=2)
         ttk.Button(vbar, text="Type Group (T)", command=self._open_inline_3d_for_selection).pack(side="right", padx=2)
 
+        # ChemCraft-style mouse mode & group selection toolbar
+        mbar = ttk.Frame(self.viewer_panel)
+        mbar.grid(row=1, column=0, sticky="ew", pady=(0, 4))
+        self.v_mouse_mode = tk.StringVar(value="orbit")
+        for mode_key, mode_lbl in (
+            ("orbit", "Orbit (1)"),
+            ("box_select", "Box Select (2)"),
+            ("move", "Move Group (3)"),
+            ("rotate_group", "Rotate Group (4)"),
+            ("stretch", "Stretch Bond (5)"),
+        ):
+            ttk.Radiobutton(
+                mbar,
+                text=mode_lbl,
+                variable=self.v_mouse_mode,
+                value=mode_key,
+                style="Toolbutton",
+                command=lambda m=mode_key: self._set_mouse_mode(m),
+            ).pack(side="left", padx=1)
+
+        ttk.Separator(mbar, orient="vertical").pack(side="left", fill="y", padx=6, pady=2)
+        self.btn_select_menu = ttk.Menubutton(mbar, text="Select ▾")
+        sel_menu = tk.Menu(self.btn_select_menu, tearoff=False)
+        sel_menu.add_command(label="Select Fragment / Group", command=self.action_select_fragment)
+        sel_menu.add_command(label="Select Connected Molecule", command=self.action_select_connected)
+        sel_menu.add_command(label="Expand Selection (+1 Bond)", command=self.action_expand_selection)
+        sel_menu.add_command(label="Select Same Element", command=self.action_select_same_element)
+        sel_menu.add_separator()
+        sel_menu.add_command(label="Select All (Ctrl+A)", command=self.action_select_all)
+        sel_menu.add_command(label="Invert Selection", command=self.action_invert_selection)
+        sel_menu.add_command(label="Clear Selection (Esc)", command=self.action_clear_selection)
+        self.btn_select_menu.configure(menu=sel_menu)
+        self.btn_select_menu.pack(side="left", padx=2)
+
         host = ttk.Frame(self.viewer_panel)
-        host.grid(row=1, column=0, sticky="nsew")
+        host.grid(row=2, column=0, sticky="nsew")
         self.viewer = AutoChemyViewer(
             host,
             [],
-            max_selection=4,
+            max_selection=None,
             on_selection_change=self._on_viewer_selection,
             on_atom_double_click=self._open_inline_3d_label_editor,
+            enable_editor_modes=True,
+            on_interactive_drag_start=self._on_viewer_drag_start,
+            on_interactive_drag_update=self._on_viewer_drag_update,
+            on_interactive_drag_end=self._on_viewer_drag_end,
             show_publication_actions=True,
         )
         self.viewer.canvas.configure(width=460, height=340)
         self.viewer.show_clashes = True
+        self.viewer.empty_hint = (
+            "Canvas cleared.\n"
+            "Draw in '2D Draw & ChemDraw', choose a Template, Open a file, or click 'Add Bonded'."
+        )
 
         # Multi-frame slider (hidden until a multi-frame file is loaded)
         self.frame_bar = ttk.Frame(self.viewer_panel, padding=(2, 4, 2, 0))
@@ -662,8 +708,17 @@ class MoleculeEditorModule(BaseModule):
             ("<Control-y>", self._shortcut_redo),
             ("<Control-Shift-Z>", self._shortcut_redo),
             ("<Control-v>", self._shortcut_paste),
+            ("<Control-a>", self._shortcut_select_all),
+            ("<Escape>", self._shortcut_escape),
+            ("<Delete>", self._shortcut_delete),
+            ("<BackSpace>", self._shortcut_delete),
             ("<Key-t>", self._shortcut_type_group),
             ("<Key-T>", self._shortcut_type_group),
+            ("<Key-1>", lambda _e: self._shortcut_mode("orbit")),
+            ("<Key-2>", lambda _e: self._shortcut_mode("box_select")),
+            ("<Key-3>", lambda _e: self._shortcut_mode("move")),
+            ("<Key-4>", lambda _e: self._shortcut_mode("rotate_group")),
+            ("<Key-5>", lambda _e: self._shortcut_mode("stretch")),
         ):
             try:
                 top.bind(seq, fn, add="+")
@@ -699,6 +754,28 @@ class MoleculeEditorModule(BaseModule):
     def _shortcut_type_group(self, _ev=None):
         if self.is_active and not self._is_text_focus():
             self._open_inline_3d_for_selection()
+
+    def _shortcut_select_all(self, _ev=None):
+        if self.is_active and not self._is_text_focus():
+            self.action_select_all()
+
+    def _shortcut_escape(self, _ev=None):
+        if not self.is_active:
+            return
+        if self._inline_3d_popup is not None or self._inline_2d_popup is not None:
+            self._dismiss_inline_3d_popup()
+            self._dismiss_inline_2d_popup()
+            return
+        if not self._is_text_focus():
+            self.action_clear_selection()
+
+    def _shortcut_delete(self, _ev=None):
+        if self.is_active and not self._is_text_focus() and self._ordered_selection():
+            self.action_delete_selected()
+
+    def _shortcut_mode(self, mode: str):
+        if self.is_active and not self._is_text_focus():
+            self._set_mouse_mode(mode)
 
     def _snapshot(self):
         return (
@@ -797,23 +874,28 @@ class MoleculeEditorModule(BaseModule):
         self.viewer.request_draw(force=True)
 
         # 4) Badges
-        formula = eng.formula_string(self.atoms) if self.atoms else "—"
-        self.v_formula.set(f"{formula}  ({len(self.atoms)} atoms)")
+        formula = eng.formula_string(self.atoms) if self.atoms else ""
+        self.v_formula.set(f"{formula}  ({len(self.atoms)} atoms)" if self.atoms else "Empty (0 atoms)")
         n_cl = len(self._clashes)
         dark = self.ctx.get("mode") == "dark"
         self.v_clash_badge.set("0 clashes" if n_cl == 0 else f"⚠ {n_cl} clash{'es' if n_cl != 1 else ''}!")
         self.clash_lbl.configure(
             foreground=("#4ade80" if dark else "#15803d") if n_cl == 0 else ("#f87171" if dark else "#dc2626")
         )
-        if update_pg and self.atoms:
-            info = eng.detect_point_group(self.atoms, tol=float(self.v_sym_tol.get()))
-            self._last_pg = info["point_group"]
-            self.v_pg_badge.set(f"PG: {self._last_pg}")
-            el_txt = ", ".join(info["elements"]) or "none"
-            self.v_sym_detail.set(
-                f"Point group: {info['point_group']}  (max error: {info['error']:.4f} Å)\n"
-                f"Detected elements: {el_txt}"
-            )
+        if update_pg:
+            if self.atoms:
+                info = eng.detect_point_group(self.atoms, tol=float(self.v_sym_tol.get()))
+                self._last_pg = info["point_group"]
+                self.v_pg_badge.set(f"PG: {self._last_pg}")
+                el_txt = ", ".join(info["elements"]) or "none"
+                self.v_sym_detail.set(
+                    f"Point group: {info['point_group']}  (max error: {info['error']:.4f} Å)\n"
+                    f"Detected elements: {el_txt}"
+                )
+            else:
+                self._last_pg = "—"
+                self.v_pg_badge.set("PG: —")
+                self.v_sym_detail.set("Point group: —")
         self._update_path_badge()
         self._refresh_clash_tree()
         self._refresh_selection_ui()
@@ -934,7 +1016,15 @@ class MoleculeEditorModule(BaseModule):
                 self._suppress_ic_slider = False
             self.ic_controls.grid()
             return
-        self.v_sel_info.set("Click 1–4 atoms in the 3D viewer to edit.")
+        if len(sel) > 4:
+            grp_formula = eng.formula_string([self.atoms[i] for i in sel])
+            self.v_sel_info.set(
+                f"Selected group: {len(sel)} atoms ({grp_formula}) — drag in Move / Rotate / Stretch mode, or Delete / Shift / Rotate."
+            )
+            self.v_rg_target.set(f"Attachment atom: select 1 atom ({len(sel)} selected)")
+            self.ic_controls.grid_remove()
+            return
+        self.v_sel_info.set("Click 1–4 atoms or right-drag a box to select a group.")
         self.ic_controls.grid_remove()
 
     def _on_ic_drag_start(self, _ev=None):
@@ -1058,7 +1148,7 @@ class MoleculeEditorModule(BaseModule):
                 self.v_frame_lbl.set(f"Frame {self.frame_idx + 1}/{len(frames)}")
             finally:
                 self._suppress_frame_slider = False
-            self.frame_bar.grid(row=2, column=0, sticky="ew")
+            self.frame_bar.grid(row=3, column=0, sticky="ew")
         else:
             self.frame_bar.grid_remove()
         return True
@@ -1193,7 +1283,367 @@ class MoleculeEditorModule(BaseModule):
         anchor = sel[-1] if sel else (len(self.atoms) - 1)
         el = eng.cap_elem(self.v_elem.get())
         new_a = eng.add_bonded_atom(self.atoms, self.bonds, anchor, el)
-        self._set_atoms(new_a, feedback=f"Added {el} bonded to atom {anchor + 1}.")
+        msg = f"Added {el} at origin." if anchor < 0 else f"Added {el} bonded to atom {anchor + 1}."
+        self._set_atoms(new_a, feedback=msg)
+
+    def action_clear_all(self):
+        self._dismiss_inline_3d_popup()
+        self._dismiss_inline_2d_popup()
+        if self.atoms:
+            self._push_undo()
+        self.atoms = []
+        self.bonds = []
+        self.bond_order = {}
+        self.custom_bonds_active = False
+        self.frames = []
+        self.frame_idx = 0
+        self.frame_bar.grid_remove()
+        self.viewer.selected.clear()
+        self.viewer.selected_order.clear()
+        self.sketch = ske.Sketch2D()
+        self._sketch_hover_node = None
+        self._sketch_hover_bond = None
+        self._draw_sketch_canvas()
+        self.action_clear_struct_b()
+        self.dirty = True
+        self.v_feedback.set("Cleared all atoms (Ctrl+Z to undo).")
+        self._refresh_all()
+
+    # ------------------------------------------------------------------
+    # Mouse Modes, Group Selection & Interactive 3D Drag Editing
+    # ------------------------------------------------------------------
+
+    def _set_mouse_mode(self, mode: str):
+        if mode not in ("orbit", "box_select", "move", "rotate_group", "stretch"):
+            return
+        self.v_mouse_mode.set(mode)
+        self.viewer.set_interaction_mode(mode)
+        labels = {
+            "orbit": "Orbit mode: left-drag rotates, right-drag box-selects.",
+            "box_select": "Box Select mode: drag to select a group (Shift adds).",
+            "move": "Move Group mode: drag selected atoms (Shift+drag moves in depth).",
+            "rotate_group": "Rotate Group mode: drag to rotate group (Shift+drag twists bridge bond).",
+            "stretch": "Stretch Bond mode: drag to stretch/compress a bond or bridged group.",
+        }
+        self.v_feedback.set(labels.get(mode, ""))
+
+    def action_select_fragment(self):
+        sel = self._ordered_selection()
+        if not sel:
+            self.v_feedback.set("Select 1 atom (or 2 atoms across a bond) first.")
+            return
+        if len(sel) >= 2:
+            frag, _is_ring = eng.downstream_fragment(len(self.atoms), self.bonds, sel[0], sel[1])
+            self.viewer.set_selected_indices(sorted(frag))
+            self.v_feedback.set(f"Selected fragment: {len(frag)} atom(s).")
+            return
+        i = sel[0]
+        adj = eng.build_adjacency(len(self.atoms), self.bonds)
+        if not adj[i]:
+            self.viewer.set_selected_indices([i])
+            self.v_feedback.set("Selected isolated atom.")
+            return
+        if len(adj[i]) == 1:
+            frag, _ = eng.downstream_fragment(len(self.atoms), self.bonds, adj[i][0], i)
+            self.viewer.set_selected_indices(sorted(frag))
+            self.v_feedback.set(f"Selected fragment: {len(frag)} atom(s).")
+            return
+        # Pick smallest non-ring substituent on the clicked atom
+        best = None
+        for nb in adj[i]:
+            fset, is_ring = eng.downstream_fragment(len(self.atoms), self.bonds, i, nb)
+            if not is_ring and (best is None or len(fset) < len(best)):
+                best = fset
+        if best is not None:
+            chosen = sorted(best | {i})
+            self.viewer.set_selected_indices(chosen)
+            self.v_feedback.set(f"Selected substituent group: {len(chosen)} atom(s).")
+        else:
+            comp = eng.connected_component(len(self.atoms), self.bonds, [i])
+            self.viewer.set_selected_indices(sorted(comp))
+            self.v_feedback.set(f"Ring atom: selected connected group ({len(comp)} atoms).")
+
+    def action_select_connected(self):
+        sel = self._ordered_selection()
+        if not sel:
+            self.v_feedback.set("Select at least 1 atom first.")
+            return
+        comp = eng.connected_component(len(self.atoms), self.bonds, sel)
+        self.viewer.set_selected_indices(sorted(comp))
+        self.v_feedback.set(f"Selected connected molecule: {len(comp)} atom(s).")
+
+    def action_expand_selection(self):
+        sel = self._ordered_selection()
+        if not sel:
+            self.v_feedback.set("Select at least 1 atom first.")
+            return
+        exp = eng.expand_selection(len(self.atoms), self.bonds, sel)
+        self.viewer.set_selected_indices(sorted(exp))
+        self.v_feedback.set(f"Expanded selection to {len(exp)} atom(s).")
+
+    def action_select_same_element(self):
+        sel = self._ordered_selection()
+        if not sel:
+            self.v_feedback.set("Select an atom first to match its element.")
+            return
+        elems = {eng.cap_elem(self.atoms[i][0]).upper() for i in sel}
+        matches = [idx for idx, a in enumerate(self.atoms) if eng.cap_elem(a[0]).upper() in elems]
+        self.viewer.set_selected_indices(matches)
+        self.v_feedback.set(f"Selected {len(matches)} atom(s) matching {', '.join(sorted(elems))}.")
+
+    def action_select_all(self):
+        if not self.atoms:
+            return
+        self.viewer.set_selected_indices(list(range(len(self.atoms))))
+        self.v_feedback.set(f"Selected all {len(self.atoms)} atoms.")
+
+    def action_invert_selection(self):
+        if not self.atoms:
+            return
+        cur = set(self._ordered_selection())
+        inv = [i for i in range(len(self.atoms)) if i not in cur]
+        self.viewer.set_selected_indices(inv)
+        self.v_feedback.set(f"Inverted selection ({len(inv)} atoms).")
+
+    def action_clear_selection(self):
+        self.viewer.set_selected_indices([])
+        self.v_feedback.set("Selection cleared.")
+
+    def _on_viewer_drag_start(self, mode: str, info: dict):
+        if not self.atoms:
+            self._drag_state = None
+            return
+        sel = self._ordered_selection()
+        if mode == "move":
+            if not sel:
+                hit_a = info.get("hit_atom")
+                if hit_a is not None:
+                    self.viewer.set_selected_indices([hit_a])
+                    sel = [hit_a]
+            if not sel:
+                self._drag_state = None
+                self.v_feedback.set("Select atom(s) or right-drag a box first.")
+                return
+        elif mode == "rotate_group":
+            if not sel:
+                hit_a = info.get("hit_atom")
+                if hit_a is not None:
+                    comp = eng.connected_component(len(self.atoms), self.bonds, [hit_a])
+                    if len(comp) < len(self.atoms):
+                        self.viewer.set_selected_indices(sorted(comp))
+                    else:
+                        self.viewer.set_selected_indices(list(range(len(self.atoms))))
+                    sel = self._ordered_selection()
+            if not sel:
+                self._drag_state = None
+                self.v_feedback.set("Select a group or atom to rotate.")
+                return
+        elif mode == "stretch":
+            if len(sel) < 2:
+                hit_a = info.get("hit_atom")
+                hit_b = info.get("hit_bond")
+                if hit_a is not None:
+                    adj = eng.build_adjacency(len(self.atoms), self.bonds)
+                    if adj[hit_a]:
+                        nb = adj[hit_a][0]
+                        self.viewer.set_selected_indices([nb, hit_a])
+                        sel = [nb, hit_a]
+                elif hit_b is not None:
+                    a, b = hit_b
+                    x0, y0 = info.get("x", 0), info.get("y", 0)
+                    da = math.hypot(self.viewer.last[a][0] - x0, self.viewer.last[a][1] - y0) if a in self.viewer.last else 1e9
+                    db = math.hypot(self.viewer.last[b][0] - x0, self.viewer.last[b][1] - y0) if b in self.viewer.last else 1e9
+                    pair = [b, a] if da < db else [a, b]
+                    self.viewer.set_selected_indices(pair)
+                    sel = pair
+            if len(sel) < 2:
+                self._drag_state = None
+                self.v_feedback.set("Select 2 atoms, a group, or drag a bond to stretch.")
+                return
+        else:
+            self._drag_state = None
+            return
+
+        base_atoms = list(self.atoms)
+        base_bonds = list(self.bonds)
+        xyz = eng.coords_array(base_atoms)
+        cam_right, cam_up, cam_fwd = self.viewer.camera_basis()
+        ang_per_px = self.viewer.angstroms_per_pixel()
+
+        state: dict = {
+            "mode": mode,
+            "sel": list(sel),
+            "base_atoms": base_atoms,
+            "base_bonds": base_bonds,
+            "cam_right": np.asarray(cam_right, dtype=float),
+            "cam_up": np.asarray(cam_up, dtype=float),
+            "cam_fwd": np.asarray(cam_fwd, dtype=float),
+            "ang_per_px": float(ang_per_px),
+        }
+
+        if mode == "rotate_group":
+            bridges = eng.find_bridge_bonds(base_bonds, set(sel))
+            if len(bridges) == 1:
+                anchor, start = bridges[0]
+                pivot = xyz[anchor].copy()
+                vec = xyz[start] - xyz[anchor]
+                nv = float(np.linalg.norm(vec))
+                twist_axis = vec / nv if nv > 1e-9 else np.asarray(cam_fwd, dtype=float)
+                state["bridge"] = (anchor, start)
+                state["anchor_xyz"] = xyz[anchor].copy()
+                state["start_xyz"] = xyz[start].copy()
+            else:
+                pivot = xyz[sel].mean(axis=0)
+                twist_axis = np.asarray(cam_fwd, dtype=float)
+                state["bridge"] = None
+            state["pivot"] = pivot
+            state["twist_axis"] = twist_axis
+            self.viewer.drag_pivot_3d = (float(pivot[0]), float(pivot[1]), float(pivot[2]))
+            if state["bridge"] is not None:
+                a_p, s_p = state["anchor_xyz"], state["start_xyz"]
+                self.viewer.drag_axis_3d = (
+                    (float(a_p[0]), float(a_p[1]), float(a_p[2])),
+                    (float(s_p[0]), float(s_p[1]), float(s_p[2])),
+                )
+        elif mode == "stretch":
+            if len(sel) == 2:
+                i, j = sel[0], sel[1]
+                vec = xyz[j] - xyz[i]
+                d0 = float(np.linalg.norm(vec))
+                u = vec / d0 if d0 > 1e-9 else np.asarray(cam_right, dtype=float)
+                m_map = {"Fragment 2": "fragment_j", "Atom 2": "atom_j", "Both": "both"}
+                state.update({
+                    "stretch_kind": "bond",
+                    "i": i,
+                    "j": j,
+                    "d0": d0,
+                    "u": u,
+                    "ic_mode": m_map.get(self.v_ic_mode.get(), "fragment_j"),
+                    "anchor_xyz": xyz[i].copy(),
+                })
+            else:
+                bridges = eng.find_bridge_bonds(base_bonds, set(sel))
+                if len(bridges) == 1:
+                    anchor, start = bridges[0]
+                    vec = xyz[start] - xyz[anchor]
+                    d0 = float(np.linalg.norm(vec))
+                    u = vec / d0 if d0 > 1e-9 else np.asarray(cam_right, dtype=float)
+                    state.update({
+                        "stretch_kind": "group_bridge",
+                        "i": anchor,
+                        "j": start,
+                        "d0": d0,
+                        "u": u,
+                        "anchor_xyz": xyz[anchor].copy(),
+                    })
+                elif len(sel) < len(base_atoms):
+                    sel_set = set(sel)
+                    other = [k for k in range(len(base_atoms)) if k not in sel_set]
+                    c_sel = xyz[sel].mean(axis=0)
+                    c_oth = xyz[other].mean(axis=0)
+                    vec = c_sel - c_oth
+                    d0 = float(np.linalg.norm(vec))
+                    u = vec / d0 if d0 > 1e-9 else np.asarray(cam_right, dtype=float)
+                    state.update({
+                        "stretch_kind": "group_inter",
+                        "d0": d0,
+                        "u": u,
+                        "c_oth": c_oth.copy(),
+                        "c_sel": c_sel.copy(),
+                    })
+                else:
+                    self._drag_state = None
+                    self.v_feedback.set("Select a subgroup (not all atoms) to stretch against the rest.")
+                    return
+
+        self._push_undo()
+        self._drag_state = state
+
+    def _on_viewer_drag_update(self, mode: str, info: dict):
+        st = self._drag_state
+        if not st:
+            return
+        dx = float(info.get("dx", 0.0))
+        dy = float(info.get("dy", 0.0))
+        shift = bool(info.get("shift", False))
+        base = st["base_atoms"]
+        sel = st["sel"]
+        cam_r = st["cam_right"]
+        cam_u = st["cam_up"]
+        cam_f = st["cam_fwd"]
+        app = st["ang_per_px"]
+
+        if mode == "move":
+            if shift:
+                delta = -dy * app * cam_f
+                self.viewer.drag_hud_text = f"Move depth: {float(np.dot(delta, cam_f)):+.3f} Å"
+            else:
+                delta = (dx * cam_r - dy * cam_u) * app
+                self.viewer.drag_hud_text = f"Move: {float(np.linalg.norm(delta)):.3f} Å"
+            new_atoms = eng.translate_atoms(base, sel, float(delta[0]), float(delta[1]), float(delta[2]))
+        elif mode == "rotate_group":
+            pivot = st["pivot"]
+            if shift:
+                ang = (dx if st["bridge"] is not None else -dx) * 0.015
+                new_atoms = eng.rotate_atoms_around_axis(base, sel, pivot, st["twist_axis"], ang)
+                lbl = "Twist bond" if st["bridge"] is not None else "Spin group"
+                self.viewer.drag_hud_text = f"{lbl}: {math.degrees(ang):+.1f}°"
+            else:
+                ay = dx * 0.013
+                ax = dy * 0.013
+                tmp = eng.rotate_atoms_around_axis(base, sel, pivot, cam_u, ay)
+                new_atoms = eng.rotate_atoms_around_axis(tmp, sel, pivot, cam_r, ax)
+                self.viewer.drag_hud_text = f"Rotate: yaw {math.degrees(ay):+.1f}°  pitch {math.degrees(ax):+.1f}°"
+        elif mode == "stretch":
+            u = st["u"]
+            ux = float(np.dot(u, cam_r))
+            uy = -float(np.dot(u, cam_u))
+            ul = math.hypot(ux, uy)
+            d_px = (dx * ux + dy * uy) / ul if ul >= 0.20 else dx
+            d0 = st["d0"]
+            new_d = max(0.35, d0 + d_px * app)
+            delta_ang = new_d - d0
+            kind = st["stretch_kind"]
+            if kind == "bond":
+                new_atoms = eng.set_bond_length(base, st["base_bonds"], st["i"], st["j"], new_d, mode=st["ic_mode"])
+                p1 = new_atoms[st["i"]][1:4]
+                p2 = new_atoms[st["j"]][1:4]
+                self.viewer.drag_axis_3d = (p1, p2)
+                self.viewer.drag_hud_text = f"Bond: {new_d:.3f} Å ({delta_ang:+.3f} Å)"
+            elif kind == "group_bridge":
+                shift_v = u * delta_ang
+                new_atoms = eng.translate_atoms(base, sel, float(shift_v[0]), float(shift_v[1]), float(shift_v[2]))
+                p1 = new_atoms[st["i"]][1:4]
+                p2 = new_atoms[st["j"]][1:4]
+                self.viewer.drag_axis_3d = (p1, p2)
+                self.viewer.drag_hud_text = f"Bridge: {new_d:.3f} Å ({delta_ang:+.3f} Å)"
+            else:
+                shift_v = u * delta_ang
+                new_atoms = eng.translate_atoms(base, sel, float(shift_v[0]), float(shift_v[1]), float(shift_v[2]))
+                c_o = st["c_oth"]
+                c_s = st["c_sel"] + shift_v
+                self.viewer.drag_axis_3d = ((float(c_o[0]), float(c_o[1]), float(c_o[2])), (float(c_s[0]), float(c_s[1]), float(c_s[2])))
+                self.viewer.drag_hud_text = f"Group sep: {new_d:.3f} Å ({delta_ang:+.3f} Å)"
+        else:
+            return
+
+        self.atoms = new_atoms
+        self.dirty = True
+        self.viewer.rows = list(new_atoms)
+        self.viewer._prepare_geometry()
+        self._update_ghost_coords()
+        self.viewer.request_draw(force=False)
+
+    def _on_viewer_drag_end(self, _mode: str):
+        had_drag = self._drag_state is not None
+        self._drag_state = None
+        self.viewer.drag_hud_text = ""
+        self.viewer.drag_pivot_3d = None
+        self.viewer.drag_axis_3d = None
+        if had_drag:
+            self._refresh_all(update_text=True, update_pg=True)
+        else:
+            self.viewer.request_draw(force=True)
 
     def action_delete_selected(self):
         sel = set(self._ordered_selection())
@@ -1206,12 +1656,17 @@ class MoleculeEditorModule(BaseModule):
         self._set_atoms(new_a, feedback=f"Deleted {len(sel)} atom(s).")
 
     def action_add_hydrogens(self):
+        if not self.atoms:
+            self.v_feedback.set("Add or load an atom first.")
+            return
         sel = self._ordered_selection() or None
         before = len(self.atoms)
         new_a = eng.add_hydrogens(self.atoms, self.bonds, self.bond_order, target_indices=sel)
         self._set_atoms(new_a, feedback=f"Added {len(new_a) - before} hydrogen(s).")
 
     def action_remove_hydrogens(self):
+        if not self.atoms:
+            return
         sel = self._ordered_selection() or None
         before = len(self.atoms)
         new_a = eng.remove_hydrogens(self.atoms, self.bonds, target_indices=sel)
@@ -1354,6 +1809,8 @@ class MoleculeEditorModule(BaseModule):
         self._set_atoms(new_a, reset_custom_bonds=False, feedback=f"Inverted stereocenter at atom {sel[0] + 1}.")
 
     def action_translate(self):
+        if not self.atoms:
+            return
         try:
             dx, dy, dz = float(self.v_dx.get()), float(self.v_dy.get()), float(self.v_dz.get())
         except ValueError:
@@ -1363,6 +1820,8 @@ class MoleculeEditorModule(BaseModule):
         self._set_atoms(eng.translate_atoms(self.atoms, sel, dx, dy, dz), reset_custom_bonds=False, feedback=f"Shifted by ({dx}, {dy}, {dz}) Å.")
 
     def action_rotate(self):
+        if not self.atoms:
+            return
         try:
             deg = float(self.v_rot_deg.get())
         except ValueError:
@@ -1961,7 +2420,12 @@ class MoleculeEditorModule(BaseModule):
         self._sketch_hover_node = None
         self._sketch_hover_bond = None
         self._draw_sketch_canvas()
-        self.v_feedback.set("Cleared 2D canvas.")
+        if getattr(self, "v_auto_sync_3d", None) is not None and self.v_auto_sync_3d.get() and self.atoms:
+            self.viewer.selected.clear()
+            self.viewer.selected_order.clear()
+            self._set_atoms([], push_undo=True, feedback="Cleared 2D & 3D canvases (Ctrl+Z to undo).")
+        else:
+            self.v_feedback.set("Cleared 2D canvas.")
 
     def _on_sketch_changed(self, msg: str = ""):
         self._draw_sketch_canvas()

@@ -15,6 +15,10 @@ class AutoChemyViewer:
         max_selection=None,
         on_selection_change=None,
         on_atom_double_click=None,
+        enable_editor_modes=False,
+        on_interactive_drag_start=None,
+        on_interactive_drag_update=None,
+        on_interactive_drag_end=None,
         show_publication_actions=True,
         source_title="",
         source_path="",
@@ -24,6 +28,11 @@ class AutoChemyViewer:
         self.max_selection = max_selection
         self.on_selection_change = on_selection_change
         self.on_atom_double_click = on_atom_double_click
+        self.enable_editor_modes = bool(enable_editor_modes)
+        self.interaction_mode = "orbit"  # orbit, box_select, move, rotate_group, stretch
+        self.on_interactive_drag_start = on_interactive_drag_start
+        self.on_interactive_drag_update = on_interactive_drag_update
+        self.on_interactive_drag_end = on_interactive_drag_end
         self.show_publication_actions = bool(show_publication_actions)
         self.source_title = str(source_title or "")
         self.source_path = str(source_path or "")
@@ -31,6 +40,16 @@ class AutoChemyViewer:
         self.selected_order = []
         self.last = {}
         self.view = {"yaw": 0.35, "pitch": 0.25, "zoom": 1.0, "last": None}
+        self._center = (0.0, 0.0, 0.0)
+        self._frame_lock = None
+        self._drag_kind = None
+        self._marquee_start = None
+        self._marquee_cur = None
+        self._marquee_shift = False
+        self._edit_press = None
+        self._edit_started = False
+        self._press = (0, 0)
+        self._moved = False
         self._img_ref = None
         self._draw_state = {"scheduled": False, "last_ms": 0.0}
 
@@ -55,6 +74,10 @@ class AutoChemyViewer:
         self.ghost_norm = []         # Optional normalized coords matching self.norm frame
         self.ghost_bonds = []        # Optional list of (i, j)
         self.ghost_color = "#06b6d4"
+        self.empty_hint = ""
+        self.drag_hud_text = ""
+        self.drag_pivot_3d = None    # Optional (x, y, z) in Angstrom
+        self.drag_axis_3d = None     # Optional ((x1, y1, z1), (x2, y2, z2)) in Angstrom
 
         self.btn_frame = tk.Frame(self.canvas, bg=bg)
         self.btn_frame.place(relx=1.0, rely=0.0, anchor="ne", x=-8, y=8)
@@ -111,12 +134,18 @@ class AutoChemyViewer:
 
     def _prepare_geometry(self):
         self.coords = [(float(x), float(y), float(z)) for _, x, y, z in self.rows]
-        cx = sum(p[0] for p in self.coords) / max(1, len(self.coords))
-        cy = sum(p[1] for p in self.coords) / max(1, len(self.coords))
-        cz = sum(p[2] for p in self.coords) / max(1, len(self.coords))
-        norm = [(x - cx, y - cy, z - cz) for x, y, z in self.coords]
-        max_r = max((x * x + y * y + z * z) ** 0.5 for x, y, z in norm) if norm else 1.0
-        max_r = max(1.0e-9, max_r)
+        if self._frame_lock is not None:
+            cx, cy, cz, max_r = self._frame_lock
+            max_r = max(1.0e-9, float(max_r))
+            norm = [(x - cx, y - cy, z - cz) for x, y, z in self.coords]
+        else:
+            cx = sum(p[0] for p in self.coords) / max(1, len(self.coords))
+            cy = sum(p[1] for p in self.coords) / max(1, len(self.coords))
+            cz = sum(p[2] for p in self.coords) / max(1, len(self.coords))
+            norm = [(x - cx, y - cy, z - cz) for x, y, z in self.coords]
+            max_r = max((x * x + y * y + z * z) ** 0.5 for x, y, z in norm) if norm else 1.0
+            max_r = max(1.0e-9, max_r)
+        self._center = (cx, cy, cz)
         self.norm = [(x / max_r, y / max_r, z / max_r) for x, y, z in norm]
 
         self.extent = max_r
@@ -239,6 +268,94 @@ class AutoChemyViewer:
         self.view["zoom"] = 1.0
         self.request_draw(force=True)
 
+    def lock_frame(self):
+        cx, cy, cz = self._center
+        self._frame_lock = (float(cx), float(cy), float(cz), max(1.0e-9, float(self.extent)))
+
+    def unlock_frame(self):
+        self._frame_lock = None
+
+    def camera_basis(self):
+        """Return orthonormal (cam_right, cam_up, cam_fwd) basis matching ``_project``."""
+        yaw = float(self.view.get("yaw", 0.35))
+        pitch = float(self.view.get("pitch", 0.25))
+        cyaw, syaw = math.cos(yaw), math.sin(yaw)
+        cp, sp = math.cos(pitch), math.sin(pitch)
+        cam_right = (cyaw, 0.0, syaw)
+        cam_up = (sp * syaw, cp, -sp * cyaw)
+        cam_fwd = (-cp * syaw, sp, cp * cyaw)
+        return cam_right, cam_up, cam_fwd
+
+    def angstroms_per_pixel(self) -> float:
+        return float(self.extent) / max(1.0e-6, float(self.project_scale))
+
+    def set_interaction_mode(self, mode: str):
+        valid = ("orbit", "box_select", "move", "rotate_group", "stretch")
+        if mode not in valid:
+            return
+        self.interaction_mode = mode
+        cursor_map = {
+            "orbit": "",
+            "box_select": "crosshair",
+            "move": "fleur",
+            "rotate_group": "exchange",
+            "stretch": "sb_h_double_arrow",
+        }
+        try:
+            self.canvas.configure(cursor=cursor_map.get(mode, ""))
+        except tk.TclError:
+            pass
+        self.request_draw(force=True)
+
+    def hit_test_bond(self, x, y, max_dist: float = 10.0):
+        best_e = None
+        best_d = float(max_dist)
+        for i, j in self.bonds:
+            if i not in self.last or j not in self.last:
+                continue
+            x1, y1, _ = self.last[i]
+            x2, y2, _ = self.last[j]
+            vx, vy = x2 - x1, y2 - y1
+            l2 = vx * vx + vy * vy
+            if l2 < 1e-6:
+                continue
+            t = max(0.0, min(1.0, ((x - x1) * vx + (y - y1) * vy) / l2))
+            px, py = x1 + t * vx, y1 + t * vy
+            d = math.hypot(x - px, y - py)
+            if d < best_d:
+                best_d = d
+                best_e = (i, j)
+        return best_e
+
+    def _atoms_in_rect(self, x0, y0, x1, y1):
+        lx, rx = min(x0, x1), max(x0, x1)
+        ty, by = min(y0, y1), max(y0, y1)
+        return sorted(
+            i for i, (sx, sy, _z) in self.last.items()
+            if lx <= sx <= rx and ty <= sy <= by
+        )
+
+    def _draw_marquee_overlay(self):
+        self.canvas.delete("marquee")
+        if self._marquee_start is None or self._marquee_cur is None:
+            return
+        x0, y0 = self._marquee_start
+        x1, y1 = self._marquee_cur
+        col = "#06b6d4" if self.is_dark else "#0284c7"
+        self.canvas.create_rectangle(
+            x0, y0, x1, y1,
+            outline=col, width=1.6, dash=(4, 3), tags="marquee",
+        )
+        for i in self._atoms_in_rect(x0, y0, x1, y1):
+            if i not in self.last:
+                continue
+            sx, sy, _ = self.last[i]
+            r = self.hit_radius.get(i, 10) + 4
+            self.canvas.create_oval(
+                sx - r, sy - r, sx + r, sy + r,
+                outline=col, width=2.0, tags="marquee",
+            )
+
     def export_scene_payload(self) -> dict:
         """Return geometry, bonds, exact ACV camera orientation, and selection."""
         return {
@@ -349,42 +466,182 @@ class AutoChemyViewer:
                     return
                 self.selected.add(best_i)
                 self.selected_order = [i for i in self.selected_order if i != best_i] + [best_i]
-                if len(self.selected_order) > 4:
+                if not self.enable_editor_modes and len(self.selected_order) > 4:
                     self.selected_order = self.selected_order[-4:]
         self._emit_selection()
         self.request_draw(force=True)
 
     def _on_press(self, ev):
-        self.view["last"] = (ev.x, ev.y)
         self._press = (ev.x, ev.y)
         self._moved = False
+        if not self.enable_editor_modes:
+            self.view["last"] = (ev.x, ev.y)
+            self._drag_kind = "orbit"
+            return
+        btn = int(getattr(ev, "num", 1) or 1)
+        shift = bool(getattr(ev, "state", 0) & 0x0001)
+        if btn == 3:
+            self._drag_kind = "marquee"
+            self._marquee_start = (ev.x, ev.y)
+            self._marquee_cur = (ev.x, ev.y)
+            self._marquee_shift = shift
+            self.view["last"] = None
+            return
+        if btn == 2:
+            self._drag_kind = "orbit"
+            self.view["last"] = (ev.x, ev.y)
+            return
+        # Left button (btn == 1)
+        if self.interaction_mode == "box_select":
+            self._drag_kind = "marquee"
+            self._marquee_start = (ev.x, ev.y)
+            self._marquee_cur = (ev.x, ev.y)
+            self._marquee_shift = shift
+            self.view["last"] = None
+        elif self.interaction_mode in ("move", "rotate_group", "stretch"):
+            self._drag_kind = "edit"
+            self._edit_press = (ev.x, ev.y, shift)
+            self._edit_started = False
+            self.view["last"] = None
+        else:
+            self._drag_kind = "orbit"
+            self.view["last"] = (ev.x, ev.y)
 
     def _on_drag(self, ev):
+        if not self.enable_editor_modes:
+            if not self.view["last"]:
+                return
+            lx, ly = self.view["last"]
+            if not self._moved and abs(ev.x - lx) + abs(ev.y - ly) < 4:
+                return
+            self._moved = True
+            dx = (ev.x - lx) * 0.013
+            dy = (ev.y - ly) * 0.013
+            self.view["pitch"] += dy
+            p = self.view["pitch"] % (2 * math.pi)
+            if math.pi / 2 < p < 3 * math.pi / 2:
+                self.view["yaw"] -= dx
+            else:
+                self.view["yaw"] += dx
+            self.view["last"] = (ev.x, ev.y)
+            self.request_draw(force=False)
+            return
+
+        kind = self._drag_kind
+        if kind == "marquee":
+            if self._marquee_start is None:
+                return
+            if not self._moved and abs(ev.x - self._press[0]) + abs(ev.y - self._press[1]) < 4:
+                return
+            self._moved = True
+            self._marquee_cur = (ev.x, ev.y)
+            self._draw_marquee_overlay()
+            return
+
+        if kind == "edit":
+            if self._edit_press is None:
+                return
+            x0, y0, shift0 = self._edit_press
+            if not self._moved and abs(ev.x - x0) + abs(ev.y - y0) < 4:
+                return
+            self._moved = True
+            if not self._edit_started:
+                self._edit_started = True
+                self.lock_frame()
+                if callable(self.on_interactive_drag_start):
+                    self.on_interactive_drag_start(
+                        self.interaction_mode,
+                        {
+                            "x": x0,
+                            "y": y0,
+                            "shift": shift0,
+                            "hit_atom": self._hit_test_atom(x0, y0),
+                            "hit_bond": self.hit_test_bond(x0, y0),
+                        },
+                    )
+            if callable(self.on_interactive_drag_update):
+                self.on_interactive_drag_update(
+                    self.interaction_mode,
+                    {
+                        "dx": ev.x - x0,
+                        "dy": ev.y - y0,
+                        "x": ev.x,
+                        "y": ev.y,
+                        "shift": bool(getattr(ev, "state", 0) & 0x0001),
+                    },
+                )
+            return
+
+        # orbit
         if not self.view["last"]:
             return
         lx, ly = self.view["last"]
-        if not self._moved and abs(ev.x-lx)+abs(ev.y-ly)<4:
+        if not self._moved and abs(ev.x - lx) + abs(ev.y - ly) < 4:
             return
         self._moved = True
-        
         dx = (ev.x - lx) * 0.013
         dy = (ev.y - ly) * 0.013
         self.view["pitch"] += dy
-        
-        # Adjust yaw direction if upside down
         p = self.view["pitch"] % (2 * math.pi)
         if math.pi / 2 < p < 3 * math.pi / 2:
             self.view["yaw"] -= dx
         else:
             self.view["yaw"] += dx
-
         self.view["last"] = (ev.x, ev.y)
         self.request_draw(force=False)
 
     def _on_release(self, _ev):
+        if not self.enable_editor_modes:
+            pressed = self.view["last"] is not None
+            self.view["last"] = None
+            self._drag_kind = None
+            if pressed and _ev.num == 1 and not self._moved and abs(_ev.x - self._press[0]) + abs(_ev.y - self._press[1]) < 4:
+                self._on_click(_ev)
+            else:
+                self.request_draw(force=True)
+            return
+
+        kind = self._drag_kind
+        self._drag_kind = None
+        btn = int(getattr(_ev, "num", 1) or 1)
+        if kind == "marquee":
+            self.canvas.delete("marquee")
+            ms = self._marquee_start
+            self._marquee_start = None
+            self._marquee_cur = None
+            if self._moved and ms is not None:
+                hits = self._atoms_in_rect(ms[0], ms[1], _ev.x, _ev.y)
+                if self._marquee_shift:
+                    for i in hits:
+                        if i not in self.selected:
+                            self.selected.add(i)
+                            self.selected_order.append(i)
+                else:
+                    self.selected = set(hits)
+                    self.selected_order = list(hits)
+                self._emit_selection()
+                self.request_draw(force=True)
+            elif btn == 1 and not self._moved and abs(_ev.x - self._press[0]) + abs(_ev.y - self._press[1]) < 4:
+                self._on_click(_ev)
+            return
+
+        if kind == "edit":
+            started = self._edit_started
+            self._edit_started = False
+            self._edit_press = None
+            if started:
+                try:
+                    self.unlock_frame()
+                finally:
+                    if callable(self.on_interactive_drag_end):
+                        self.on_interactive_drag_end(self.interaction_mode)
+            elif btn == 1 and not self._moved and abs(_ev.x - self._press[0]) + abs(_ev.y - self._press[1]) < 4:
+                self._on_click(_ev)
+            return
+
         pressed = self.view["last"] is not None
         self.view["last"] = None
-        if pressed and _ev.num==1 and not self._moved and abs(_ev.x-self._press[0])+abs(_ev.y-self._press[1])<4:
+        if pressed and btn == 1 and not self._moved and abs(_ev.x - self._press[0]) + abs(_ev.y - self._press[1]) < 4:
             self._on_click(_ev)
         else:
             self.request_draw(force=True)
@@ -410,6 +667,14 @@ class AutoChemyViewer:
         self.hit_radius = {}
         if min(w,h)<3 or not self.norm:
             self._img_ref = None
+            if not self.norm and self.empty_hint and w >= 100 and h >= 60:
+                self.canvas.create_text(
+                    w * 0.5, h * 0.5,
+                    text=self.empty_hint,
+                    fill=self.hint,
+                    justify="center",
+                    font=("TkDefaultFont", 10),
+                )
             return
         zoom = self.view["zoom"]
         sc = min(w,h)*.395*zoom
@@ -476,6 +741,43 @@ class AutoChemyViewer:
             x,y,_ = self.last[i]
             r = self.hit_radius[i]+3
             self.canvas.create_oval(x-r,y-r,x+r,y+r,outline="#16cbb4" if self.is_dark else "#00897e",width=2)
+        if self.drag_axis_3d is not None:
+            cx, cy, cz = self._center
+            ex_r = max(1e-9, self.extent)
+            p_a, p_b = self.drag_axis_3d
+            ax1, ay1, _ = self._project(((p_a[0] - cx) / ex_r, (p_a[1] - cy) / ex_r, (p_a[2] - cz) / ex_r))
+            ax2, ay2, _ = self._project(((p_b[0] - cx) / ex_r, (p_b[1] - cy) / ex_r, (p_b[2] - cz) / ex_r))
+            self.canvas.create_line(
+                w * 0.5 + ax1 * sc, h * 0.5 - ay1 * sc,
+                w * 0.5 + ax2 * sc, h * 0.5 - ay2 * sc,
+                fill="#f59e0b" if self.is_dark else "#d97706",
+                width=2.2, dash=(5, 3),
+            )
+        if self.drag_pivot_3d is not None:
+            cx, cy, cz = self._center
+            ex_r = max(1e-9, self.extent)
+            pv = self.drag_pivot_3d
+            px, py, _ = self._project(((pv[0] - cx) / ex_r, (pv[1] - cy) / ex_r, (pv[2] - cz) / ex_r))
+            spx, spy = w * 0.5 + px * sc, h * 0.5 - py * sc
+            pcol = "#f59e0b" if self.is_dark else "#d97706"
+            self.canvas.create_oval(spx - 6, spy - 6, spx + 6, spy + 6, outline=pcol, width=2)
+            self.canvas.create_line(spx - 9, spy, spx + 9, spy, fill=pcol, width=1.5)
+            self.canvas.create_line(spx, spy - 9, spx, spy + 9, fill=pcol, width=1.5)
+        if self.drag_hud_text:
+            hud_bg = "#1e293b" if self.is_dark else "#f1f5f9"
+            hud_fg = "#f8fafc" if self.is_dark else "#0f172a"
+            hud_edge = "#06b6d4" if self.is_dark else "#0284c7"
+            tid = self.canvas.create_text(
+                16, 56, anchor="w", text=self.drag_hud_text,
+                fill=hud_fg, font=("TkDefaultFont", 8, "bold"),
+            )
+            bb = self.canvas.bbox(tid)
+            if bb:
+                rect_id = self.canvas.create_rectangle(
+                    bb[0] - 6, bb[1] - 3, bb[2] + 6, bb[3] + 3,
+                    fill=hud_bg, outline=hud_edge, width=1.2,
+                )
+                self.canvas.tag_lower(rect_id, tid)
         if getattr(self, "show_vectors", False) and self.vectors and len(self.vectors) == len(self.norm):
             vscale = float(getattr(self, "vector_scale", 1.0)) / max(1e-9, self.extent)
             vcol = getattr(self, "vector_color", "#f97316")
@@ -493,8 +795,19 @@ class AutoChemyViewer:
                         fill=vcol, width=2.2, arrow=tk.LAST, arrowshape=(8, 10, 4),
                     )
         if w>=345 and h>=170:
+            if self.enable_editor_modes:
+                hints = {
+                    "orbit": "Mode: Orbit  ·  Left-drag: rotate  ·  Right-drag: box-select  ·  Scroll: zoom  ·  Click: select",
+                    "box_select": "Mode: Box Select  ·  Drag: box-select (Shift adds)  ·  Middle-drag: orbit  ·  Scroll: zoom",
+                    "move": "Mode: Move Group  ·  Left-drag: move  ·  Shift+drag: depth  ·  Right-drag: box-select",
+                    "rotate_group": "Mode: Rotate Group  ·  Left-drag: rotate  ·  Shift+drag: twist bond  ·  Right-drag: box-select",
+                    "stretch": "Mode: Stretch Bond  ·  Left-drag: stretch/compress bond or group  ·  Right-drag: box-select",
+                }
+                hint_txt = hints.get(self.interaction_mode, hints["orbit"])
+            else:
+                hint_txt = "Drag to rotate   ·   Scroll to zoom   ·   Click to select"
             self.canvas.create_text(10,h-10,anchor="sw",fill=self.hint,
-                                    font=("TkDefaultFont",8),text="Drag to rotate   ·   Scroll to zoom   ·   Click to select")
+                                    font=("TkDefaultFont",8),text=hint_txt)
 
         if getattr(self, "show_labels", False) or getattr(self, "show_numbers", False):
             for _z, i in depth:
@@ -561,3 +874,5 @@ class AutoChemyViewer:
                 y = dot(m1, n2)
                 dih = math.degrees(math.atan2(y, x))
                 self.canvas.create_text(8, 28, anchor="nw", fill=self.hint,  text=f"Dihedral: {dih:.2f}°")
+        elif len(self.selected_order) > 4:
+            self.canvas.create_text(8, 28, anchor="nw", fill=self.hint, text=f"Selected: {len(self.selected)} atoms")

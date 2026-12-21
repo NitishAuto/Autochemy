@@ -530,6 +530,49 @@ def downstream_fragment(n_atoms: int, bonds: Sequence[BondEdge], anchor: int, st
     return visited, False
 
 
+def connected_component(n_atoms: int, bonds: Sequence[BondEdge], seeds: Sequence[int]) -> Set[int]:
+    """Return all atom indices reachable via bonds from any valid seed atom."""
+    valid = [int(s) for s in seeds if 0 <= int(s) < n_atoms]
+    if not valid:
+        return set()
+    adj = build_adjacency(n_atoms, bonds)
+    visited: Set[int] = set(valid)
+    q = deque(valid)
+    while q:
+        u = q.popleft()
+        for v in adj[u]:
+            if v not in visited:
+                visited.add(v)
+                q.append(v)
+    return visited
+
+
+def expand_selection(n_atoms: int, bonds: Sequence[BondEdge], selected: Sequence[int]) -> Set[int]:
+    """Return valid selected atom indices union all directly bonded (1-hop) neighbors."""
+    out: Set[int] = {int(i) for i in selected if 0 <= int(i) < n_atoms}
+    if not out:
+        return out
+    adj = build_adjacency(n_atoms, bonds)
+    neighbors: Set[int] = set()
+    for u in out:
+        neighbors.update(adj[u])
+    out.update(neighbors)
+    return out
+
+
+def find_bridge_bonds(bonds: Sequence[BondEdge], selected: Set[int]) -> List[Tuple[int, int]]:
+    """Return ``[(outside_idx, inside_idx), ...]`` for bonds crossing the selection boundary."""
+    bridges: List[Tuple[int, int]] = []
+    for i, j in bonds:
+        i_in = i in selected
+        j_in = j in selected
+        if i_in and not j_in:
+            bridges.append((j, i))
+        elif j_in and not i_in:
+            bridges.append((i, j))
+    return bridges
+
+
 def detect_clashes(
     atoms: Sequence[AtomRow],
     bonds: Sequence[BondEdge],
@@ -1195,6 +1238,26 @@ def rotate_atoms(atoms: Sequence[AtomRow], indices: Sequence[int], axis_name: st
         axis_name.lower(), np.array([0.0, 0.0, 1.0])
     )
     xyz[idxs] = _rodrigues(xyz[idxs], origin, axis, math.radians(angle_deg))
+    return atoms_from_array([a[0] for a in atoms], xyz)
+
+
+def rotate_atoms_around_axis(
+    atoms: Sequence[AtomRow],
+    indices: Sequence[int],
+    origin: Sequence[float],
+    axis: Sequence[float],
+    angle_rad: float,
+) -> List[AtomRow]:
+    """Rotate selected atom indices around an arbitrary 3D origin and axis (radians)."""
+    idxs = [int(i) for i in indices if 0 <= int(i) < len(atoms)]
+    if not idxs:
+        return list(atoms)
+    ax = np.asarray(axis, dtype=float)
+    if float(np.linalg.norm(ax)) < 1e-12 or abs(float(angle_rad)) < 1e-12:
+        return list(atoms)
+    orig = np.asarray(origin, dtype=float)
+    xyz = coords_array(atoms)
+    xyz[idxs] = _rodrigues(xyz[idxs], orig, ax, float(angle_rad))
     return atoms_from_array([a[0] for a in atoms], xyz)
 
 
