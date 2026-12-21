@@ -14,6 +14,7 @@ class AutoChemyViewer:
         is_dark=False,
         max_selection=None,
         on_selection_change=None,
+        on_atom_double_click=None,
         show_publication_actions=True,
         source_title="",
         source_path="",
@@ -22,6 +23,7 @@ class AutoChemyViewer:
         self.is_dark = bool(is_dark)
         self.max_selection = max_selection
         self.on_selection_change = on_selection_change
+        self.on_atom_double_click = on_atom_double_click
         self.show_publication_actions = bool(show_publication_actions)
         self.source_title = str(source_title or "")
         self.source_path = str(source_path or "")
@@ -197,6 +199,7 @@ class AutoChemyViewer:
         self.canvas.bind("<ButtonPress-1>", self._on_press, add="+")
         self.canvas.bind("<B1-Motion>", self._on_drag)
         self.canvas.bind("<ButtonRelease-1>", self._on_release, add="+")
+        self.canvas.bind("<Double-Button-1>", self._on_double_click)
         self.canvas.bind("<Double-Button-3>",lambda _:self.reset_view())
         self.canvas.bind("<MouseWheel>", self._on_wheel)
         self.canvas.bind("<Button-4>", self._on_wheel)
@@ -303,18 +306,37 @@ class AutoChemyViewer:
             except Exception:
                 pass
 
-    def _on_click(self, ev):
+    def _hit_test_atom(self, x, y):
         best_i, best_d = None, float('inf')
         front = -float('inf')
-        for i,(sx,sy,z) in self.last.items():
-            d2 = (sx-ev.x)**2 + (sy-ev.y)**2
-            r = self.hit_radius.get(i,10)
-            if d2<=r*r:
-                surface = z*self.project_scale+(r*r-d2)**.5
-                if surface>front:
-                    best_i,best_d,front = i,d2,surface
-            elif front==-float('inf') and d2<best_d and d2<=max(10,r+2)**2:
-                best_i,best_d = i,d2
+        for i, (sx, sy, z) in self.last.items():
+            d2 = (sx - x) ** 2 + (sy - y) ** 2
+            r = self.hit_radius.get(i, 10)
+            if d2 <= r * r:
+                surface = z * self.project_scale + (r * r - d2) ** .5
+                if surface > front:
+                    best_i, best_d, front = i, d2, surface
+            elif front == -float('inf') and d2 < best_d and d2 <= max(10, r + 2) ** 2:
+                best_i, best_d = i, d2
+        return best_i
+
+    def _on_double_click(self, ev):
+        if not callable(self.on_atom_double_click):
+            return
+        idx = self._hit_test_atom(ev.x, ev.y)
+        if idx is not None:
+            self.selected.add(idx)
+            if idx not in self.selected_order:
+                self.selected_order.append(idx)
+            self._emit_selection()
+            self.request_draw(force=True)
+            try:
+                self.on_atom_double_click(idx, ev.x, ev.y)
+            except Exception:
+                pass
+
+    def _on_click(self, ev):
+        best_i = self._hit_test_atom(ev.x, ev.y)
         if best_i is None:
             self.selected.clear()
             self.selected_order = []

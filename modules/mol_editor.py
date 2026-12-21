@@ -10,6 +10,7 @@ TS guess interpolation, batch R-group generator, and live bidirectional text syn
 """
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 import posixpath
@@ -25,6 +26,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from modules import app_theme
 from modules import mol_editor_engine as eng
+from modules import mol_sketch_engine as ske
 from modules import ssh_key_manager as skm
 from modules.autochemy_viewer import AutoChemyViewer
 from modules.base_module import BaseModule
@@ -87,6 +89,17 @@ class MoleculeEditorModule(BaseModule):
         self._term_visible: bool = False
         self._ssh_host_map: Dict[str, skm.SSHHostEntry] = {}
 
+        # 2D Draw / ChemDraw sketch state
+        self.sketch: ske.Sketch2D = ske.Sketch2D()
+        self._sketch_scale: float = 34.0
+        self._sketch_center: Tuple[float, float] = (0.0, 0.0)
+        self._sketch_drag_start_id: Optional[int] = None
+        self._sketch_pen_pts: List[Tuple[float, float]] = []
+        self._sketch_hover_node: Optional[int] = None
+        self._sketch_hover_bond: Optional[Tuple[int, int]] = None
+        self._inline_3d_popup = None
+        self._inline_2d_popup = None
+
         # Theme context
         self.ctx = app_theme.build_context("light")
         self._xtb_busy: bool = False
@@ -126,6 +139,7 @@ class MoleculeEditorModule(BaseModule):
 
         ttk.Label(bar, text="Molecule Editor", font=("TkDefaultFont", 13, "bold")).pack(side="left", padx=(0, 10))
         ttk.Button(bar, text="Open…", command=self.open_file_dialog).pack(side="left", padx=2)
+        ttk.Button(bar, text="Paste ChemDraw", command=self.action_paste_chemdraw).pack(side="left", padx=2)
         self.btn_save = ttk.Button(bar, text="Save", command=self.save_current)
         self.btn_save.pack(side="left", padx=2)
         ttk.Button(bar, text="Save As…", command=self.save_as_dialog).pack(side="left", padx=2)
@@ -196,6 +210,7 @@ class MoleculeEditorModule(BaseModule):
         self.btn_term_toggle.pack(side="right", padx=2)
         ttk.Button(vbar, text="Reset View", command=lambda: self.viewer.reset_view()).pack(side="right", padx=2)
         ttk.Button(vbar, text="Center", command=self.action_center).pack(side="right", padx=2)
+        ttk.Button(vbar, text="Type Group (T)", command=self._open_inline_3d_for_selection).pack(side="right", padx=2)
 
         host = ttk.Frame(self.viewer_panel)
         host.grid(row=1, column=0, sticky="nsew")
@@ -204,6 +219,7 @@ class MoleculeEditorModule(BaseModule):
             [],
             max_selection=4,
             on_selection_change=self._on_viewer_selection,
+            on_atom_double_click=self._open_inline_3d_label_editor,
             show_publication_actions=True,
         )
         self.viewer.canvas.configure(width=460, height=340)
@@ -257,11 +273,76 @@ class MoleculeEditorModule(BaseModule):
         self.nb = ttk.Notebook(right)
         self.nb.grid(row=0, column=0, sticky="nsew")
 
+        self._build_tab_2d_draw()
         self._build_tab_edit()
         self._build_tab_symmetry()
         self._build_tab_compare()
         self._build_tab_rgroup()
         self._build_tab_live_text()
+
+    # ---- Tab 0: 2D Draw & ChemDraw ----
+    def _build_tab_2d_draw(self):
+        tab = ttk.Frame(self.nb, padding=6)
+        self.nb.add(tab, text="2D Draw & ChemDraw")
+        tab.columnconfigure(0, weight=1)
+        tab.rowconfigure(2, weight=1)
+
+        # Action strip
+        act = ttk.Frame(tab)
+        act.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        ttk.Button(act, text="3D → 2D", command=self.action_3d_to_2d).pack(side="left", padx=1)
+        ttk.Button(act, text="2D → 3D", command=self.action_2d_to_3d).pack(side="left", padx=1)
+        self.v_auto_sync_3d = tk.BooleanVar(value=True)
+        ttk.Checkbutton(act, text="Auto-sync 3D", variable=self.v_auto_sync_3d).pack(side="left", padx=4)
+        ttk.Button(act, text="Open .cdxml/.cdx…", command=self.open_file_dialog).pack(side="left", padx=1)
+        ttk.Button(act, text="Paste ChemDraw", command=self.action_paste_chemdraw).pack(side="left", padx=1)
+        ttk.Button(act, text="Export .cdxml…", command=self.action_export_cdxml).pack(side="right", padx=1)
+        ttk.Button(act, text="Clear", command=self.action_clear_2d).pack(side="right", padx=1)
+
+        # Tool palette
+        pal_row = ttk.Frame(tab)
+        pal_row.grid(row=1, column=0, sticky="ew", pady=(0, 4))
+        self.v_draw_tool = tk.StringVar(value="bond")
+        for key, label in (
+            ("bond", "Bond"),
+            ("pen", "Freehand Pen"),
+            ("benzene", "Benzene"),
+            ("ring6", "6-Ring"),
+            ("ring5", "5-Ring"),
+            ("ring3", "3-Ring"),
+            ("label", "Type Label"),
+            ("erase", "Cut / Erase"),
+        ):
+            ttk.Radiobutton(
+                pal_row,
+                text=label,
+                variable=self.v_draw_tool,
+                value=key,
+                style="Toolbutton",
+            ).pack(side="left", padx=1)
+
+        # Drawing canvas
+        cwrap = ttk.Frame(tab)
+        cwrap.grid(row=2, column=0, sticky="nsew")
+        cwrap.columnconfigure(0, weight=1)
+        cwrap.rowconfigure(0, weight=1)
+        self.sketch_canvas = tk.Canvas(cwrap, bg="#ffffff", highlightthickness=1, highlightbackground="#cbd5e1", height=280)
+        self.sketch_canvas.grid(row=0, column=0, sticky="nsew")
+        self.sketch_canvas.bind("<Configure>", lambda _e: self._draw_sketch_canvas())
+        self.sketch_canvas.bind("<ButtonPress-1>", self._on_sketch_press)
+        self.sketch_canvas.bind("<B1-Motion>", self._on_sketch_drag)
+        self.sketch_canvas.bind("<ButtonRelease-1>", self._on_sketch_release)
+        self.sketch_canvas.bind("<Motion>", self._on_sketch_motion)
+        self.sketch_canvas.bind("<Double-Button-1>", self._on_sketch_double_click)
+
+        # Hint strip
+        hint_row = ttk.Frame(tab)
+        hint_row.grid(row=3, column=0, sticky="ew", pady=(3, 0))
+        self.v_sketch_hint = tk.StringVar(
+            value="Bond: click/drag or click bond to cycle 1/2/3  ·  Ring: click bond to fuse  ·  Double-click vertex to type CH3, OMe, NO2, Ph, N…"
+        )
+        ttk.Label(hint_row, textvariable=self.v_sketch_hint, font=("TkDefaultFont", 8), wraplength=460).pack(side="left")
+        ttk.Button(hint_row, text="Fit", width=4, command=self._fit_sketch_view).pack(side="right")
 
     # ---- Tab 1: Edit & Build ----
     def _build_tab_edit(self):
@@ -580,6 +661,9 @@ class MoleculeEditorModule(BaseModule):
             ("<Control-z>", self._shortcut_undo),
             ("<Control-y>", self._shortcut_redo),
             ("<Control-Shift-Z>", self._shortcut_redo),
+            ("<Control-v>", self._shortcut_paste),
+            ("<Key-t>", self._shortcut_type_group),
+            ("<Key-T>", self._shortcut_type_group),
         ):
             try:
                 top.bind(seq, fn, add="+")
@@ -607,6 +691,14 @@ class MoleculeEditorModule(BaseModule):
     def _shortcut_redo(self, _ev=None):
         if self.is_active and not self._is_text_focus():
             self.redo()
+
+    def _shortcut_paste(self, _ev=None):
+        if self.is_active and not self._is_text_focus():
+            self.action_paste_chemdraw()
+
+    def _shortcut_type_group(self, _ev=None):
+        if self.is_active and not self._is_text_focus():
+            self._open_inline_3d_for_selection()
 
     def _snapshot(self):
         return (
@@ -911,9 +1003,10 @@ class MoleculeEditorModule(BaseModule):
     def open_file_dialog(self):
         path = filedialog.askopenfilename(
             parent=self.main_frame,
-            title="Open Molecular Structure (Local or SSH)",
+            title="Open Molecular Structure or ChemDraw File (Local or SSH)",
             filetypes=[
-                ("Quantum Chemistry", ("*.xyz", "coord", "*.inp", "*.out", "*.gjf", "*.com", "*.log", "*.mol", "*.sdf", "*.cif", "*.pdb")),
+                ("ChemDraw & Quantum Chemistry", ("*.cdxml", "*.cdx", "*.xyz", "coord", "*.inp", "*.out", "*.gjf", "*.com", "*.log", "*.mol", "*.sdf", "*.cif", "*.pdb")),
+                ("ChemDraw XML / CDX", ("*.cdxml", "*.cdx")),
                 ("XYZ", "*.xyz"),
                 ("TURBOMOLE coord", "*coord*"),
                 ("All files", "*.*"),
@@ -940,6 +1033,20 @@ class MoleculeEditorModule(BaseModule):
         self.viewer.selected.clear()
         self.viewer.selected_order.clear()
         self._set_atoms(frames[self.frame_idx][1], push_undo=True, feedback=f"Loaded {os.path.basename(path)} ({fmt})")
+        if fmt in ("cdxml", "cdx"):
+            try:
+                p_obj = Path(path)
+                sk = ske.parse_cdx(p_obj.read_bytes()) if fmt == "cdx" else ske.parse_cdxml(p_obj.read_text(encoding="utf-8", errors="replace"))
+                self.sketch = sk
+                self._fit_sketch_view()
+            except Exception:
+                pass
+        elif fmt == "mol":
+            try:
+                self.sketch = ske.parse_mol_to_sketch2d(Path(path).read_text(encoding="utf-8", errors="replace"))
+                self._fit_sketch_view()
+            except Exception:
+                pass
         self.dirty = False
         self._update_path_badge()
 
@@ -1673,6 +1780,9 @@ class MoleculeEditorModule(BaseModule):
                 b.configure(bg=btn_bg, fg=btn_fg, activebackground=edge, activeforeground=fg)
             self.live_text.configure(bg=bg, fg=fg, insertbackground=fg)
             self._rgroup_canvas.configure(bg=pal.get("bg_root", bg))
+            if hasattr(self, "sketch_canvas"):
+                self.sketch_canvas.configure(bg=bg, highlightbackground=edge)
+                self._draw_sketch_canvas()
             n_cl = len(self._clashes)
             self.clash_lbl.configure(
                 foreground=("#4ade80" if dark else "#15803d") if n_cl == 0 else ("#f87171" if dark else "#dc2626")
@@ -1698,6 +1808,457 @@ class MoleculeEditorModule(BaseModule):
                 self.load_path(p)
             except Exception:
                 pass
+
+    # ------------------------------------------------------------------
+    # Inline 3D Click-and-Type Group Editor (e.g. type "CH3", "OMe", "NO2")
+    # ------------------------------------------------------------------
+
+    def _dismiss_inline_3d_popup(self):
+        pop = self._inline_3d_popup
+        self._inline_3d_popup = None
+        if pop is not None:
+            try:
+                pop.destroy()
+            except tk.TclError:
+                pass
+
+    def _open_inline_3d_for_selection(self):
+        sel = self._ordered_selection()
+        if not sel:
+            self.v_feedback.set("Click an atom in 3D first (or double-click it directly) to type a group like CH3.")
+            return
+        idx = sel[-1]
+        sx, sy = None, None
+        if idx in self.viewer.last:
+            sx, sy, _ = self.viewer.last[idx]
+        self._open_inline_3d_label_editor(idx, sx, sy)
+
+    def _open_inline_3d_label_editor(self, atom_idx: int, sx=None, sy=None):
+        self._dismiss_inline_3d_popup()
+        if not (0 <= atom_idx < len(self.atoms)):
+            return
+        cw = max(120, self.viewer.canvas.winfo_width())
+        ch = max(120, self.viewer.canvas.winfo_height())
+        px = int(sx) if sx is not None else cw // 2
+        py = int(sy) if sy is not None else ch // 2
+        px = max(8, min(cw - 175, px + 8))
+        py = max(8, min(ch - 52, py - 14))
+
+        el = self.atoms[atom_idx][0]
+        frame = ttk.Frame(self.viewer.canvas, padding=(4, 3), relief="solid", borderwidth=1)
+        frame.place(x=px, y=py)
+        self._inline_3d_popup = frame
+
+        ttk.Label(frame, text=f"{el}{atom_idx + 1} →", font=("TkDefaultFont", 8, "bold")).pack(side="left", padx=(0, 3))
+        var = tk.StringVar(value="")
+        ent = ttk.Entry(frame, textvariable=var, width=10)
+        ent.pack(side="left")
+
+        def _commit(_ev=None):
+            txt = var.get().strip()
+            self._dismiss_inline_3d_popup()
+            if txt:
+                self._apply_inline_3d_label(atom_idx, txt)
+
+        ent.bind("<Return>", _commit)
+        ent.bind("<Escape>", lambda _e: self._dismiss_inline_3d_popup())
+        ent.bind("<FocusOut>", lambda _e: self.main_frame.after(120, self._dismiss_inline_3d_popup))
+        ent.focus_set()
+
+    def _apply_inline_3d_label(self, atom_idx: int, label_text: str) -> bool:
+        try:
+            new_a, msg = ske.apply_typed_label_to_3d(self.atoms, self.bonds, atom_idx, label_text)
+        except Exception as exc:
+            self.v_feedback.set(str(exc))
+            messagebox.showwarning("Type Group", str(exc), parent=self.main_frame)
+            return False
+        self.viewer.selected.clear()
+        self.viewer.selected_order.clear()
+        self._set_atoms(new_a, push_undo=True, feedback=msg)
+        return True
+
+    # ------------------------------------------------------------------
+    # ChemDraw Clipboard Paste & 2D Draw Canvas Actions
+    # ------------------------------------------------------------------
+
+    def action_paste_chemdraw(self):
+        try:
+            sk, info = ske.read_chemdraw_clipboard(self.main_frame.winfo_toplevel())
+        except Exception as exc:
+            messagebox.showerror("Paste ChemDraw", str(exc), parent=self.main_frame)
+            return
+        if sk is None:
+            self.v_feedback.set(info)
+            messagebox.showinfo("Paste ChemDraw", info, parent=self.main_frame)
+            return
+        self.sketch = sk
+        self._fit_sketch_view()
+        self.nb.select(0)
+        try:
+            atoms_3d = ske.sketch2d_to_3d(sk, add_h=True, relax=True, max_iter=100)
+            if atoms_3d:
+                self._set_atoms(atoms_3d, push_undo=True, feedback=f"Pasted {info} → {eng.formula_string(atoms_3d)}")
+        except Exception as exc:
+            self.v_feedback.set(f"Parsed {info}, 3D build failed: {exc}")
+
+    def action_export_cdxml(self):
+        if not self.sketch.nodes and self.atoms:
+            self.action_3d_to_2d()
+        if not self.sketch.nodes:
+            messagebox.showinfo("Export CDXML", "Draw or load a structure first.", parent=self.main_frame)
+            return
+        path = filedialog.asksaveasfilename(
+            parent=self.main_frame,
+            title="Export ChemDraw XML (.cdxml)",
+            defaultextension=".cdxml",
+            initialfile=f"{eng.formula_string(self.atoms) or 'structure'}.cdxml",
+            filetypes=[("ChemDraw XML", "*.cdxml"), ("All files", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            from modules import chemdraw_2d_engine as cd2
+            atoms_2d = []
+            id_to_i = {}
+            for idx, nd in enumerate(self.sketch.nodes):
+                id_to_i[nd.id] = idx
+                lbl = (nd.label or "C").strip()
+                atoms_2d.append(cd2.Atom2D(index=idx, symbol=lbl, x=nd.x, y=-nd.y, label=("" if lbl == "C" else lbl)))
+            bonds_2d = [
+                cd2.Bond2D(a=id_to_i[b.a], b=id_to_i[b.b], order=b.order)
+                for b in self.sketch.bonds
+                if b.a in id_to_i and b.b in id_to_i
+            ]
+            s2 = cd2.Structure2D(atoms=atoms_2d, bonds=bonds_2d, title=self.sketch.title or "AutoChemy")
+            xml_txt = cd2.export_structure_2d_cdxml(s2)
+            Path(path).write_text(xml_txt, encoding="utf-8")
+            self.v_feedback.set(f"Exported {os.path.basename(path)}")
+        except Exception as exc:
+            messagebox.showerror("Export CDXML", str(exc), parent=self.main_frame)
+
+    def action_3d_to_2d(self):
+        if not self.atoms:
+            return
+        self.sketch = ske.project_3d_to_sketch2d(self.atoms, self.bonds, self.bond_order)
+        self._fit_sketch_view()
+        self.v_feedback.set(f"Projected 3D → 2D ({len(self.sketch.nodes)} nodes, {len(self.sketch.bonds)} bonds).")
+
+    def action_2d_to_3d(self, *, max_iter: int = 100):
+        if not self.sketch.nodes:
+            self.v_feedback.set("Draw on the 2D canvas first.")
+            return
+        try:
+            atoms_3d = ske.sketch2d_to_3d(self.sketch, add_h=True, relax=True, max_iter=max_iter)
+        except Exception as exc:
+            messagebox.showerror("2D → 3D", str(exc), parent=self.main_frame)
+            return
+        if atoms_3d:
+            self._set_atoms(atoms_3d, push_undo=True, feedback=f"2D → 3D: {eng.formula_string(atoms_3d)} ({len(atoms_3d)} atoms)")
+
+    def action_clear_2d(self):
+        self._dismiss_inline_2d_popup()
+        self.sketch = ske.Sketch2D()
+        self._sketch_hover_node = None
+        self._sketch_hover_bond = None
+        self._draw_sketch_canvas()
+        self.v_feedback.set("Cleared 2D canvas.")
+
+    def _on_sketch_changed(self, msg: str = ""):
+        self._draw_sketch_canvas()
+        if msg:
+            self.v_feedback.set(msg)
+        if getattr(self, "v_auto_sync_3d", None) is not None and self.v_auto_sync_3d.get() and self.sketch.nodes:
+            try:
+                atoms_3d = ske.sketch2d_to_3d(self.sketch, add_h=True, relax=True, max_iter=60)
+                if atoms_3d:
+                    self._set_atoms(atoms_3d, push_undo=True, feedback=msg or f"2D → 3D: {eng.formula_string(atoms_3d)}")
+            except Exception:
+                pass
+
+    def _sketch_to_px(self, x: float, y: float) -> Tuple[float, float]:
+        w = max(100, self.sketch_canvas.winfo_width())
+        h = max(100, self.sketch_canvas.winfo_height())
+        cx, cy = self._sketch_center
+        sc = self._sketch_scale
+        return w * 0.5 + (x - cx) * sc, h * 0.5 - (y - cy) * sc
+
+    def _px_to_sketch(self, px: float, py: float) -> Tuple[float, float]:
+        w = max(100, self.sketch_canvas.winfo_width())
+        h = max(100, self.sketch_canvas.winfo_height())
+        cx, cy = self._sketch_center
+        sc = max(1.0, self._sketch_scale)
+        return cx + (px - w * 0.5) / sc, cy - (py - h * 0.5) / sc
+
+    def _fit_sketch_view(self):
+        if not self.sketch.nodes:
+            self._sketch_center = (0.0, 0.0)
+            self._sketch_scale = 34.0
+            self._draw_sketch_canvas()
+            return
+        xs = [n.x for n in self.sketch.nodes]
+        ys = [n.y for n in self.sketch.nodes]
+        min_x, max_x = min(xs), max(xs)
+        min_y, max_y = min(ys), max(ys)
+        self._sketch_center = (0.5 * (min_x + max_x), 0.5 * (min_y + max_y))
+        w = max(180, self.sketch_canvas.winfo_width())
+        h = max(180, self.sketch_canvas.winfo_height())
+        span_x = max(2.2, max_x - min_x + 2.2)
+        span_y = max(2.2, max_y - min_y + 2.2)
+        self._sketch_scale = max(14.0, min(58.0, min((w - 36) / span_x, (h - 36) / span_y)))
+        self._draw_sketch_canvas()
+
+    def _draw_sketch_canvas(self):
+        c = getattr(self, "sketch_canvas", None)
+        if c is None:
+            return
+        c.delete("all")
+        dark = self.ctx.get("mode") == "dark"
+        bg = "#0f172a" if dark else "#ffffff"
+        fg = "#e2e8f0" if dark else "#0f172a"
+        muted = "#64748b" if dark else "#94a3b8"
+        hover_col = "#06b6d4" if dark else "#0284c7"
+
+        w, h = c.winfo_width(), c.winfo_height()
+        if not self.sketch.nodes:
+            c.create_text(
+                max(80, w / 2), max(60, h / 2),
+                text="Click with Bond / Benzene / Freehand Pen\nor press '3D → 2D' / 'Paste ChemDraw'",
+                fill=muted, justify="center", font=("TkDefaultFont", 9),
+            )
+
+        elem_colors = {
+            "N": "#60a5fa" if dark else "#1d4ed8",
+            "O": "#f87171" if dark else "#dc2626",
+            "S": "#facc15" if dark else "#ca8a04",
+            "P": "#fb923c" if dark else "#ea580c",
+            "F": "#4ade80" if dark else "#16a34a",
+            "Cl": "#4ade80" if dark else "#15803d",
+            "Br": "#f87171" if dark else "#991b1b",
+            "I": "#c084fc" if dark else "#7e22ce",
+        }
+
+        # Draw bonds (single, double, triple)
+        for b in self.sketch.bonds:
+            na = self.sketch.node_by_id(b.a)
+            nb = self.sketch.node_by_id(b.b)
+            if na is None or nb is None:
+                continue
+            x1, y1 = self._sketch_to_px(na.x, na.y)
+            x2, y2 = self._sketch_to_px(nb.x, nb.y)
+            vx, vy = x2 - x1, y2 - y1
+            ln = max(1e-5, math.hypot(vx, vy))
+            nx, ny = -vy / ln, vx / ln
+            is_hov = (self._sketch_hover_bond in ((b.a, b.b), (b.b, b.a)))
+            col = hover_col if is_hov else fg
+            lw = 3.0 if is_hov else 1.8
+
+            if b.order == 1:
+                c.create_line(x1, y1, x2, y2, fill=col, width=lw, capstyle="round")
+            elif b.order == 2:
+                off = 2.8
+                c.create_line(x1 + nx * off, y1 + ny * off, x2 + nx * off, y2 + ny * off, fill=col, width=lw, capstyle="round")
+                c.create_line(x1 - nx * off, y1 - ny * off, x2 - nx * off, y2 - ny * off, fill=col, width=lw, capstyle="round")
+            else:
+                off = 4.0
+                c.create_line(x1, y1, x2, y2, fill=col, width=lw, capstyle="round")
+                c.create_line(x1 + nx * off, y1 + ny * off, x2 + nx * off, y2 + ny * off, fill=col, width=lw, capstyle="round")
+                c.create_line(x1 - nx * off, y1 - ny * off, x2 - nx * off, y2 - ny * off, fill=col, width=lw, capstyle="round")
+
+        # Draw nodes / labels with background halo
+        for nd in self.sketch.nodes:
+            px, py = self._sketch_to_px(nd.x, nd.y)
+            is_hov = (self._sketch_hover_node == nd.id)
+            if is_hov:
+                c.create_oval(px - 8, py - 8, px + 8, py + 8, outline=hover_col, width=2.0)
+            if not nd.is_carbon_plain:
+                lbl = nd.label
+                tcol = elem_colors.get(lbl, fg)
+                pad_x = max(8, len(lbl) * 4 + 3)
+                c.create_rectangle(px - pad_x, py - 8, px + pad_x, py + 8, fill=bg, outline="")
+                c.create_text(px, py, text=lbl, fill=tcol, font=("TkDefaultFont", 9, "bold"))
+            elif not self.sketch.neighbors(nd.id):
+                c.create_oval(px - 3, py - 3, px + 3, py + 3, fill=fg, outline="")
+
+        # Draw active freehand trail while dragging
+        if len(self._sketch_pen_pts) >= 2:
+            pts = []
+            for x, y in self._sketch_pen_pts:
+                px, py = self._sketch_to_px(x, y)
+                pts.extend([px, py])
+            c.create_line(*pts, fill=hover_col, width=2.0, smooth=True, tags="trail")
+
+    def _on_sketch_motion(self, ev):
+        sx, sy = self._px_to_sketch(ev.x, ev.y)
+        nd = self.sketch.find_nearest_node(sx, sy, max_dist=0.45)
+        bd = None if nd is not None else self.sketch.find_nearest_bond(sx, sy, max_dist=0.35)
+        new_hn = nd.id if nd else None
+        new_hb = (bd.a, bd.b) if bd else None
+        if new_hn != self._sketch_hover_node or new_hb != self._sketch_hover_bond:
+            self._sketch_hover_node = new_hn
+            self._sketch_hover_bond = new_hb
+            self._draw_sketch_canvas()
+
+    def _on_sketch_double_click(self, ev):
+        sx, sy = self._px_to_sketch(ev.x, ev.y)
+        nd = self.sketch.find_nearest_node(sx, sy, max_dist=0.50)
+        if nd is not None:
+            self._open_inline_2d_label_editor(nd, ev.x, ev.y)
+
+    def _dismiss_inline_2d_popup(self):
+        pop = self._inline_2d_popup
+        self._inline_2d_popup = None
+        if pop is not None:
+            try:
+                pop.destroy()
+            except tk.TclError:
+                pass
+
+    def _open_inline_2d_label_editor(self, node: ske.SketchNode, px: int, py: int):
+        self._dismiss_inline_2d_popup()
+        cw = max(120, self.sketch_canvas.winfo_width())
+        ch = max(120, self.sketch_canvas.winfo_height())
+        fx = max(6, min(cw - 130, int(px) + 6))
+        fy = max(6, min(ch - 36, int(py) - 12))
+
+        frame = ttk.Frame(self.sketch_canvas, padding=(2, 2), relief="solid", borderwidth=1)
+        frame.place(x=fx, y=fy)
+        self._inline_2d_popup = frame
+        var = tk.StringVar(value=node.label)
+        ent = ttk.Entry(frame, textvariable=var, width=9)
+        ent.pack(side="left")
+        ent.select_range(0, tk.END)
+
+        def _commit(_ev=None):
+            txt = var.get().strip()
+            self._dismiss_inline_2d_popup()
+            if not txt:
+                return
+            try:
+                ske.resolve_group_label(txt)
+            except ValueError as exc:
+                self.v_feedback.set(str(exc))
+                return
+            node.label = txt
+            self._on_sketch_changed(f"Set 2D vertex label to {txt}.")
+
+        ent.bind("<Return>", _commit)
+        ent.bind("<Escape>", lambda _e: self._dismiss_inline_2d_popup())
+        ent.bind("<FocusOut>", lambda _e: self.main_frame.after(120, self._dismiss_inline_2d_popup))
+        ent.focus_set()
+
+    def _on_sketch_press(self, ev):
+        self._dismiss_inline_2d_popup()
+        tool = self.v_draw_tool.get()
+        sx, sy = self._px_to_sketch(ev.x, ev.y)
+        hit_n = self.sketch.find_nearest_node(sx, sy, max_dist=0.45)
+        hit_b = None if hit_n is not None else self.sketch.find_nearest_bond(sx, sy, max_dist=0.36)
+
+        if tool == "pen":
+            self._sketch_pen_pts = [(sx, sy)]
+            return
+
+        if tool == "erase":
+            if hit_n is not None:
+                self.sketch.delete_node(hit_n.id)
+                self._sketch_hover_node = None
+                self._on_sketch_changed("Deleted atom.")
+            elif hit_b is not None:
+                self.sketch.delete_bond(hit_b.a, hit_b.b)
+                self._sketch_hover_bond = None
+                self._on_sketch_changed("Cut bond.")
+            return
+
+        if tool == "label":
+            if hit_n is not None:
+                self._open_inline_2d_label_editor(hit_n, ev.x, ev.y)
+            return
+
+        if tool in ("benzene", "ring6", "ring5", "ring3"):
+            spec = {"benzene": (6, True), "ring6": (6, False), "ring5": (5, False), "ring3": (3, False)}[tool]
+            ske.stamp_ring(
+                self.sketch,
+                ring_size=spec[0],
+                aromatic=spec[1],
+                center_xy=(sx, sy),
+                target_bond=hit_b,
+                target_node=hit_n,
+            )
+            if len(self.sketch.nodes) <= spec[0]:
+                self._fit_sketch_view()
+            self._on_sketch_changed(f"Added {tool}.")
+            return
+
+        # "bond" tool: remember start node (or create one)
+        if hit_b is not None:
+            hit_b.order = 1 if hit_b.order >= 3 else hit_b.order + 1
+            self._sketch_drag_start_id = None
+            self._on_sketch_changed(f"Bond order set to {hit_b.order}.")
+            return
+        if hit_n is not None:
+            self._sketch_drag_start_id = hit_n.id
+        else:
+            nd = self.sketch.add_node(sx, sy, label="C")
+            self._sketch_drag_start_id = nd.id
+            self._draw_sketch_canvas()
+
+    def _on_sketch_drag(self, ev):
+        tool = self.v_draw_tool.get()
+        sx, sy = self._px_to_sketch(ev.x, ev.y)
+        if tool == "pen":
+            if not self._sketch_pen_pts or math.hypot(sx - self._sketch_pen_pts[-1][0], sy - self._sketch_pen_pts[-1][1]) >= 0.10:
+                self._sketch_pen_pts.append((sx, sy))
+                self._draw_sketch_canvas()
+        elif tool == "bond" and self._sketch_drag_start_id is not None:
+            na = self.sketch.node_by_id(self._sketch_drag_start_id)
+            if na is not None:
+                self._draw_sketch_canvas()
+                x1, y1 = self._sketch_to_px(na.x, na.y)
+                self.sketch_canvas.create_line(x1, y1, ev.x, ev.y, fill="#0284c7", width=2.0, dash=(4, 2))
+
+    def _on_sketch_release(self, ev):
+        tool = self.v_draw_tool.get()
+        sx, sy = self._px_to_sketch(ev.x, ev.y)
+        if tool == "pen":
+            pts = self._sketch_pen_pts
+            self._sketch_pen_pts = []
+            if len(pts) >= 2:
+                msg = ske.recognize_freehand_stroke(pts, self.sketch)
+                self._on_sketch_changed(msg)
+            else:
+                self._draw_sketch_canvas()
+            return
+
+        if tool == "bond" and self._sketch_drag_start_id is not None:
+            start_n = self.sketch.node_by_id(self._sketch_drag_start_id)
+            self._sketch_drag_start_id = None
+            if start_n is None:
+                return
+            dist = math.hypot(sx - start_n.x, sy - start_n.y)
+            if dist < 0.35:
+                # Single click on a vertex -> sprout bond at 120 deg in cleanest open direction
+                nbs = [self.sketch.node_by_id(nid) for nid in self.sketch.neighbors(start_n.id)]
+                nbs = [x for x in nbs if x is not None]
+                if not nbs:
+                    ang = math.radians(30.0)
+                elif len(nbs) == 1:
+                    base = math.atan2(start_n.y - nbs[0].y, start_n.x - nbs[0].x)
+                    ang = base + math.radians(60.0)
+                else:
+                    vx = sum(x.x - start_n.x for x in nbs)
+                    vy = sum(x.y - start_n.y for x in nbs)
+                    ang = math.atan2(-vy, -vx)
+                nx = start_n.x + ske.STANDARD_BOND_LEN * math.cos(ang)
+                ny = start_n.y + ske.STANDARD_BOND_LEN * math.sin(ang)
+                end_n = self.sketch.find_nearest_node(nx, ny, max_dist=0.35) or self.sketch.add_node(nx, ny, label="C")
+            else:
+                hit_end = self.sketch.find_nearest_node(sx, sy, max_dist=0.45)
+                if hit_end is not None and hit_end.id != start_n.id:
+                    end_n = hit_end
+                else:
+                    dx, dy = (sx - start_n.x) / dist, (sy - start_n.y) / dist
+                    end_n = self.sketch.add_node(start_n.x + dx * ske.STANDARD_BOND_LEN, start_n.y + dy * ske.STANDARD_BOND_LEN, label="C")
+            self.sketch.add_or_cycle_bond(start_n.id, end_n.id, order=1)
+            self._on_sketch_changed("Added bond.")
 
     def cleanup(self):
         try:

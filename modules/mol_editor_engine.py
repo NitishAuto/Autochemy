@@ -372,7 +372,26 @@ def load_structure_file(path: str | Path) -> Tuple[List[Tuple[str, List[AtomRow]
             if cp.is_file():
                 p = cp
                 break
-    text = p.read_text(encoding="utf-8", errors="replace")
+    # ChemDraw binary (.cdx) and XML (.cdxml) support
+    suffix_l = p.suffix.lower()
+    if suffix_l == ".cdx":
+        from modules import mol_sketch_engine as ske
+        raw_bytes = p.read_bytes()
+        sk = ske.parse_cdx(raw_bytes)
+        atoms_3d = ske.sketch2d_to_3d(sk, add_h=True, relax=True)
+        return [(sk.title or p.name, atoms_3d)], "cdx"
+    raw_bytes = p.read_bytes()
+    if raw_bytes.startswith(b"VjCD0100"):
+        from modules import mol_sketch_engine as ske
+        sk = ske.parse_cdx(raw_bytes)
+        atoms_3d = ske.sketch2d_to_3d(sk, add_h=True, relax=True)
+        return [(sk.title or p.name, atoms_3d)], "cdx"
+    text = raw_bytes.decode("utf-8", errors="replace")
+    if suffix_l == ".cdxml" or "<CDXML" in text[:4096]:
+        from modules import mol_sketch_engine as ske
+        sk = ske.parse_cdxml(text)
+        atoms_3d = ske.sketch2d_to_3d(sk, add_h=True, relax=True)
+        return [(sk.title or p.name, atoms_3d)], "cdxml"
     hint = "coord" if p.name.lower() == "coord" else p.suffix.lstrip(".")
     frames, fmt = parse_structure_text(text, hint_ext=hint)
     if frames:
