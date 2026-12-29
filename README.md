@@ -30,6 +30,13 @@
 
 ---
 
+> [!WARNING]
+> **This is AutoChemy 1.0, the older version.** Its scratch job scripts can move files that are not part of your job, its
+> Methods text can name the wrong settings, and it misreads some Gaussian geometries. Read
+> [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md) before you use it. These problems are fixed in **[AutoChemy 2.0](https://github.com/NitishAuto/Autochemy)**.
+
+---
+
 ## Why AutoChemy?
 
 AutoChemy brings everyday quantum chemistry, electronic structure analysis, machine learning, and publication-grade figure generation into a single, cohesive desktop application — built by researchers to help students, educators, and computational chemists spend less time wrestling with scripts and more time on science.
@@ -92,7 +99,7 @@ AutoChemy brings everyday quantum chemistry, electronic structure analysis, mach
 
 ### 2. Clone the Repository
 ```bash
-git clone https://github.com/NitishAuto/Autochemy.git
+git clone --branch v1.0 https://github.com/NitishAuto/Autochemy.git
 cd Autochemy
 ```
 
