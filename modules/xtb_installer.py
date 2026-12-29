@@ -863,19 +863,8 @@ class XTBInstallDialog:
         btn_bar = ttk.Frame(body)
         btn_bar.pack(fill=tk.X)
 
-        self.btn_install = tk.Button(
-            btn_bar,
-            text="Install xTB Now (1-Click)",
-            command=self._start_install,
-            bg="#2563eb",
-            fg="#ffffff",
-            activebackground="#1d4ed8",
-            activeforeground="#ffffff",
-            font=("Segoe UI", 10, "bold"),
-            relief="flat",
-            padx=14,
-            pady=6,
-            cursor="hand2",
+        self.btn_install = ttk.Button(
+            btn_bar, text="Install xTB now", command=self._start_install, style="Accent.TButton"
         )
         self.btn_install.pack(side=tk.LEFT)
 

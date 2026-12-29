@@ -987,7 +987,7 @@ class FrequenciesView(ttk.Frame):
         try:
             self.viewer.canvas.configure(bg=bg, highlightbackground=edge)
             self.viewer.btn_frame.configure(bg=bg)
-            for b in (self.viewer.btn_labels, self.viewer.btn_numbers):
+            for b in self.viewer.btn_frame.winfo_children():
                 b.configure(bg=btn_bg, fg=btn_fg, activebackground=edge, activeforeground=fg)
             self.viewer.request_draw(force=True)
             self.spec_canvas.configure(bg=bg, highlightbackground=edge)

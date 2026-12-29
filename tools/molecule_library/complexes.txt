@@ -1,0 +1,169 @@
+# Name | metal ox geometry | ligands | unpaired | level | note
+# Ligand syntax: L@vertices=distance[/bite]; chelates list their vertices joined by "-".
+# OC and SP vertices: 1,2 = +x,-x; 3,4 = +y,-y; 5,6 = +z,-z. TBP: 1,2 axial. SPY: 1 apical.
+## Coordination compounds / Aqua complexes
+[Ti(H2O)6]3+|Ti 3 OC|H2O@1,2,3,4,5,6=2.03|1|12|d1, violet. One d-d band near 500 nm.
+[V(H2O)6]2+|V 2 OC|H2O@1,2,3,4,5,6=2.13|3|12|d3, violet.
+[V(H2O)6]3+|V 3 OC|H2O@1,2,3,4,5,6=2.00|2|12|d2, green.
+[VO(H2O)5]2+|V 4 OC|O@5=1.58;H2O@1,2,3,4=2.03;H2O@6=2.20|1|BSc|Blue vanadyl ion.
+[Cr(H2O)6]3+|Cr 3 OC|H2O@1,2,3,4,5,6=1.96|3|12|d3, violet.
+[Cr(H2O)6]2+|Cr 2 OC|H2O@1,2,3,4=2.07;H2O@5,6=2.38|4|BSc|High-spin d4 with Jahn-Teller elongation.
+[Mn(H2O)6]2+|Mn 2 OC|H2O@1,2,3,4,5,6=2.18|5|12|High-spin d5, very pale pink.
+[Fe(H2O)6]2+|Fe 2 OC|H2O@1,2,3,4,5,6=2.12|4|12|High-spin d6, pale green.
+[Fe(H2O)6]3+|Fe 3 OC|H2O@1,2,3,4,5,6=2.00|5|12|High-spin d5.
+[Co(H2O)6]2+|Co 2 OC|H2O@1,2,3,4,5,6=2.09|3|12|High-spin d7, pink.
+[Ni(H2O)6]2+|Ni 2 OC|H2O@1,2,3,4,5,6=2.05|2|12|d8, green.
+[Cu(H2O)6]2+|Cu 2 OC|H2O@1,2,3,4=1.97;H2O@5,6=2.32|1|12|d9, blue, Jahn-Teller elongated.
+[Zn(H2O)6]2+|Zn 2 OC|H2O@1,2,3,4,5,6=2.09|0|12|d10, colourless.
+[Mg(H2O)6]2+|Mg 2 OC|H2O@1,2,3,4,5,6=2.07|0|11|
+[Al(H2O)6]3+|Al 3 OC|H2O@1,2,3,4,5,6=1.88|0|11|Acidic in water.
+[Be(H2O)4]2+|Be 2 T|H2O@1,2,3,4=1.62|0|11|Beryllium has only four coordination sites.
+## Coordination compounds / Ammine complexes
+[Co(NH3)6]3+|Co 3 OC|NH3@1,2,3,4,5,6=1.96|0|12|Low-spin d6, d2sp3 inner orbital complex.
+[Co(NH3)6]2+|Co 2 OC|NH3@1,2,3,4,5,6=2.18|3|BSc|High-spin d7.
+[Cr(NH3)6]3+|Cr 3 OC|NH3@1,2,3,4,5,6=2.07|3|12|
+[Ni(NH3)6]2+|Ni 2 OC|NH3@1,2,3,4,5,6=2.13|2|12|sp3d2 outer orbital complex.
+[Ru(NH3)6]2+|Ru 2 OC|NH3@1,2,3,4,5,6=2.14|0|BSc|
+[Ru(NH3)6]3+|Ru 3 OC|NH3@1,2,3,4,5,6=2.10|1|BSc|Low-spin d5.
+[Rh(NH3)6]3+|Rh 3 OC|NH3@1,2,3,4,5,6=2.07|0|BSc|
+[Cu(NH3)4]2+|Cu 2 SP|NH3@1,2,3,4=2.03|1|10|Deep blue ion.
+[Cu(NH3)4(H2O)2]2+|Cu 2 OC|NH3@1,2,3,4=2.03;H2O@5,6=2.50|1|12|Jahn-Teller elongated.
+[Zn(NH3)4]2+|Zn 2 T|NH3@1,2,3,4=2.03|0|12|
+[Pt(NH3)4]2+|Pt 2 SP|NH3@1,2,3,4=2.05|0|12|
+[Ag(NH3)2]+|Ag 1 L|NH3@1,2=2.11|0|12|Active species in Tollens' reagent.
+[Co(NH3)5Cl]2+|Co 3 OC|NH3@1,2,3,4,6=1.96;Cl@5=2.28|0|12|
+[Co(NH3)5Br]2+|Co 3 OC|NH3@1,2,3,4,6=1.96;Br@5=2.42|0|12|Ionisation isomerism with the sulfato complex.
+[Co(NH3)5(H2O)]3+|Co 3 OC|NH3@1,2,3,4,6=1.96;H2O@5=1.95|0|12|
+[Co(NH3)4(CO3)]+|Co 3 OC|NH3@2,4,5,6=1.96;CO3@1-3=1.91/69|0|12|Carbonate acts as a chelate.
+[Ru(NH3)5(N2)]2+|Ru 2 OC|NH3@1,2,3,4,6=2.12;N2@5=1.93|0|BSc|First known dinitrogen complex (1965).
+## Coordination compounds / Cyano complexes
+[Fe(CN)6]4-|Fe 2 OC|CN@1,2,3,4,5,6=1.92|0|12|Low-spin d6. Ferrocyanide.
+[Fe(CN)6]3-|Fe 3 OC|CN@1,2,3,4,5,6=1.94|1|12|Low-spin d5. Ferricyanide.
+[Co(CN)6]3-|Co 3 OC|CN@1,2,3,4,5,6=1.89|0|12|
+[Cr(CN)6]3-|Cr 3 OC|CN@1,2,3,4,5,6=2.07|3|12|
+[Mn(CN)6]3-|Mn 3 OC|CN@1,2,3,4,5,6=2.00|2|12|Low-spin d4.
+[Mn(CN)6]4-|Mn 2 OC|CN@1,2,3,4,5,6=1.95|1|BSc|Low-spin d5.
+[Ni(CN)4]2-|Ni 2 SP|CN@1,2,3,4=1.87|0|12|dsp2, diamagnetic.
+[Ni(CN)5]3-|Ni 2 SPY|CN@1=2.17;CN@2,3,4,5=1.87|0|MSc|Square pyramidal form. A trigonal bipyramidal form also exists.
+[Cu(CN)4]3-|Cu 1 T|CN@1,2,3,4=2.00|0|12|
+[Zn(CN)4]2-|Zn 2 T|CN@1,2,3,4=2.02|0|12|
+[Cd(CN)4]2-|Cd 2 T|CN@1,2,3,4=2.20|0|12|
+[Pt(CN)4]2-|Pt 2 SP|CN@1,2,3,4=2.00|0|BSc|
+[Ag(CN)2]-|Ag 1 L|CN@1,2=2.06|0|12|Used in silver plating.
+[Au(CN)2]-|Au 1 L|CN@1,2=1.99|0|12|Formed when gold is leached with cyanide.
+[Mo(CN)8]4-|Mo 4 SAP|CN@1,2,3,4,5,6,7,8=2.16|0|MSc|Eight-coordinate. Shown as a square antiprism.
+[Fe(CN)5(NO)]2-|Fe 2 OC|CN@1,2,3,4,6=1.94;NO@5=1.66|0|12|Nitroprusside, test for sulfide.
+[Fe(H2O)5(NO)]2+|Fe 1 OC|H2O@1,2,3,4,6=2.10;NO@5=1.79|3|12|Brown ring complex. Textbooks write Fe(I) and NO+. Newer work supports Fe(III) and NO-.
+## Coordination compounds / Halide complexes
+[FeF6]3-|Fe 3 OC|F@1,2,3,4,5,6=1.93|5|12|High-spin d5.
+[CoF6]3-|Co 3 OC|F@1,2,3,4,5,6=1.90|4|12|High-spin d6, sp3d2 outer orbital complex.
+[CrF6]3-|Cr 3 OC|F@1,2,3,4,5,6=1.90|3|BSc|
+[MnF6]2-|Mn 4 OC|F@1,2,3,4,5,6=1.80|3|BSc|
+[NiF6]2-|Ni 4 OC|F@1,2,3,4,5,6=1.78|0|MSc|Low-spin d6.
+[TiF6]2-|Ti 4 OC|F@1,2,3,4,5,6=1.86|0|BSc|
+[PtCl6]2-|Pt 4 OC|Cl@1,2,3,4,5,6=2.32|0|12|
+[IrCl6]2-|Ir 4 OC|Cl@1,2,3,4,5,6=2.33|1|MSc|Low-spin d5.
+[TiCl6]3-|Ti 3 OC|Cl@1,2,3,4,5,6=2.47|1|BSc|
+[FeCl4]-|Fe 3 T|Cl@1,2,3,4=2.19|5|12|
+[FeCl4]2-|Fe 2 T|Cl@1,2,3,4=2.30|4|BSc|
+[CoCl4]2-|Co 2 T|Cl@1,2,3,4=2.27|3|12|Deep blue.
+[NiCl4]2-|Ni 2 T|Cl@1,2,3,4=2.27|2|12|sp3, paramagnetic. Compare with [Ni(CN)4]2-.
+[MnCl4]2-|Mn 2 T|Cl@1,2,3,4=2.36|5|12|
+[ZnCl4]2-|Zn 2 T|Cl@1,2,3,4=2.27|0|12|
+[CuCl4]2- (flattened)|Cu 2 D2D|Cl@1,2,3,4=2.24|1|12|Flattened tetrahedron, a Jahn-Teller effect. The angle depends on the crystal.
+[CuCl5]3-|Cu 2 TBP|Cl@1,2=2.30;Cl@3,4,5=2.39|1|MSc|Trigonal bipyramid with shorter axial bonds.
+[CuCl2]-|Cu 1 L|Cl@1,2=2.10|0|BSc|
+[PtCl4]2-|Pt 2 SP|Cl@1,2,3,4=2.32|0|12|
+[PdCl4]2-|Pd 2 SP|Cl@1,2,3,4=2.31|0|12|
+[AuCl4]-|Au 3 SP|Cl@1,2,3,4=2.28|0|12|Formed when gold dissolves in aqua regia.
+[HgI4]2-|Hg 2 T|I@1,2,3,4=2.78|0|11|Active species in Nessler's reagent.
+VCl4|V 4 T|Cl@1,2,3,4=2.14|1|BSc|d1 molecule.
+CrO2Cl2|Cr 6 T|O@1,2=1.58;Cl@3,4=2.13|0|12|Chromyl chloride, test for chloride.
+## Coordination compounds / Isomers: cis, trans, fac, mer
+cis-[Pt(NH3)2Cl2]|Pt 2 SP|NH3@1,3=2.03;Cl@2,4=2.33|0|12|Cisplatin, an anticancer drug.
+trans-[Pt(NH3)2Cl2]|Pt 2 SP|NH3@1,2=2.04;Cl@3,4=2.32|0|12|Transplatin, not active against cancer.
+cis-[Co(NH3)4Cl2]+|Co 3 OC|Cl@1,3=2.28;NH3@2,4,5,6=1.96|0|12|Violet isomer.
+trans-[Co(NH3)4Cl2]+|Co 3 OC|Cl@5,6=2.27;NH3@1,2,3,4=1.96|0|12|Green isomer.
+fac-[Co(NH3)3(NO2)3]|Co 3 OC|NH3@1,3,5=1.97;NO2@2,4,6=1.93|0|12|Three like ligands share one face.
+mer-[Co(NH3)3(NO2)3]|Co 3 OC|NH3@1,2,3=1.97;NO2@4,5,6=1.94|0|12|Three like ligands lie on a meridian.
+fac-[Co(NH3)3Cl3]|Co 3 OC|NH3@1,3,5=1.96;Cl@2,4,6=2.28|0|12|
+mer-[Co(NH3)3Cl3]|Co 3 OC|NH3@1,2,3=1.96;Cl@4,5,6=2.28|0|12|
+cis-[Co(en)2Cl2]+|Co 3 OC|Cl@1,3=2.27;en@2-5=1.96/85;en@4-6=1.96/85|0|12|Chiral.
+trans-[Co(en)2Cl2]+|Co 3 OC|Cl@5,6=2.26;en@1-3=1.96/85;en@2-4=1.96/85|0|12|Not chiral.
+cis-[CrCl2(ox)2]3-|Cr 3 OC|Cl@1,3=2.34;ox@2-5=1.99/82;ox@4-6=1.99/82|3|12|Chiral.
+trans-[CrCl2(ox)2]3-|Cr 3 OC|Cl@5,6=2.34;ox@1-3=1.99/82;ox@2-4=1.99/82|3|12|
+cis-[PtCl2(en)2]2+|Pt 4 OC|Cl@1,3=2.31;en@2-5=2.05/83;en@4-6=2.05/83|0|12|Optically active isomer.
+trans-[PtCl2(en)2]2+|Pt 4 OC|Cl@5,6=2.32;en@1-3=2.05/83;en@2-4=2.05/83|0|12|
+[Pt(NH3)(Br)(Cl)(py)] (NH3 trans to Br)|Pt 2 SP|NH3@1=2.04;Br@2=2.43;Cl@3=2.31;py@4=2.02|0|12|One of three geometrical isomers.
+[Pt(NH3)(Br)(Cl)(py)] (NH3 trans to Cl)|Pt 2 SP|NH3@1=2.04;Cl@2=2.32;Br@3=2.43;py@4=2.02|0|12|One of three geometrical isomers.
+[Pt(NH3)(Br)(Cl)(py)] (NH3 trans to py)|Pt 2 SP|NH3@1=2.04;py@2=2.02;Br@3=2.43;Cl@4=2.31|0|12|One of three geometrical isomers.
+[Co(NH3)5(NO2)]2+ (nitro)|Co 3 OC|NH3@1,2,3,4,6=1.96;NO2@5=1.93|0|12|N-bonded, yellow. Linkage isomer.
+[Co(NH3)5(ONO)]2+ (nitrito)|Co 3 OC|NH3@1,2,3,4,6=1.96;ONO@5=1.93|0|12|O-bonded, red. Linkage isomer.
+## Coordination compounds / Chelate complexes
+Delta-[Co(en)3]3+|Co 3 OC|en@1-3=1.97/85;en@2-6=1.97/85;en@4-5=1.97/85|0|12|Right-handed propeller. Optical isomer.
+Lambda-[Co(en)3]3+|Co 3 OC|en@1-3=1.97/85;en@2-5=1.97/85;en@4-6=1.97/85|0|12|Left-handed propeller. Optical isomer.
+[Cr(en)3]3+|Cr 3 OC|en@1-3=2.08/82;en@2-5=2.08/82;en@4-6=2.08/82|3|12|
+[Ni(en)3]2+|Ni 2 OC|en@1-3=2.13/82;en@2-5=2.13/82;en@4-6=2.13/82|2|12|
+[Cu(en)2]2+|Cu 2 SP|en@1-3=2.02/85;en@2-4=2.02/85|1|BSc|
+[Pt(en)2]2+|Pt 2 SP|en@1-3=2.04/83;en@2-4=2.04/83|0|BSc|
+[Cr(ox)3]3-|Cr 3 OC|ox@1-3=1.97/82;ox@2-5=1.97/82;ox@4-6=1.97/82|3|12|
+[Fe(ox)3]3-|Fe 3 OC|ox@1-3=2.00/81;ox@2-5=2.00/81;ox@4-6=2.00/81|5|12|Light-sensitive, used in actinometry.
+[Co(ox)3]3-|Co 3 OC|ox@1-3=1.90/86;ox@2-5=1.90/86;ox@4-6=1.90/86|0|12|Low-spin d6.
+[Cr(acac)3]|Cr 3 OC|acac@1-3=1.95/91;acac@2-5=1.95/91;acac@4-6=1.95/91|3|BSc|
+[Fe(acac)3]|Fe 3 OC|acac@1-3=1.99/87;acac@2-5=1.99/87;acac@4-6=1.99/87|5|BSc|
+[Co(acac)3]|Co 3 OC|acac@1-3=1.88/96;acac@2-5=1.88/96;acac@4-6=1.88/96|0|BSc|
+[Al(acac)3]|Al 3 OC|acac@1-3=1.88/91;acac@2-5=1.88/91;acac@4-6=1.88/91|0|BSc|
+[Cu(acac)2]|Cu 2 SP|acac@1-3=1.92/93;acac@2-4=1.92/93|1|BSc|
+[VO(acac)2]|V 4 SPY|O@1=1.57;acac@2-4=1.97/88;acac@3-5=1.97/88|1|BSc|Square pyramidal vanadyl complex.
+trans-[Cu(gly)2]|Cu 2 SP|gly@1-3=1.99,1.95/85;gly@2-4=1.99,1.95/85|1|BSc|
+[Ni(dmgH)2]|Ni 2 SP|dmgH@1-3=1.86/83;dmgH@2-4=1.86/83|0|12|Red precipitate in the nickel test. Two O-H...O bridges.
+[Fe(bpy)3]2+|Fe 2 OC|bpy@1-3=1.97/82;bpy@2-5=1.97/82;bpy@4-6=1.97/82|0|BSc|Low-spin d6, red.
+[Ru(bpy)3]2+|Ru 2 OC|bpy@1-3=2.06/79;bpy@2-5=2.06/79;bpy@4-6=2.06/79|0|MSc|Famous photosensitiser.
+[Fe(phen)3]2+|Fe 2 OC|phen@1-3=1.98/83;phen@2-5=1.98/83;phen@4-6=1.98/83|0|12|Ferroin, a redox indicator.
+[Fe(terpy)2]2+|Fe 2 OC|terpy@1-5-2=1.98,1.88,1.98/81;terpy@3-6-4=1.98,1.88,1.98/81|0|MSc|
+fac-[Ir(ppy)3]|Ir 3 OC|ppy@1-3=2.13,2.02/79;ppy@4-5=2.13,2.02/79;ppy@6-2=2.13,2.02/79|0|MSc|Green phosphor used in OLEDs.
+[Co(edta)]-|Co 3 OC|edta@1-3-5-6-4-2=1.93,1.93,1.90,1.90,1.89,1.89|0|12|Hexadentate EDTA.
+[Mn(salen)Cl]|Mn 3 SPY|Cl@1=2.38;salen@2-4-5-3=1.99,1.99,1.89,1.89|4|MSc|Parent of Jacobsen's epoxidation catalyst.
+[Ni(salen)]|Ni 2 SP|salen@1-3-4-2=1.85,1.85,1.85,1.85|0|MSc|
+Carboplatin|Pt 2 SP|NH3@1,3=2.02;cbdca@2-4=2.02/90|0|12|Anticancer drug with a dicarboxylate ligand.
+Oxaliplatin|Pt 2 SP|dach@1-3=2.04/83;ox@2-4=2.02/83|0|MSc|Anticancer drug with (1R,2R)-diaminocyclohexane.
+## Coordination compounds / Porphyrins and bioinorganic models
+Magnesium porphine|Mg 2 SP|porph@1-3-2-4=2.05|0|12|Core of the chlorophylls.
+Zinc porphine|Zn 2 SP|porph@1-3-2-4=2.04|0|MSc|
+Iron(II) porphine|Fe 2 SP|porph@1-3-2-4=1.98|2|12|Core of haem. Four-coordinate, intermediate spin.
+Haem b|Fe 2 SP|ppix@1-3-2-4=1.98|2|12|Iron protoporphyrin IX of haemoglobin. Four-coordinate, neutral acid form.
+Oxyhaem model|Fe 2 OC|porph@1-3-2-4=2.00;im@6=2.07;O2@5=1.80|0|BSc|Iron porphine with imidazole and end-on O2. Overall diamagnetic.
+Carboxyhaem model|Fe 2 OC|porph@1-3-2-4=2.00;im@6=2.07;CO@5=1.77|0|BSc|CO binds much more strongly than O2.
+Copper phthalocyanine|Cu 2 SP|pc@1-3-2-4=1.95|1|BSc|Blue pigment.
+## Organometallics / Metal carbonyls
+[Ni(CO)4]|Ni 0 T|CO@1,2,3,4=1.84|0|12|Used in the Mond process.
+[Fe(CO)5]|Fe 0 TBP|CO@1,2=1.81;CO@3,4,5=1.83|0|12|Trigonal bipyramid.
+[Cr(CO)6]|Cr 0 OC|CO@1,2,3,4,5,6=1.91|0|12|
+[Mo(CO)6]|Mo 0 OC|CO@1,2,3,4,5,6=2.06|0|BSc|
+[W(CO)6]|W 0 OC|CO@1,2,3,4,5,6=2.06|0|BSc|
+[V(CO)6]|V 0 OC|CO@1,2,3,4,5,6=2.00|1|BSc|17 valence electrons, a stable radical.
+[V(CO)6]-|V -1 OC|CO@1,2,3,4,5,6=1.93|0|BSc|18 electrons, same as [Cr(CO)6].
+[Mn(CO)6]+|Mn 1 OC|CO@1,2,3,4,5,6=1.90|0|BSc|18 electrons, same as [Cr(CO)6].
+[Co(CO)4]-|Co -1 T|CO@1,2,3,4=1.77|0|BSc|
+[Fe(CO)4]2-|Fe -2 T|CO@1,2,3,4=1.74|0|MSc|Collman's reagent anion.
+[HCo(CO)4]|Co 1 TBP|H@1=1.56;CO@2=1.82;CO@3,4,5=1.80|0|MSc|Hydroformylation catalyst.
+[HMn(CO)5]|Mn 1 OC|H@5=1.60;CO@6=1.85;CO@1,2,3,4=1.85|0|MSc|
+[MnBr(CO)5]|Mn 1 OC|Br@5=2.53;CO@6=1.81;CO@1,2,3,4=1.87|0|MSc|
+## Organometallics / Catalysts and phosphine complexes
+Wilkinson's catalyst|Rh 1 SP*|PPh3@1,2=2.32;PPh3@3=2.21;Cl@4=2.38|0|12|[RhCl(PPh3)3], hydrogenates alkenes.
+Vaska's complex|Ir 1 SP|PPh3@1,2=2.33;CO@3=1.80;Cl@4=2.38|0|MSc|trans-[IrCl(CO)(PPh3)2], undergoes oxidative addition.
+trans-[PdCl2(PPh3)2]|Pd 2 SP|PPh3@1,2=2.34;Cl@3,4=2.29|0|MSc|Cross-coupling precatalyst.
+[Pd(PPh3)4]|Pd 0 T|PPh3@1,2,3,4=2.44|0|MSc|Cross-coupling catalyst.
+[NiCl2(PPh3)2]|Ni 2 T|PPh3@1,2=2.32;Cl@3,4=2.21|2|MSc|Tetrahedral and paramagnetic.
+trans-[NiCl2(PMe3)2]|Ni 2 SP|PMe3@1,2=2.21;Cl@3,4=2.16|0|MSc|Square planar and diamagnetic.
+[PdCl2(dppe)]|Pd 2 SP|dppe@1-3=2.23/86;Cl@2,4=2.36|0|MSc|
+Monsanto catalyst|Rh 1 SP|CO@1,3=1.85;I@2,4=2.67|0|BSc|cis-[Rh(CO)2I2]-, makes acetic acid from methanol.
+Grubbs catalyst (first generation)|Ru 2 SPY*|CHPh@1=1.84;PCy3@2,3=2.42;Cl@4,5=2.39|0|MSc|Olefin metathesis catalyst.
+Grubbs catalyst (second generation)|Ru 2 SPY*|CHPh@1=1.84;IMesH2@2=2.08;PCy3@3=2.42;Cl@4,5=2.39|0|MSc|
+## Organometallics / Metal alkyls
+Dimethylzinc|Zn 2 L|CH3@1,2=1.93|0|BSc|Linear.
+Dimethylmercury|Hg 2 L|CH3@1,2=2.08|0|BSc|Linear and very toxic.
+[Cu(CH3)2]-|Cu 1 L|CH3@1,2=1.94|0|BSc|Gilman-type cuprate anion.
+Trimethylaluminium (monomer)|Al 3 TP|CH3@1,2,3=1.96|0|BSc|
+Tetraethyllead|Pb 4 T|C2H5@1,2,3,4=2.24|0|12|Former antiknock additive.
+CH3MgBr with two diethyl ethers|Mg 2 T|CH3@1=2.13;Br@2=2.48;Et2O@3,4=2.04|0|12|Grignard reagent, stabilised by ether.

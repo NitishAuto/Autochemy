@@ -30,7 +30,6 @@ PYTHON_REQUIREMENTS = {
 
 # Optional executables used by full workflows.
 EXTERNAL_TOOLS = [
-    "orca",
     "xtb",
     "crest",
     "avogadro2",
@@ -156,6 +155,17 @@ class PrerequisiteApp:
                 self.missing_python_packages.append(package_name)
 
     def _check_external_tools(self) -> None:
+        if self.project_root not in sys.path:
+            sys.path.insert(0, self.project_root)
+        try:
+            from modules import qc_programs
+            self._append("Looking for TURBOMOLE, ORCA and Gaussian (up to half a minute)...")
+            qc_programs.STATE.refresh()
+            for name, found in qc_programs.STATE.found.items():
+                self._append(f"[FOUND] {name} -> {found.folder}" if found else
+                             f"[NOT FOUND] {name}. In AutoChemy, press Programs to see how to get it.")
+        except ImportError as exc:
+            self._append(f"TURBOMOLE, ORCA and Gaussian were not checked: {exc}")
         for tool in EXTERNAL_TOOLS:
             path = self._find_tool_path(tool)
             if path:

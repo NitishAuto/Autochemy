@@ -15,6 +15,8 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
+from modules import orca_plot_run
+
 HARTREE_TO_EV = 27.211386
 
 _QRO_LINE = re.compile(
@@ -332,27 +334,19 @@ def suggest_ranges(rep: OrbitalReport, core_cutoff_au: float = -1.0, n_virtual: 
 # ======================================================================
 
 def loc_input(src: str, dst: str, first: int, last: int, method: int, maxiter: int = 128) -> str:
-    """Input for orca_loc (one value per line, as described in the ORCA manual)."""
+    """Input for orca_loc, one value per line in the order that orca_loc prints when it is started
+    without a file. The order is the same in ORCA 5.0.3, 6.0.1 and 7.0.0."""
     return "\n".join([
         src, dst,
-        "0",                 # operator: QROs are a single (alpha) set
         str(first), str(last),
+        str(method),
+        "0",                 # operator: QROs are a single (alpha) set
         str(maxiter),
         "0.000001",          # convergence tolerance of the localization functional
         "0.0",               # relative convergence tolerance
         "0.95",              # threshold: strongly localized
         "0.85",              # threshold: bond-like
-        str(method),
     ]) + "\n"
-
-
-def plot_stdin(orbitals: List[int], grid: int = 80) -> str:
-    """Keystrokes for 'orca_plot <file> -i': MO plots, alpha, cube format."""
-    keys = ["1", "1", "3", "0", "4", str(grid), "5", "7"]
-    for n in orbitals:
-        keys += ["2", str(n), "10"]
-    keys.append("11")
-    return "\n".join(keys) + "\n"
 
 
 def find_orca_tools(extra_dir: str = "") -> Dict[str, Optional[str]]:
@@ -414,16 +408,16 @@ class OrbitalJob:
 
 
 def prepare_job_folder(job: OrbitalJob) -> List[Dict]:
-    """Write orca_loc inputs and orca_plot key files into <out_dir>/<set>/."""
+    """Write the orbital file and the orca_loc input into <out_dir>/<set>/."""
     steps = job.plan()
     for st in steps:
         os.makedirs(st["folder"], exist_ok=True)
-        shutil.copy2(job.orbital_file, os.path.join(st["folder"], st["src"]))
+        orca_plot_run.copy_with_densities(job.orbital_file, os.path.join(st["folder"], st["src"]))
+        if job.localize:    # orca_plot looks for the densities under the name of the localized file
+            orca_plot_run.copy_densities_as(os.path.join(st["folder"], st["src"]), os.path.join(st["folder"], st["loc_file"]))
         if job.localize:
             with open(os.path.join(st["folder"], "loc.inp"), "w", newline="\n") as fh:
                 fh.write(loc_input(st["src"], st["loc_file"], st["first"], st["last"], job.method, job.maxiter))
-        with open(os.path.join(st["folder"], "plot.keys"), "w", newline="\n") as fh:
-            fh.write(plot_stdin(st["orbitals"], job.grid))
     return steps
 
 
@@ -446,9 +440,12 @@ def write_run_scripts(job: OrbitalJob, steps: List[Dict], module_line: str = "")
         if job.localize:
             sh.append(f'  "$ORCA_DIR/orca_loc" loc.inp > loc.out')
             bat.append('"%ORCA_DIR%orca_loc.exe" loc.inp > loc.out')
-        sh.append(f'  "$ORCA_DIR/orca_plot" {st["loc_file"]} -i < plot.keys > plot.out)')
-        bat.append(f'"%ORCA_DIR%orca_plot.exe" {st["loc_file"]} -i < plot.keys > plot.out')
+        # The menu numbers of orca_plot depend on the ORCA version, so a small Python file reads them first.
+        plot = f'{st["loc_file"]} {job.grid} 0 ' + " ".join(map(str, st["orbitals"]))
+        sh.append(f'  python3 ../orca_plot_run.py "$ORCA_DIR/orca_plot" {plot})')
+        bat.append(f'python ..\\orca_plot_run.py "%ORCA_DIR%orca_plot.exe" {plot}')
         bat.append("popd")
+    shutil.copy2(orca_plot_run.__file__, os.path.join(job.out_dir, "orca_plot_run.py"))
     sh.append('echo "Done. Cube files are in each set folder."')
     bat.append("echo Done. Cube files are in each set folder.")
     paths = []
@@ -475,16 +472,18 @@ def run_job_locally(job: OrbitalJob, tools: Dict[str, Optional[str]],
                                       stderr=subprocess.STDOUT, creationflags=flags)
             if proc.returncode != 0 or not os.path.isfile(os.path.join(folder, st["loc_file"])):
                 log(f"  orca_loc failed (see {os.path.join(folder, 'loc.out')})", "bad")
+                with open(os.path.join(folder, "loc.out"), errors="replace") as fh:
+                    if job.method == 2 and "propint.tmp" in fh.read():     # seen with ORCA 6.0.1
+                        log("  This ORCA version cannot do Foster–Boys afterwards. Choose Pipek–Mezey or "
+                            "intrinsic bond orbitals.", "bad")
                 continue
             log("  localization done", "ok")
-        before = set(os.listdir(folder))
-        with open(os.path.join(folder, "plot.keys")) as fin, open(os.path.join(folder, "plot.out"), "w") as fout:
-            proc = subprocess.run([tools["orca_plot"], st["loc_file"], "-i"], cwd=folder, stdin=fin,
-                                  stdout=fout, stderr=subprocess.STDOUT, creationflags=flags)
-        new = sorted(f for f in set(os.listdir(folder)) - before if f.lower().endswith(".cube"))
-        if proc.returncode != 0 and not new:
-            log(f"  orca_plot failed (see {os.path.join(folder, 'plot.out')})", "bad")
+        try:
+            found = orca_plot_run.write_cubes(tools["orca_plot"], st["loc_file"], folder, st["orbitals"], job.grid)
+        except (orca_plot_run.PlotError, OSError) as exc:
+            log(f"  {exc}\n  See {os.path.join(folder, 'plot.out')}", "bad")
             continue
-        log(f"  {len(new)} cube file(s) written", "ok")
-        cubes += [os.path.join(folder, f) for f in new]
+        missing = len(st["orbitals"]) - len(found)
+        log(f"  {len(found)} cube file(s) written" + (f", {missing} missing" if missing else ""), "warn" if missing else "ok")
+        cubes += [found[n] for n in st["orbitals"] if n in found]
     return cubes

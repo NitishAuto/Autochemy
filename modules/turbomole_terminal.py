@@ -8,6 +8,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 from modules.embedded_terminal import EmbeddedTerminal, default_shell
+from modules import responsive
 from modules import turbomole_dialogs as dialogs
 
 
@@ -313,6 +314,7 @@ class TerminalDock:
         self.serial=0
         self.toggle=ttk.Button(module.main_frame,text='>_ Terminal',command=self.show)
         self.toggle.place(relx=1.0,x=-5,y=0,anchor='ne')
+        responsive.set_tab_trailing(module.main_frame,self.toggle)
         self.folder_text=tk.StringVar(master=self.dock)
         self.build(self.dock)
         self.panel=self.dock

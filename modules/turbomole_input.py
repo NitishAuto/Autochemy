@@ -6,8 +6,9 @@ import shutil
 import tkinter as tk
 from modules import turbomole_dialogs as filedialog
 from tkinter import ttk, messagebox
-from tkinter.scrolledtext import ScrolledText
+from modules.ui_kit import ScrolledText
 
+from modules import ui_level
 from modules.autochemy_viewer import AutoChemyViewer
 from modules.turbomole_dashboard import BOHR
 
@@ -291,6 +292,8 @@ class Creator(ttk.Frame):
                     w = (ttk.Combobox(page,values=default,textvariable=self.v[k],state='readonly',width=19)
                          if choices else ttk.Entry(page,textvariable=self.v[k],width=18))
                 w.grid(row=i,column=1,sticky='ew')
+        ui_level.advanced_by_text(bar, 'Reuse CC2 folder…', 'Vectors…')
+        ui_level.advanced(*(tabs.nametowidget(t) for t in tabs.tabs()[2:4]))
         self.mode = ttk.Label(left,text='Fresh setup  ·  closed shell')
         self.mode.pack(fill='x',pady=3)
         self.geo = ScrolledText(left,width=32,height=5,wrap='none',undo=True)

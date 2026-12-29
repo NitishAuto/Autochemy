@@ -5,7 +5,6 @@ __pycache__/
 *.pyc.*
 *.pyo
 *.pyd
-tests/
 # Virtual environments and build artifacts
 .venv/
 venv/
@@ -53,3 +52,9 @@ AutoChemy_User_Data/native_cache/
 AutoChemy_User_Data/ssh_connections.json
 AutoChemy_User_Data/ssh_remote_cache/
 .aider*
+
+# Not for the repository
+.pyarmor/
+outputs/
+AutoChemy_User_Data/*
+!AutoChemy_User_Data/bond_lengths.json

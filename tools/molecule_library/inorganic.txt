@@ -1,0 +1,51 @@
+# Name | SMILES | level | expected formula | note
+## Simple molecules / Hydrides and peroxides
+Hydrogen peroxide|OO|11|H2O2|Open-book shape.
+Hydrazine|NN|11|H4N2|Gauche conformer.
+Disilane|[SiH3][SiH3]|BSc|H6Si2|
+Water dimer|O.O|11|H4O2|One hydrogen bond, O...O about 2.9 Å.
+## Simple molecules / Nitrogen compounds
+Dinitrogen pentoxide|O=N(=O)ON(=O)=O|11|N2O5|
+Nitrous acid (trans)|O=NO|11|HNO2|
+Nitric acid|O=N(=O)O|10|HNO3|
+Hydrazoic acid|N=[N+]=[N-]|11|HN3|
+Chloramine|NCl|BSc|ClH2N|
+Isocyanic acid|N=C=O|BSc|CHNO|
+Isothiocyanic acid|N=C=S|BSc|CHNS|
+## Simple molecules / Oxoacids of sulfur
+Sulfuric acid|OS(O)(=O)=O|10|H2O4S|
+Sulfurous acid|OS(O)=O|11|H2O3S|
+Peroxomonosulfuric acid|OOS(O)(=O)=O|12|H2O5S|Caro's acid, with one peroxide bond.
+Peroxodisulfuric acid|OS(=O)(=O)OOS(O)(=O)=O|12|H2O8S2|Marshall's acid, with one peroxide bond.
+Disulfuric acid (oleum)|OS(=O)(=O)OS(O)(=O)=O|12|H2O7S2|S-O-S bridge.
+## Simple molecules / Oxoacids of phosphorus
+Phosphoric acid|OP(O)(O)=O|10|H3O4P|Tribasic.
+Phosphorous acid|O[PH](O)=O|12|H3O3P|One P-H bond, so dibasic.
+Hypophosphorous acid|O[PH2]=O|12|H3O2P|Two P-H bonds, so monobasic and reducing.
+Pyrophosphoric acid|OP(O)(=O)OP(O)(O)=O|12|H4O7P2|P-O-P bridge.
+Cyclotrimetaphosphoric acid|OP1(=O)OP(O)(=O)OP(O)(=O)O1|12|H3O9P3|(HPO3)3 ring.
+## Simple molecules / Oxoacids of the halogens, carbon and boron
+Hypochlorous acid|OCl|12|ClHO|
+Chlorous acid|OCl=O|12|ClHO2|
+Chloric acid|OCl(=O)=O|12|ClHO3|
+Perchloric acid|OCl(=O)(=O)=O|12|ClHO4|Strongest of the four oxoacids of chlorine.
+Carbonic acid|OC(O)=O|10|CH2O3|
+Boric acid|OB(O)O|11|BH3O3|Planar. A Lewis acid, not a proton donor.
+## Simple molecules / Sulfur and phosphorus halides
+Thionyl chloride|O=S(Cl)Cl|11|Cl2OS|Pyramidal.
+Sulfuryl chloride|O=S(=O)(Cl)Cl|12|Cl2O2S|Distorted tetrahedral.
+Phosphoryl chloride|O=P(Cl)(Cl)Cl|12|Cl3OP|
+Disulfur dichloride|ClSSCl|12|Cl2S2|
+## Ions / Polyatomic ions
+Hydrogencarbonate|OC([O-])=O|10|CHO3-|Bicarbonate.
+Hydrogensulfate|OS([O-])(=O)=O|10|HO4S-|
+Dihydrogenphosphate|OP(O)([O-])=O|11|H2O4P-|
+Hydrogenphosphate|OP([O-])([O-])=O|11|HO4P-2|
+Thiosulfate|[O-]S(=O)(=O)[S-]|11|O3S2-2|Used in iodometric titrations.
+Peroxodisulfate|[O-]S(=O)(=O)OOS([O-])(=O)=O|12|O8S2-2|Strong oxidant.
+Pyrosulfate|[O-]S(=O)(=O)OS([O-])(=O)=O|12|O7S2-2|
+Tetrathionate|[O-]S(=O)(=O)SSS([O-])(=O)=O|11|O6S4-2|Formed when iodine oxidises thiosulfate.
+Dithionate|[O-]S(=O)(=O)S([O-])(=O)=O|BSc|O6S2-2|S-S bond.
+Hydrazinium|[NH3+]N|BSc|H5N2+|
+Hydroxylammonium|[NH3+]O|BSc|H4NO+|
+Tetraborate (borax anion)|O[B-]12OB(O)O[B-](O)(OB(O)O1)O2|11|B4H4O9-2|[B4O5(OH)4]2-, with two BO3 and two BO4 units.

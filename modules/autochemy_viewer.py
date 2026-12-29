@@ -2,6 +2,8 @@ import math
 import time
 import tkinter as tk
 
+from modules.ui_kit import FlatButton
+
 
 class AutoChemyViewer:
     """Reusable high-quality lightweight molecular canvas viewer."""
@@ -48,6 +50,7 @@ class AutoChemyViewer:
         self._marquee_shift = False
         self._edit_press = None
         self._edit_started = False
+        self._build_from = None
         self._press = (0, 0)
         self._moved = False
         self._img_ref = None
@@ -56,7 +59,7 @@ class AutoChemyViewer:
         bg = "#0b1220" if self.is_dark else "#ffffff"
         edge = "#374151" if self.is_dark else "#cbd5e1"
         self.hint = "#9ca3af" if self.is_dark else "#475569"
-        self.canvas = tk.Canvas(parent, bg=bg, highlightthickness=1, highlightbackground=edge)
+        self.canvas = tk.Canvas(parent, bg=bg, highlightthickness=1, highlightbackground=edge, highlightcolor=edge)
         self.canvas.pack(fill=tk.BOTH, expand=True)
 
         self.show_labels = False
@@ -74,13 +77,22 @@ class AutoChemyViewer:
         self.ghost_norm = []         # Optional normalized coords matching self.norm frame
         self.ghost_bonds = []        # Optional list of (i, j)
         self.ghost_color = "#06b6d4"
+        self.overlay = None          # Optional painter over the molecule, see symmetry_view.SymmetryOverlay
         self.empty_hint = ""
         self.drag_hud_text = ""
         self.drag_pivot_3d = None    # Optional (x, y, z) in Angstrom
         self.drag_axis_3d = None     # Optional ((x1, y1, z1), (x2, y2, z2)) in Angstrom
+        # Editor only: values written on the molecule, and what a change of the current value moves
+        self.measures = []           # Kept labels, each a list of 2, 3 or 4 atom indices
+        self.moving = set()
+        self.on_build = None         # Build mode: callback(kind, info) with kind "click" or "drag"
+        self.on_context = None       # Right click without a drag: callback(x, y, atom, bond)
+        self.picked_by_box = False   # The last selection came from a box, so its order means nothing
 
         self.btn_frame = tk.Frame(self.canvas, bg=bg)
         self.btn_frame.place(relx=1.0, rely=0.0, anchor="ne", x=-8, y=8)
+        self.canvas.bind("<Configure>", self._fit_buttons, add="+")
+        self.btn_frame.bind("<Configure>", self._fit_buttons, add="+")
 
         def toggle_labels():
             self.show_labels = not self.show_labels
@@ -93,14 +105,14 @@ class AutoChemyViewer:
             self.request_draw(force=True)
 
         fg = "#ffffff" if self.is_dark else "#000000"
-        self.btn_labels = tk.Button(self.btn_frame, text="Labels", bg=bg, fg=fg, relief="flat", borderwidth=0, padx=7, pady=3, font=("TkDefaultFont",8), command=toggle_labels)
+        self.btn_labels = FlatButton(self.btn_frame, text="Labels", bg=bg, fg=fg, relief="flat", borderwidth=0, padx=7, pady=3, font=("TkDefaultFont",8), command=toggle_labels)
         self.btn_labels.pack(side=tk.LEFT, padx=2)
         
-        self.btn_numbers = tk.Button(self.btn_frame, text="Numbers", bg=bg, fg=fg, relief="flat", borderwidth=0, padx=7, pady=3, font=("TkDefaultFont",8), command=toggle_numbers)
+        self.btn_numbers = FlatButton(self.btn_frame, text="Numbers", bg=bg, fg=fg, relief="flat", borderwidth=0, padx=7, pady=3, font=("TkDefaultFont",8), command=toggle_numbers)
         self.btn_numbers.pack(side=tk.LEFT, padx=2)
 
         if self.show_publication_actions:
-            self.btn_pub_studio = tk.Button(
+            self.btn_pub_studio = FlatButton(
                 self.btn_frame,
                 text="Pub Studio",
                 bg=bg,
@@ -114,7 +126,7 @@ class AutoChemyViewer:
             )
             self.btn_pub_studio.pack(side=tk.LEFT, padx=2)
 
-            self.btn_cylview = tk.Button(
+            self.btn_cylview = FlatButton(
                 self.btn_frame,
                 text="CYLview",
                 bg=bg,
@@ -127,6 +139,8 @@ class AutoChemyViewer:
                 command=self.open_in_cylview,
             )
             self.btn_cylview.pack(side=tk.LEFT, padx=2)
+        for button in self.btn_frame.winfo_children():
+            button.configure(highlightthickness=0, activebackground=edge, activeforeground=fg)
 
         self._prepare_geometry()
         self._bind_events()
@@ -245,6 +259,15 @@ class AutoChemyViewer:
         y2, z2 = y * cp - z1 * sp, y * sp + z1 * cp
         return x1, y2, z2
 
+    def _fit_buttons(self, _event=None):
+        """In a narrow view, give the button row the view's width so that it wraps."""
+        room = self.canvas.winfo_width() - 16
+        buttons = [w for w in self.btn_frame.winfo_children() if w.winfo_manager()]
+        needed = sum(w.winfo_reqwidth() + 4 for w in buttons) + 2
+        width = max(60, min(room, needed))
+        if str(self.btn_frame.place_info().get("width", "")) != str(width):
+            self.btn_frame.place_configure(width=width)
+
     def request_draw(self, force=False):
         now_ms = time.perf_counter() * 1000.0
         if force or (now_ms - self._draw_state["last_ms"] >= 16.0):
@@ -290,7 +313,7 @@ class AutoChemyViewer:
         return float(self.extent) / max(1.0e-6, float(self.project_scale))
 
     def set_interaction_mode(self, mode: str):
-        valid = ("orbit", "box_select", "move", "rotate_group", "stretch")
+        valid = ("orbit", "box_select", "move", "rotate_group", "stretch", "build")
         if mode not in valid:
             return
         self.interaction_mode = mode
@@ -300,6 +323,7 @@ class AutoChemyViewer:
             "move": "fleur",
             "rotate_group": "exchange",
             "stretch": "sb_h_double_arrow",
+            "build": "pencil",
         }
         try:
             self.canvas.configure(cursor=cursor_map.get(mode, ""))
@@ -438,9 +462,12 @@ class AutoChemyViewer:
         return best_i
 
     def _on_double_click(self, ev):
+        idx = self._hit_test_atom(ev.x, ev.y)
+        if self.enable_editor_modes and (idx is None or self.interaction_mode not in ("orbit", "box_select")):
+            self._on_press(ev)  # a quick second click or drag; Tk reports it here only
+            return
         if not callable(self.on_atom_double_click):
             return
-        idx = self._hit_test_atom(ev.x, ev.y)
         if idx is not None:
             self.selected.add(idx)
             if idx not in self.selected_order:
@@ -454,7 +481,12 @@ class AutoChemyViewer:
 
     def _on_click(self, ev):
         best_i = self._hit_test_atom(ev.x, ev.y)
-        if best_i is None:
+        self.picked_by_box = False
+        bond = self.hit_test_bond(ev.x, ev.y, 7.0) if self.enable_editor_modes and best_i is None else None
+        if bond is not None and self.selected != set(bond):  # a click on a bond picks both of its atoms
+            self.selected = set(bond)
+            self.selected_order = list(bond)
+        elif best_i is None:
             self.selected.clear()
             self.selected_order = []
         else:
@@ -498,6 +530,10 @@ class AutoChemyViewer:
             self._marquee_cur = (ev.x, ev.y)
             self._marquee_shift = shift
             self.view["last"] = None
+        elif self.interaction_mode == "build":
+            self._build_from = self._hit_test_atom(ev.x, ev.y)
+            self._drag_kind = "orbit" if self._build_from is None else "build"
+            self.view["last"] = (ev.x, ev.y) if self._build_from is None else None
         elif self.interaction_mode in ("move", "rotate_group", "stretch"):
             self._drag_kind = "edit"
             self._edit_press = (ev.x, ev.y, shift)
@@ -536,6 +572,17 @@ class AutoChemyViewer:
             self._moved = True
             self._marquee_cur = (ev.x, ev.y)
             self._draw_marquee_overlay()
+            return
+
+        if kind == "build":
+            if not self._moved and abs(ev.x - self._press[0]) + abs(ev.y - self._press[1]) < 6:
+                return
+            self._moved = True
+            self.canvas.delete("marquee")
+            x0, y0, _z = self.last.get(self._build_from, (*self._press, 0))
+            over = self._hit_test_atom(ev.x, ev.y)
+            x1, y1 = self.last[over][:2] if over is not None else (ev.x, ev.y)
+            self.canvas.create_line(x0, y0, x1, y1, fill="#d97706", width=4, capstyle="round", tags="marquee")
             return
 
         if kind == "edit":
@@ -604,6 +651,19 @@ class AutoChemyViewer:
         kind = self._drag_kind
         self._drag_kind = None
         btn = int(getattr(_ev, "num", 1) or 1)
+        still = not self._moved and abs(_ev.x - self._press[0]) + abs(_ev.y - self._press[1]) < 4
+        if btn != 1 and still and callable(self.on_context):
+            self._marquee_start = self._marquee_cur = self.view["last"] = None
+            atom = self._hit_test_atom(_ev.x, _ev.y)
+            self.on_context(_ev.x, _ev.y, atom, None if atom is not None else self.hit_test_bond(_ev.x, _ev.y))
+            return
+        if self.interaction_mode == "build" and btn == 1 and callable(self.on_build) and (kind == "build" or still):
+            self.canvas.delete("marquee")
+            self.view["last"] = None
+            info = {"x": _ev.x, "y": _ev.y, "start": self._build_from, "atom": self._hit_test_atom(_ev.x, _ev.y)}
+            info["bond"] = self.hit_test_bond(_ev.x, _ev.y, 7.0) if info["atom"] is None else None
+            self.on_build("drag" if self._moved else "click", info)
+            return
         if kind == "marquee":
             self.canvas.delete("marquee")
             ms = self._marquee_start
@@ -619,6 +679,7 @@ class AutoChemyViewer:
                 else:
                     self.selected = set(hits)
                     self.selected_order = list(hits)
+                self.picked_by_box = True
                 self._emit_selection()
                 self.request_draw(force=True)
             elif btn == 1 and not self._moved and abs(_ev.x - self._press[0]) + abs(_ev.y - self._press[1]) < 4:
@@ -676,7 +737,7 @@ class AutoChemyViewer:
                     font=("TkDefaultFont", 10),
                 )
             return
-        zoom = self.view["zoom"]
+        zoom = self.view["zoom"]*(1.0 if self.overlay is None else .86)  # room for the ends of the axes
         sc = min(w,h)*.395*zoom
         # Camera-space radii follow the same scale as projected coordinates.
         unit = min(sc/max(.95,self.extent),min(w,h)*.38*zoom)
@@ -696,8 +757,12 @@ class AutoChemyViewer:
         depth.sort()
         edges = [(i,j,self.bond_order.get((i,j),1)) for i,j in self.bonds]
         image = style.molecule(self.canvas,atoms,edges,max(1.1,radius*.365),self.view["last"] is not None)
+        if self.overlay is not None:
+            image = self.overlay.paint(image,self,atoms,max(1.1,radius*.365))
         self._img_ref = ImageTk.PhotoImage(image,master=self.canvas)
         self.canvas.create_image(0,0,image=self._img_ref,anchor="nw")
+        if self.overlay is not None:
+            self.overlay.label(self.canvas)
         if getattr(self, "show_ghost", False) and self.ghost_norm:
             gcol = getattr(self, "ghost_color", "#06b6d4")
             gpts = []
@@ -741,6 +806,11 @@ class AutoChemyViewer:
             x,y,_ = self.last[i]
             r = self.hit_radius[i]+3
             self.canvas.create_oval(x-r,y-r,x+r,y+r,outline="#16cbb4" if self.is_dark else "#00897e",width=2)
+        for i in self.moving:
+            if i in self.last:
+                x,y,_ = self.last[i]
+                r = self.hit_radius[i]+(6 if i in self.selected else 3)
+                self.canvas.create_oval(x-r,y-r,x+r,y+r,outline="#f59e0b",width=1.5,dash=(3,3))
         if self.drag_axis_3d is not None:
             cx, cy, cz = self._center
             ex_r = max(1e-9, self.extent)
@@ -797,12 +867,16 @@ class AutoChemyViewer:
         if w>=345 and h>=170:
             if self.enable_editor_modes:
                 hints = {
-                    "orbit": "Mode: Orbit  ·  Left-drag: rotate  ·  Right-drag: box-select  ·  Scroll: zoom  ·  Click: select",
-                    "box_select": "Mode: Box Select  ·  Drag: box-select (Shift adds)  ·  Middle-drag: orbit  ·  Scroll: zoom",
-                    "move": "Mode: Move Group  ·  Left-drag: move  ·  Shift+drag: depth  ·  Right-drag: box-select",
-                    "rotate_group": "Mode: Rotate Group  ·  Left-drag: rotate  ·  Shift+drag: twist bond  ·  Right-drag: box-select",
-                    "stretch": "Mode: Stretch Bond  ·  Left-drag: stretch/compress bond or group  ·  Right-drag: box-select",
+                    "orbit": "Drag: rotate  ·  Scroll: zoom  ·  Click atoms or a bond: select  ·  Right-click: menu",
+                    "build": "Click an atom: change it  ·  Drag from an atom: add one  ·  Click a bond: 1, 2, 3  ·  Right-click: menu",
+                    "box_select": "Drag: box-select (Shift adds)  ·  Middle-drag: orbit  ·  Scroll: zoom",
+                    "move": "Left-drag: move  ·  Shift+drag: depth  ·  Right-drag: box-select",
+                    "rotate_group": "Left-drag: rotate  ·  Shift+drag: twist bond  ·  Right-drag: box-select",
+                    "stretch": "Left-drag: stretch/compress bond or group  ·  Right-drag: box-select",
                 }
+                if w < 520:
+                    hints["orbit"] = "Drag: rotate  ·  Click: select  ·  Right-click: menu"
+                    hints["build"] = "Click an atom: change  ·  Drag from it: add"
                 hint_txt = hints.get(self.interaction_mode, hints["orbit"])
             else:
                 hint_txt = "Drag to rotate   ·   Scroll to zoom   ·   Click to select"
@@ -827,7 +901,15 @@ class AutoChemyViewer:
                 self.canvas.create_text(sx+1, sy+1, text=text, fill=outline_color)
                 self.canvas.create_text(sx, sy, text=text, fill=text_color)
 
-        if len(self.selected_order) == 2:
+        if self.enable_editor_modes:
+            current = self.selected_order if 2 <= len(self.selected_order) <= 4 else []
+            taken = []
+            if current:
+                self._draw_measure(current, w, h, True, taken)
+            for item in self.measures:
+                if item != current and max(item) < len(self.coords):
+                    self._draw_measure(item, w, h, False, taken)
+        elif len(self.selected_order) == 2:
             i, j = self.selected_order
             x1, y1, z1 = self.coords[i]
             x2, y2, z2 = self.coords[j]
@@ -876,3 +958,53 @@ class AutoChemyViewer:
                 self.canvas.create_text(8, 28, anchor="nw", fill=self.hint,  text=f"Dihedral: {dih:.2f}°")
         elif len(self.selected_order) > 4:
             self.canvas.create_text(8, 28, anchor="nw", fill=self.hint, text=f"Selected: {len(self.selected)} atoms")
+
+    def _draw_measure(self, item, w, h, current, taken):
+        """Write a distance, angle or dihedral on the molecule."""
+        from modules import mol_build
+        color = "#f59e0b" if current else ("#38bdf8" if self.is_dark else "#0369a1")
+        points = [self.last[i][:2] for i in item]
+        value = mol_build.measure(self.rows, item)
+        for i, j in zip(item, item[1:]):  # from rim to rim
+            (x0, y0), (x1, y1) = self.last[i][:2], self.last[j][:2]
+            long = math.hypot(x1 - x0, y1 - y0)
+            a, b = self.hit_radius[i] + 3, self.hit_radius[j] + 3
+            if long > a + b + 4:
+                ux, uy = (x1 - x0) / long, (y1 - y0) / long
+                self.canvas.create_line(x0 + a * ux, y0 + a * uy, x1 - b * ux, y1 - b * uy, fill=color, width=2, dash=(5, 3))
+        if len(item) == 3:
+            text = f"{value:.1f}°"
+            here = [self.norm[i] for i in item]
+            arms = [[here[k][c] - here[1][c] for c in range(3)] for k in (0, 2)]
+            size = [max(1e-9, math.sqrt(sum(v * v for v in arm))) for arm in arms]
+            reach = 0.45 * min(size)
+            arc = []
+            for step in range(13):
+                t = step / 12
+                d = [(1 - t) * arms[0][c] / size[0] + t * arms[1][c] / size[1] for c in range(3)]
+                long = max(1e-9, math.sqrt(sum(v * v for v in d)))
+                x, y, _z = self._project([here[1][c] + reach * d[c] / long for c in range(3)])
+                arc += [w * 0.5 + x * self.project_scale, h * 0.5 - y * self.project_scale]
+            self.canvas.create_line(*arc, fill=color, width=2, smooth=True)
+            x, y = arc[12], arc[13]
+            away = math.hypot(x - points[1][0], y - points[1][1]) or 1.0
+            x, y = x + 20 * (x - points[1][0]) / away, y + 14 * (y - points[1][1]) / away
+        else:
+            text = f"{value:.3f} Å" if len(item) == 2 else f"{value:.1f}°"
+            (x0, y0), (x1, y1) = points[-3:-1] if len(item) == 4 else points
+            long = math.hypot(x1 - x0, y1 - y0) or 1.0
+            nx, ny = -(y1 - y0) / long, (x1 - x0) / long
+            if ny > 0:  # above the bond
+                nx, ny = -nx, -ny
+            x, y = (x0 + x1) / 2 + 30 * nx, (y0 + y1) / 2 + 20 * ny
+        x, y = min(max(x, 32), w - 32), min(max(y, 12), h - 12)
+        while any(abs(x - a) < 62 and abs(y - b) < 21 for a, b in taken) and y < h - 12:
+            y += 7
+        taken.append((x, y))
+        label = self.canvas.create_text(x, y, text=text, fill="#ffffff", font=("TkDefaultFont", 10, "bold"))
+        x0, y0, x1, y1 = self.canvas.bbox(label)
+        self.canvas.create_rectangle(x0 - 5, y0 - 2, x1 + 5, y1 + 2, fill="#b45309" if current else "#0369a1", outline="")
+        self.canvas.tag_raise(label)
+        if current:  # the order of the clicks
+            for k, (x, y) in enumerate(points):
+                self.canvas.create_text(x, y, text=str(k + 1), fill="#ffffff", font=("TkDefaultFont", 10, "bold"))

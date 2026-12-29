@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 
 from modules.base_module import BaseModule
-from modules import app_theme
+from modules import app_theme, ui_level
 
 try:
     from matplotlib.figure import Figure
@@ -249,14 +249,14 @@ class MLAnalysisModule(BaseModule):
 
         header = ttk.Frame(self.main_frame)
         header.pack(fill=tk.X, pady=(0, 8))
-        ttk.Label(header, text="Machine Learning Studio", font=("Segoe UI", 16, "bold")).pack(side=tk.LEFT)
         btn_csv = ttk.Button(header, text="Load CSV", command=self.browse)
-        btn_csv.pack(side=tk.LEFT, padx=(15, 4))
+        btn_csv.pack(side=tk.LEFT, padx=(0, 4))
         if ui_icons is not None:
             ui_icons.attach_icon(btn_csv, "folder", 15)
         ttk.Button(header, text="Save model…", command=self.save_model).pack(side=tk.LEFT, padx=4)
         ttk.Button(header, text="Load model…", command=self.load_model).pack(side=tk.LEFT, padx=4)
         ttk.Button(header, text="Export results…", command=self.export_results).pack(side=tk.LEFT, padx=4)
+        ui_level.advanced_by_text(header, "Save model…", "Load model…", "Export results…")
         self.status_var = tk.StringVar(value="Load a CSV of descriptors to begin.")
         ttk.Label(header, textvariable=self.status_var, font=("Segoe UI", 9, "italic")).pack(side=tk.RIGHT)
 
@@ -289,10 +289,7 @@ class MLAnalysisModule(BaseModule):
 
         run_row = ttk.Frame(left)
         run_row.pack(fill=tk.X, pady=(6, 4), padx=2)
-        self.run_btn = tk.Button(run_row, text="▶  Train & Evaluate", bg="#0284c7", fg="#ffffff",
-                                 activebackground="#0369a1", activeforeground="#ffffff",
-                                 font=("Segoe UI", 11, "bold"), relief=tk.FLAT, pady=6, cursor="hand2",
-                                 command=self.run)
+        self.run_btn = ttk.Button(run_row, text="▶  Train & Evaluate", style="Accent.TButton", command=self.run)
         self.run_btn.pack(side=tk.LEFT, fill=tk.X, expand=True)
         ttk.Button(run_row, text="Stop", command=self._request_stop).pack(side=tk.LEFT, padx=(6, 0))
         self.progress = ttk.Progressbar(left, mode="determinate")
@@ -312,6 +309,8 @@ class MLAnalysisModule(BaseModule):
             setattr(self, attr, f)
             self.nb.add(f, text=title)
             builder(f)
+
+        ui_level.advanced(self.tab_diag, self.tab_log)
 
         self._configure_tags()
         self._draw_data_plot()

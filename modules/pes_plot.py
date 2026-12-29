@@ -14,6 +14,8 @@ from fractions import Fraction
 import tempfile
 import subprocess
 
+from modules import safe_store, ui_level
+from modules.ui_kit import FlatButton
 from modules.base_module import BaseModule
 from modules.orca_parser import ORCAParser
 
@@ -25,6 +27,7 @@ try:
         except Exception:
             pass
     from matplotlib.figure import Figure
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
     from matplotlib.collections import LineCollection
     from matplotlib.colors import LinearSegmentedColormap
@@ -70,9 +73,8 @@ _FLOW_STADIUM_SEGS = 64
 _FLOW_ZOOM_EPS = 1e-12
 _FLOW_ZOOM_MAX = 6.5
 # Fit view: tighter allowed viewport ⇒ lower zoom ⇒ more whitespace; capsule gap uses full AABBs not just centers.
-_FLOW_FIT_VIEWPORT_FRAC = 0.70
-_FLOW_FIT_MIN_CENTER_SEP_PX = 72.0
-_FLOW_FIT_MIN_RECT_GAP_PX = 22.0
+_FLOW_FIT_VIEWPORT_FRAC = 0.96
+_FLOW_FIT_MAX_ZOOM = 1.5  # a small diagram is not blown up beyond this
 _FLOW_BOX_DISPLAY = ("Small", "Medium", "Large", "X-Large")
 _FLOW_BOX_DISPLAY_TO_KEY = {"Small": "small", "Medium": "medium", "Large": "large", "X-Large": "xlarge"}
 _FLOW_BOX_KEY_TO_DISPLAY = {v: k for k, v in _FLOW_BOX_DISPLAY_TO_KEY.items()}
@@ -566,7 +568,7 @@ class PESPlotModule(BaseModule):
         self.edge_links = {}
         self._next_species_id = 1
         self._plot_canvas = None
-        self._energy_unit = tk.StringVar(value="kcal mol$^{-1}$")
+        self._energy_unit = tk.StringVar(value="kcal/mol")
         self._plot_energy_basis = tk.StringVar(value="G")
         self._grid_mode = tk.StringVar(value="Hide: All except Plot")
         self._ref_name = tk.StringVar(value="")
@@ -740,6 +742,11 @@ class PESPlotModule(BaseModule):
         fs_nm = max(2, min(want_nm_1, cap_nm))
 
         return fs_nm, want_ev if split_layout else None, None
+    def _set_energy_unit(self, unit) -> None:
+        """Restore a saved unit. Older projects hold the axis-label markup instead of the unit's name."""
+        if unit:
+            self._energy_unit.set("kcal/mol" if "$" in str(unit) else str(unit))
+
     def _flow_rel_energy_display(self, rel_energy_val) -> str:
         """String for flow pill (matches selected energy unit; no suffix — unit is in Energy combobox)."""
         if rel_energy_val is None:
@@ -803,93 +810,8 @@ class PESPlotModule(BaseModule):
         uh = max(72.0, float(usable_h))
         return bw <= uw + 0.5 and bh <= uh + 0.5
 
-    @staticmethod
-    def _flow_sep_axis(a0: float, a1: float, b0: float, b1: float) -> float:
-        """Separation along one axis between [a0,a1] and [b0,b1]; negative = overlap extent."""
-        aa0, aa1 = (a0, a1) if a0 <= a1 else (a1, a0)
-        bb0, bb1 = (b0, b1) if b0 <= b1 else (b1, b0)
-        if aa1 <= bb0:
-            return float(bb0 - aa1)
-        if bb1 <= aa0:
-            return float(aa0 - bb1)
-        return -float(min(aa1, bb1) - max(aa0, bb0))
-
-    def _flow_pair_rect_gap_px(
-        self,
-        ax1: float,
-        ay1: float,
-        ax2: float,
-        ay2: float,
-        bx1: float,
-        by1: float,
-        bx2: float,
-        by2: float,
-    ) -> float:
-        """Min edge-edge distance between two axis-aligned rects; negative if overlapping area."""
-        sx = self._flow_sep_axis(ax1, ax2, bx1, bx2)
-        sy = self._flow_sep_axis(ay1, ay2, by1, by2)
-        if sx >= 0.0 and sy >= 0.0:
-            return float(math.hypot(sx, sy))
-        if sx < 0.0 <= sy:
-            return float(sy)
-        if sy < 0.0 <= sx:
-            return float(sx)
-        return float(min(sx, sy))
-
-    def _flow_min_pairwise_center_separation_px(self, z: float) -> float:
-        """Smallest distance between node centers on the flow canvas at zoom z (pixels)."""
-        plotted = [sp for sp in self.species if self._species_on_flow_canvas(sp)]
-        if len(plotted) < 2:
-            return 1e9
-        zz = float(z)
-        md = 1e30
-        for i, spi in enumerate(plotted):
-            sx = float(spi.get("x", 50)) * zz
-            sy = float(spi.get("y", 100)) * zz
-            bsi = self._flow_effective_box_scale(spi)
-            wi, hi = self._flow_box_dims(spi, zz, bsi)
-            cxi = sx + wi * 0.5
-            cyi = sy + hi * 0.5
-            for j in range(i + 1, len(plotted)):
-                spj = plotted[j]
-                tx = float(spj.get("x", 50)) * zz
-                ty = float(spj.get("y", 100)) * zz
-                bsj = self._flow_effective_box_scale(spj)
-                wj, hj = self._flow_box_dims(spj, zz, bsj)
-                md = min(md, math.hypot(cxi - (tx + wj * 0.5), cyi - (ty + hj * 0.5)))
-        return md if md < 1e29 else 1e9
-
-    def _flow_min_pairwise_node_rect_gap_px(self, z: float) -> float:
-        """Smallest pairwise gap between node bounding rectangles (captures overlapping pills vs center-only misses)."""
-        plotted = [sp for sp in self.species if self._species_on_flow_canvas(sp)]
-        if len(plotted) < 2:
-            return 1e9
-        zz = float(z)
-        boxes: list[tuple[float, float, float, float]] = []
-        for sp in plotted:
-            sx = float(sp.get("x", 50)) * zz
-            sy = float(sp.get("y", 100)) * zz
-            bs = self._flow_effective_box_scale(sp)
-            w, h = self._flow_box_dims(sp, zz, bs)
-            boxes.append((sx, sy, sx + w, sy + h))
-        md = 1e30
-        for i in range(len(boxes)):
-            ax1, ay1, ax2, ay2 = boxes[i]
-            for j in range(i + 1, len(boxes)):
-                bx1, by1, bx2, by2 = boxes[j]
-                md = min(md, self._flow_pair_rect_gap_px(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2))
-        return md if md < 1e29 else 1e9
-
-    def _flow_fit_spacing_ok(self, z: float) -> bool:
-        """Fit view readability: enough space between capsules and centers."""
-        if self._flow_min_pairwise_center_separation_px(z) + 1e-6 < _FLOW_FIT_MIN_CENTER_SEP_PX:
-            return False
-        if self._flow_min_pairwise_node_rect_gap_px(z) + 1e-6 < _FLOW_FIT_MIN_RECT_GAP_PX:
-            return False
-        return True
-
     def _flow_fit_zoom_view(self):
-        """Fit full diagram in view with breathing room; zoom out until pills do not visually stack/overlap."""
+        """Show the whole diagram as large as the window allows."""
         c = getattr(self, "flow_canvas", None)
         if c is None:
             return
@@ -903,7 +825,7 @@ class PESPlotModule(BaseModule):
             pass
         vw = max(220, int(c.winfo_width()))
         vh = max(180, int(c.winfo_height()))
-        marg = max(132, vw // 22 + vh // 22)
+        marg = 24
         ux = max(120.0, float(vw - marg)) * _FLOW_FIT_VIEWPORT_FRAC
         uy = max(100.0, float(vh - marg)) * _FLOW_FIT_VIEWPORT_FRAC
         plotted = [sp for sp in self.species if self._species_on_flow_canvas(sp)]
@@ -914,13 +836,11 @@ class PESPlotModule(BaseModule):
             except Exception:
                 pass
             return
-        if self._flow_zoom_fits_viewport(_FLOW_ZOOM_MAX, ux, uy):
-            best = float(_FLOW_ZOOM_MAX)
-        elif not self._flow_zoom_fits_viewport(_FLOW_ZOOM_EPS, ux, uy):
-            best = float(_FLOW_ZOOM_EPS)
+        if self._flow_zoom_fits_viewport(_FLOW_FIT_MAX_ZOOM, ux, uy):
+            best = float(_FLOW_FIT_MAX_ZOOM)
         else:
-            lo = float(_FLOW_ZOOM_EPS)
-            hi = float(_FLOW_ZOOM_MAX)
+            # The boxes have a smallest size, so a very large diagram may never fit. Stop at 5 % then.
+            lo, hi = 0.05, float(_FLOW_FIT_MAX_ZOOM)
             for _ in range(42):
                 mid = (lo + hi) * 0.5
                 if self._flow_zoom_fits_viewport(mid, ux, uy):
@@ -928,19 +848,6 @@ class PESPlotModule(BaseModule):
                 else:
                     hi = mid
             best = lo
-        d1_c = self._flow_min_pairwise_center_separation_px(1.0)
-        if d1_c < 1e6 and d1_c > 1e-9:
-            best = min(best, float(_FLOW_FIT_MIN_CENTER_SEP_PX / d1_c))
-        d1_r = self._flow_min_pairwise_node_rect_gap_px(1.0)
-        if d1_r > 1e-6:
-            best = min(best, float(_FLOW_FIT_MIN_RECT_GAP_PX / d1_r))
-        for _ in range(56):
-            if self._flow_fit_spacing_ok(best):
-                break
-            nb = max(float(_FLOW_ZOOM_EPS), best * 0.88)
-            if nb >= best - 1e-14:
-                break
-            best = nb
         self._flow_zoom = self._flow_clamp_zoom(best)
         self._draw_flow()
         self._flow_scroll_content_center_on_bounds()
@@ -1071,12 +978,12 @@ class PESPlotModule(BaseModule):
         ).pack(anchor="w", padx=12, pady=(12, 4))
         tk.Label(top, text=f"Starting box: {nm}").pack(anchor="w", padx=12, pady=(0, 8))
         var = tk.StringVar(value="self")
-        fr = tk.Frame(top)
+        fr = ttk.Frame(top)
         fr.pack(anchor="w", padx=12, pady=4)
-        tk.Radiobutton(fr, text="This species only", variable=var, value="self").pack(anchor="w")
-        tk.Radiobutton(fr, text="This + downstream (follow arrows forward)", variable=var, value="down").pack(anchor="w")
-        tk.Radiobutton(fr, text="This + upstream (reverse arrows)", variable=var, value="up").pack(anchor="w")
-        tk.Radiobutton(fr, text="Full connected pathway (all boxes linked undirected)", variable=var, value="conn").pack(anchor="w")
+        ttk.Radiobutton(fr, text="This species only", variable=var, value="self").pack(anchor="w")
+        ttk.Radiobutton(fr, text="This + downstream (follow arrows forward)", variable=var, value="down").pack(anchor="w")
+        ttk.Radiobutton(fr, text="This + upstream (reverse arrows)", variable=var, value="up").pack(anchor="w")
+        ttk.Radiobutton(fr, text="Full connected pathway (all boxes linked undirected)", variable=var, value="conn").pack(anchor="w")
 
         def _ok():
             mode = var.get()
@@ -1097,8 +1004,8 @@ class PESPlotModule(BaseModule):
 
         bf = tk.Frame(top)
         bf.pack(pady=12)
-        tk.Button(bf, text="OK", width=10, command=_ok).pack(side=tk.LEFT, padx=6)
-        tk.Button(bf, text="Cancel", width=10, command=_cancel).pack(side=tk.LEFT, padx=6)
+        ttk.Button(bf, text="OK", style="Accent.TButton", width=10, command=_ok).pack(side=tk.LEFT, padx=6)
+        ttk.Button(bf, text="Cancel", width=10, command=_cancel).pack(side=tk.LEFT, padx=6)
         top.protocol("WM_DELETE_WINDOW", _cancel)
         try:
             top.geometry(f"+{parent.winfo_rootx() + 48}+{parent.winfo_rooty() + 48}")
@@ -1224,12 +1131,12 @@ class PESPlotModule(BaseModule):
         ).pack(anchor="w", padx=12, pady=(12, 4))
         tk.Label(top, text=f"Starting box: {nm}").pack(anchor="w", padx=12, pady=(0, 8))
         var = tk.StringVar(value="self")
-        fr = tk.Frame(top)
+        fr = ttk.Frame(top)
         fr.pack(anchor="w", padx=12, pady=4)
-        tk.Radiobutton(fr, text="This species only", variable=var, value="self").pack(anchor="w")
-        tk.Radiobutton(fr, text="This + downstream (follow arrows forward)", variable=var, value="down").pack(anchor="w")
-        tk.Radiobutton(fr, text="This + upstream (reverse arrows)", variable=var, value="up").pack(anchor="w")
-        tk.Radiobutton(fr, text="Full connected pathway (all boxes linked undirected)", variable=var, value="conn").pack(anchor="w")
+        ttk.Radiobutton(fr, text="This species only", variable=var, value="self").pack(anchor="w")
+        ttk.Radiobutton(fr, text="This + downstream (follow arrows forward)", variable=var, value="down").pack(anchor="w")
+        ttk.Radiobutton(fr, text="This + upstream (reverse arrows)", variable=var, value="up").pack(anchor="w")
+        ttk.Radiobutton(fr, text="Full connected pathway (all boxes linked undirected)", variable=var, value="conn").pack(anchor="w")
 
         def _ok():
             mode = var.get()
@@ -1250,8 +1157,8 @@ class PESPlotModule(BaseModule):
 
         bf = tk.Frame(top)
         bf.pack(pady=12)
-        tk.Button(bf, text="OK", width=10, command=_ok).pack(side=tk.LEFT, padx=6)
-        tk.Button(bf, text="Cancel", width=10, command=_cancel).pack(side=tk.LEFT, padx=6)
+        ttk.Button(bf, text="OK", style="Accent.TButton", width=10, command=_ok).pack(side=tk.LEFT, padx=6)
+        ttk.Button(bf, text="Cancel", width=10, command=_cancel).pack(side=tk.LEFT, padx=6)
         top.protocol("WM_DELETE_WINDOW", _cancel)
         try:
             top.geometry(f"+{parent.winfo_rootx() + 48}+{parent.winfo_rooty() + 48}")
@@ -1608,7 +1515,7 @@ class PESPlotModule(BaseModule):
             self._apply_project_snapshot(snapshot)
 
         try:
-            self._energy_unit.set(state.get("energy_unit", self._energy_unit.get()))
+            self._set_energy_unit(state.get("energy_unit"))
         except Exception:
             pass
         try:
@@ -1675,10 +1582,6 @@ class PESPlotModule(BaseModule):
         # Load existing list
         self.main_frame.after(100, self._refresh_project_list)
 
-        head = ttk.Frame(self.main_frame)
-        head.pack(fill=tk.X, pady=(0, 8))
-        ttk.Label(head, text="Potential Energy Plot Maker").pack(side=tk.LEFT)
-
         btns = ttk.Frame(self.main_frame)
         btns.pack(fill=tk.X, pady=(0, 8), ipady=2)
         self._plot_btn_top = self._create_animated_plot_button(btns)
@@ -1699,6 +1602,8 @@ class PESPlotModule(BaseModule):
         tools_menu.add_command(label="Clear Panel...", command=self._clear_panel_with_prompt)
         tools_mb["menu"] = tools_menu
         tools_mb.pack(side=tk.LEFT, padx=(2, 4))
+        ui_level.advanced_by_text(proj_bar, "Delete", "Import Proj", "Export Proj")
+        ui_level.advanced_by_text(btns, "+ Normal", "Recompute", "Tools")
 
         ref_row = ttk.Frame(self.main_frame)
         ref_row.pack(fill=tk.X, pady=(0, 8))
@@ -1713,7 +1618,7 @@ class PESPlotModule(BaseModule):
         cb_unit.bind("<<ComboboxSelected>>", lambda _e: self._recompute())
 
         # Main splitter: top table area, bottom flow+plot area
-        self.main_split = tk.PanedWindow(self.main_frame, orient=tk.VERTICAL, sashrelief=tk.RAISED, sashwidth=6)
+        self.main_split = tk.PanedWindow(self.main_frame, orient=tk.VERTICAL, sashrelief=tk.FLAT, sashwidth=7, bd=0)
         self.main_split.pack(fill=tk.BOTH, expand=True)
 
         # Top: unified table + row editor
@@ -1860,7 +1765,7 @@ class PESPlotModule(BaseModule):
         self._tree_drop_line = tk.Frame(self.tree, bg="#2563eb", height=2)
 
         # Bottom: flow + plot split
-        self.bottom_split = tk.PanedWindow(self.main_split, orient=tk.VERTICAL, sashrelief=tk.RAISED, sashwidth=8)
+        self.bottom_split = tk.PanedWindow(self.main_split, orient=tk.VERTICAL, sashrelief=tk.FLAT, sashwidth=8, bd=0)
         flow_outer = ttk.LabelFrame(self.bottom_split, text="Reaction flow diagram", padding=6)
         self._flow_outer = flow_outer
         flow_canvas_wrap = ttk.Frame(flow_outer)
@@ -2697,9 +2602,38 @@ class PESPlotModule(BaseModule):
                 pass
         self._style_ref_popdown()
 
+    @staticmethod
+    def _total_with_correction(value, main_e, gibbs, thermal, sp_e):
+        """
+        Total G or H (value, as printed) with the single point energy in place of the electronic energy of the file.
+        A file with frequencies only prints G and H without any electronic energy. They are then corrections, not totals:
+        added to sp_e if there is one, otherwise the total is unknown (None).
+        """
+        el = main_e
+        if el is None and gibbs is not None and thermal is not None:
+            el = gibbs - thermal  # the electronic energy the program used
+        if value is None:
+            return None
+        if el is None:
+            return value
+        if sp_e is not None:
+            return sp_e + (value - el)
+        return value if abs(el) > 1e-6 else None
+
     def _extract_species_energy(self, sp):
         main_out = (sp.get("main_out") or "").strip()
         if not main_out or not os.path.isfile(main_out):
+            g_corr, h_corr = sp.get("g_corr"), sp.get("h_corr")
+            if sp.get("main_e") is None:
+                # Totals stored by an older version that were only corrections (see above).
+                parts = (None, sp.get("gibbs"), sp.get("thermal"), sp.get("sp_e"))
+                try:
+                    if g_corr is not None and sp.get("gibbs") is not None and abs(g_corr - sp["gibbs"]) < 1e-9:
+                        g_corr = self._total_with_correction(sp["gibbs"], *parts)
+                    if h_corr is not None and sp.get("enthalpy") is not None and abs(h_corr - sp["enthalpy"]) < 1e-9:
+                        h_corr = self._total_with_correction(sp["enthalpy"], *parts)
+                except TypeError:
+                    pass
             return {
                 "main_model": "",
                 "sp_model": "",
@@ -2711,8 +2645,8 @@ class PESPlotModule(BaseModule):
                 "s2": sp.get("s2"),
                 "s2_dev": sp.get("s2_dev"),
                 "e_corr": sp.get("e_corr"),
-                "g_corr": sp.get("g_corr"),
-                "h_corr": sp.get("h_corr"),
+                "g_corr": g_corr,
+                "h_corr": h_corr,
                 "normal_term": sp.get("normal_term"),
                 "imag_modes": sp.get("imag_modes"),
             }
@@ -2747,20 +2681,9 @@ class PESPlotModule(BaseModule):
                 sp_model = ""
                 sp_term = True
 
-        base_e = sp_e if sp_e is not None else main_e
-        e_corr = base_e
-        g_corr = None
-        if base_e is not None and thermal is not None:
-            g_corr = base_e + thermal
-        elif gibbs is not None:
-            g_corr = gibbs
-        h_corr = None
-        if enthalpy is not None and main_e is not None:
-            h_thermal = enthalpy - main_e
-            h_base = sp_e if sp_e is not None else main_e
-            h_corr = h_base + h_thermal
-        elif enthalpy is not None:
-            h_corr = enthalpy
+        e_corr = sp_e if sp_e is not None else main_e
+        g_corr = self._total_with_correction(gibbs, main_e, gibbs, thermal, sp_e)
+        h_corr = self._total_with_correction(enthalpy, main_e, gibbs, thermal, sp_e)
         # Apply species stoichiometry only to plotted species (TS/Intermediates)
         # at G(total) stage, as requested.
         if g_corr is not None and sp.get("plot", False):
@@ -2802,6 +2725,27 @@ class PESPlotModule(BaseModule):
             if is_override and k in ans:
                 ans[k] = sp.get(k)
         return ans
+
+    def _species_by_id(self, sid):
+        return next((s for s in self.species if s.get("id") == sid), None)
+
+    def _missing_energy_text(self, basis: str) -> str:
+        """One or two plain sentences about points that cannot be shown for E, G or H. Empty when all are known."""
+        info = (getattr(self, "_missing_energy", None) or {}).get((basis or "G").strip().upper())
+        if not info:
+            return ""
+        word = {"E": "electronic energy (E)", "G": "Gibbs energy (G)", "H": "enthalpy (H)"}.get(basis, basis)
+
+        def _some(names):
+            return ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
+
+        parts = []
+        if info["no_energy"]:
+            parts.append(f"No {word} found for: {_some(info['no_energy'])}.")
+        if info["not_shown"]:
+            why = "" if info["no_energy"] else " (not connected to the reference)"
+            parts.append(f"Not shown{why}: {_some(info['not_shown'])}.")
+        return " ".join(parts)
 
     def _recompute(self, force_reload: bool = False):
         if force_reload:
@@ -2849,21 +2793,32 @@ class PESPlotModule(BaseModule):
         adj_fwd = {sid: [] for sid in id_to_plotted}
         adj_bck = {sid: [] for sid in id_to_plotted}
 
+        # A molecule that enters or leaves without an energy makes the step unknown. It never counts as zero.
+        missing_terms = {"E": set(), "G": set(), "H": set()}
+
+        def _step_shift(add_items, rem_items, corr_key, letter):
+            total = 0.0
+            known = True
+            for items, sign in ((rem_items, 1.0), (add_items, -1.0)):
+                for sid, c in items:
+                    mol = normal_lookup.get(sid) or self._species_by_id(sid) or {}
+                    val = mol.get(corr_key)
+                    if val is None:
+                        missing_terms[letter].add(str(mol.get("name") or f"molecule {sid}"))
+                        known = False
+                    else:
+                        total += sign * float(val) * c
+            return total if known else None
+
         for e_key, data in self.edge_links.items():
             try:
                 src, dst = map(int, str(e_key).split("_"))
                 if src in adj_fwd and dst in adj_fwd:
                     add_items = data.get("add", {}).items()
                     rem_items = data.get("remove", {}).items()
-                    add_g = sum((normal_lookup.get(sid, {}).get("g_corr") or 0.0) * c for sid, c in add_items)
-                    rem_g = sum((normal_lookup.get(sid, {}).get("g_corr") or 0.0) * c for sid, c in rem_items)
-                    add_e = sum((normal_lookup.get(sid, {}).get("e_corr") or 0.0) * c for sid, c in add_items)
-                    rem_e = sum((normal_lookup.get(sid, {}).get("e_corr") or 0.0) * c for sid, c in rem_items)
-                    add_h = sum((normal_lookup.get(sid, {}).get("h_corr") or 0.0) * c for sid, c in add_items)
-                    rem_h = sum((normal_lookup.get(sid, {}).get("h_corr") or 0.0) * c for sid, c in rem_items)
-                    delta_g = rem_g - add_g
-                    delta_e = rem_e - add_e
-                    delta_h = rem_h - add_h
+                    delta_g = _step_shift(add_items, rem_items, "g_corr", "G")
+                    delta_e = _step_shift(add_items, rem_items, "e_corr", "E")
+                    delta_h = _step_shift(add_items, rem_items, "h_corr", "H")
                     adj_fwd[src].append((dst, delta_g, delta_e, delta_h))
                     adj_bck[dst].append((src, delta_g, delta_e, delta_h))
             except Exception:
@@ -2887,14 +2842,14 @@ class PESPlotModule(BaseModule):
                 c_shift = shifts.get(curr_id, 0.0)
                 for edge_info in adj_fwd[curr_id]:
                     nxt = edge_info[0]
-                    if nxt not in visited:
+                    if nxt not in visited and edge_info[delta_idx] is not None:
                         ns = id_to_plotted.get(nxt)
                         if ns and ns.get(corr_key) is not None:
                             shifts[nxt] = c_shift + edge_info[delta_idx]
                             q.append(nxt)
                 for edge_info in adj_bck[curr_id]:
                     prv = edge_info[0]
-                    if prv not in visited:
+                    if prv not in visited and edge_info[delta_idx] is not None:
                         ps = id_to_plotted.get(prv)
                         if ps and ps.get(corr_key) is not None:
                             shifts[prv] = c_shift - edge_info[delta_idx]
@@ -2953,6 +2908,13 @@ class PESPlotModule(BaseModule):
         else:
             for s in plotted:
                 s["rel_h_energy"] = None
+
+        self._missing_energy = {}
+        for letter, corr_key, rel in (("E", "e_corr", "rel_e_energy"), ("G", "g_corr", "rel_energy"), ("H", "h_corr", "rel_h_energy")):
+            names = sorted(missing_terms[letter] | {str(s.get("name", "")) for s in plotted if s.get(corr_key) is None})
+            blank = [str(s.get("name", "")) for s in plotted if s.get(rel) is None]
+            if names or blank:
+                self._missing_energy[letter] = {"no_energy": names, "not_shown": blank}
 
         self.tree.heading("rel_e_kcal", text=f"Rel E ({unit})")
         self.tree.heading("rel_kcal", text=f"Rel G ({unit})")
@@ -3103,7 +3065,7 @@ class PESPlotModule(BaseModule):
     def _attach_flow_add_overlay(self, container) -> tk.Button:
         """Create a real overlaid '+ Add' button pinned at top-left without triggering canvas rebuilds."""
         is_dark = bool(getattr(self, "_dark_mode", None) and self._dark_mode.get())
-        btn = tk.Button(
+        btn = FlatButton(
             container,
             text="+ Add ▾",
             font=self._flow_ui_font(10, bold=True),
@@ -4388,24 +4350,23 @@ class PESPlotModule(BaseModule):
         if not os.path.isfile(self._pes_project_file):
             return {"projects": {}, "order": [], "suborder": {}}
         try:
-            with open(self._pes_project_file, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if not isinstance(data, dict):
-                    return {"projects": {}, "order": [], "suborder": {}}
-                projects = data.get("projects", {})
-                if isinstance(projects, dict):
-                    # Backward compatibility: old flat format {name: snapshot}
-                    old_flat = any(isinstance(v, dict) and ("species" in v or "version" in v) for v in projects.values())
-                    if old_flat:
-                        converted = {}
-                        for k, v in projects.items():
-                            converted[str(k)] = {"Default": v} if isinstance(v, dict) else {}
-                        return {"projects": converted, "order": sorted(converted.keys()), "suborder": {k: ["Default"] for k in converted.keys()}}
-                return {
-                    "projects": projects if isinstance(projects, dict) else {},
-                    "order": data.get("order", []),
-                    "suborder": data.get("suborder", {}),
-                }
+            data = safe_store.read_json(self._pes_project_file, None)
+            if not isinstance(data, dict):
+                return {"projects": {}, "order": [], "suborder": {}}
+            projects = data.get("projects", {})
+            if isinstance(projects, dict):
+                # Backward compatibility: old flat format {name: snapshot}
+                old_flat = any(isinstance(v, dict) and ("species" in v or "version" in v) for v in projects.values())
+                if old_flat:
+                    converted = {}
+                    for k, v in projects.items():
+                        converted[str(k)] = {"Default": v} if isinstance(v, dict) else {}
+                    return {"projects": converted, "order": sorted(converted.keys()), "suborder": {k: ["Default"] for k in converted.keys()}}
+            return {
+                "projects": projects if isinstance(projects, dict) else {},
+                "order": data.get("order", []),
+                "suborder": data.get("suborder", {}),
+            }
         except Exception:
             return {"projects": {}, "order": [], "suborder": {}}
 
@@ -4414,8 +4375,7 @@ class PESPlotModule(BaseModule):
         import os
         try:
             os.makedirs(os.path.dirname(self._pes_project_file), exist_ok=True)
-            with open(self._pes_project_file, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
+            safe_store.write_json(self._pes_project_file, data)
         except Exception as e:
             messagebox.showerror("Projects", f"Could not save project file:\n{e}")
 
@@ -4532,7 +4492,7 @@ class PESPlotModule(BaseModule):
             pbg = parent.cget("bg")
         except tk.TclError:
             pbg = "#f8fafc"
-        return tk.Button(
+        return FlatButton(
             parent,
             text=text,
             command=command,
@@ -4552,24 +4512,8 @@ class PESPlotModule(BaseModule):
         )
 
     def _create_animated_plot_button(self, parent):
-        holder = tk.Frame(parent, bg="#1d4ed8", bd=0, highlightthickness=0)
-        btn = tk.Button(
-            holder,
-            text="PLOT",
-            command=self._render_plot,
-            font=self._flow_ui_font(11, bold=True),
-            bg="#2563eb",
-            fg="white",
-            activebackground="#1d4ed8",
-            activeforeground="white",
-            relief="flat",
-            bd=0,
-            padx=22,
-            pady=6,
-            cursor="hand2",
-        )
-        btn.pack(padx=2, pady=2)
-        self._plot_anim_holder = holder
+        holder = ttk.Frame(parent)
+        ttk.Button(holder, text="Plot", command=self._render_plot, style="Accent.TButton").pack()
         return holder
 
     def _animate_plot_button_border(self):
@@ -4917,7 +4861,7 @@ class PESPlotModule(BaseModule):
         self._axis_break_high.set(float(data.get("axis_break_high", float(self._axis_break_high.get()))))
         self._plateau_tol.set(float(data.get("plateau_tol", float(self._plateau_tol.get()))))
         self._image_scale.set(float(data.get("image_scale", float(self._image_scale.get()))))
-        self._energy_unit.set(str(data.get("energy_unit", self._energy_unit.get())))
+        self._set_energy_unit(data.get("energy_unit"))
         if not hasattr(self, "_plot_custom_ylabel"):
             self._plot_custom_ylabel = tk.StringVar(value="")
         self._plot_custom_ylabel.set(str(data.get("plot_custom_ylabel", self._plot_custom_ylabel.get())))
@@ -4931,8 +4875,7 @@ class PESPlotModule(BaseModule):
             return
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(self._collect_plot_defaults(), f, indent=2, ensure_ascii=False)
+            safe_store.write_json(path, self._collect_plot_defaults())
             messagebox.showinfo("PES Plot", "Current plot settings saved as default.")
         except Exception as e:
             messagebox.showerror("PES Plot", f"Could not save plot defaults:\n{e}")
@@ -4943,8 +4886,7 @@ class PESPlotModule(BaseModule):
         if not path or (not os.path.isfile(path)):
             return
         try:
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
+            data = safe_store.read_json(path, None)
             self._apply_plot_defaults(data)
         except Exception:
             pass
@@ -5086,8 +5028,7 @@ class PESPlotModule(BaseModule):
             return
         import json
         try:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(snap, f, indent=2, ensure_ascii=False)
+            safe_store.write_json(path, snap, backup=False)
             messagebox.showinfo("Exported", f"Successfully exported project to {os.path.basename(path)}!")
         except Exception as e:
             messagebox.showerror("Export Error", f"Failed to export JSON:\n{e}")
@@ -5874,7 +5815,7 @@ class PESPlotModule(BaseModule):
         def _update_summary(*_args):
             unit_lbl, fac = _unit_factor()
             sp_map = {int(s.get("id")): s for s in self.species if s.get("id") is not None}
-            adds, rems = [], []
+            adds, rems, unknown = [], [], []
             delta_eh = 0.0
             for sid, (mode_v, coeff_v) in row_state.items():
                 m = mode_v.get()
@@ -5890,6 +5831,8 @@ class PESPlotModule(BaseModule):
                 nm = str(sp.get("name", sid))
                 tag = f"{c_val:g} {nm}" if abs(c_val - 1.0) > 1e-12 else nm
                 g_val = sp.get("g_corr")
+                if g_val is None:
+                    unknown.append(nm)
                 g_num = float(g_val) * c_val if g_val is not None else 0.0
                 if m == "add":
                     adds.append(tag)
@@ -5903,6 +5846,9 @@ class PESPlotModule(BaseModule):
             if rems:
                 expr_parts.append("− " + ", ".join(rems))
             expr = "   |   ".join(expr_parts) if expr_parts else "(no reagents added or removed on this step)"
+            if unknown:
+                summary_var.set(f"{expr}    •    Net ΔG shift: unknown, no G for {', '.join(unknown)}")
+                return
             delta_u = delta_eh * fac
             summary_var.set(f"{expr}    •    Net ΔG shift: {delta_u:+.2f} {unit_lbl}")
 
@@ -5958,10 +5904,10 @@ class PESPlotModule(BaseModule):
                 acts = ttk.Frame(rf)
                 acts.pack(side=tk.LEFT, padx=(0, 8))
                 ttk.Radiobutton(acts, text="Off", variable=mv, value="off").pack(side=tk.LEFT, padx=2)
-                tk.Radiobutton(acts, text="+ Add", variable=mv, value="add", fg="#047857", bg="#ffffff", selectcolor="#d1fae5").pack(side=tk.LEFT, padx=2)
-                tk.Radiobutton(acts, text="− Sub", variable=mv, value="remove", fg="#be123c", bg="#ffffff", selectcolor="#ffe4e6").pack(side=tk.LEFT, padx=2)
+                ttk.Radiobutton(acts, text="+ Add", variable=mv, value="add").pack(side=tk.LEFT, padx=2)
+                ttk.Radiobutton(acts, text="− Sub", variable=mv, value="remove").pack(side=tk.LEFT, padx=2)
 
-                spn = tk.Spinbox(rf, from_=0.25, to=20.0, increment=0.5, textvariable=cv, width=6)
+                spn = ttk.Spinbox(rf, from_=0.25, to=20.0, increment=0.5, textvariable=cv, width=6)
                 spn.pack(side=tk.LEFT)
             _update_summary()
 
@@ -6460,7 +6406,12 @@ class PESPlotModule(BaseModule):
             
         valid = [sp for sp in self.species if sp.get("plot", True) and sp.get(rel_key) is not None]
         if len(valid) < 2:
-            messagebox.showinfo("PES Plot", f"Need at least 2 plotted species with valid relative {axis_kind} energies to plot.")
+            why = self._missing_energy_text(axis_kind)
+            messagebox.showinfo(
+                "PES Plot",
+                f"Need at least 2 plotted species with valid relative {axis_kind} energies to plot."
+                + (f"\n\n{why}" if why else ""),
+            )
             return
 
         # New figure invalidates any in-progress drag ghost reference
@@ -6731,12 +6682,15 @@ class PESPlotModule(BaseModule):
             bar_lw = 10.0
 
         fig = Figure(figsize=(10.5, 5.8), dpi=120)
+        # Gives the figure a renderer, so text can be measured before the window exists.
+        FigureCanvasAgg(fig)
         ax = fig.add_subplot(111)
         
         # Legend tracking
         legend_handles = {}
         plot_annotations = []
         aks_axis_art = {"arrow": None, "text": None}
+        axis_left_edge = float("inf")
 
         # Plot each edge independently
         id_to_name = {sp.get("id"): _sanitize_math_text(sp.get("name", "")) for sp in render_species}
@@ -7026,6 +6980,8 @@ class PESPlotModule(BaseModule):
 
         # User-inserted overlay assets (right-click menu in plot)
         asset_artists = {}
+        asset_images = {}  # as loaded, before turning
+        from numpy import asarray as _np_asarray
         for i, asset in enumerate(list(self._plot_assets)):
             if str(asset.get("kind", "")) != "image":
                 if str(asset.get("kind", "")) != "3d_image":
@@ -7047,6 +7003,7 @@ class PESPlotModule(BaseModule):
                     pim = Image.open(pth).convert("RGBA")
                     if max(pim.size) < 550:
                         pim = pim.resize((int(pim.size[0] * 2.0), int(pim.size[1] * 2.0)), Image.Resampling.LANCZOS)
+                    asset_images[i] = pim
                     if abs(angle) > 1e-3:
                         pim = pim.rotate(-angle, expand=True, resample=Image.Resampling.BICUBIC)
                     arr = _np.asarray(pim)
@@ -7115,6 +7072,8 @@ class PESPlotModule(BaseModule):
             ax.set_xlabel("Reaction Coordinate", fontsize=20, fontweight="bold", labelpad=8)
         
         unit = self._energy_unit.get()
+        if unit == "kcal/mol":
+            unit = "kcal mol$^{-1}$"
         custom_ylabel = getattr(self, "_plot_custom_ylabel", None)
         lbl_text = _sanitize_math_text(custom_ylabel.get() if (custom_ylabel and custom_ylabel.get()) else f"{default_axis} ({unit})")
         use_ccc_left = not bool(self._label_hide_left_axis.get())
@@ -7251,6 +7210,13 @@ class PESPlotModule(BaseModule):
                     self._aks_axis_x.get(), px, user_placed, default_margin=0.08
                 )
                 
+                axis_label_gap = 0.10
+                if not user_placed:
+                    axis_data_x, axis_label_gap = self._clear_axis_x(
+                        fig, plot_annotations, px, axis_data_x, bar_w, right_pad=0.5 if is_aks else 0.15
+                    )
+                axis_left_edge = axis_data_x - 1.7 * axis_label_gap
+
                 if is_ccc:
                     y0, y1 = 0.05, 0.88
                     nseg = 36
@@ -7298,7 +7264,7 @@ class PESPlotModule(BaseModule):
                         zorder=6.05
                     )[0]
                     
-                    label_x = axis_data_x - (0.10 if user_placed else max(0.10, (xmin - axis_data_x) * 0.3))
+                    label_x = axis_data_x - axis_label_gap
                     txt_axis = ax.text(
                         label_x,
                         0.50,
@@ -7344,7 +7310,7 @@ class PESPlotModule(BaseModule):
                         arrowprops=dict(arrowstyle="-|>", lw=1.7, color="#94a3b8"),
                         zorder=6,
                     )
-                    label_x = axis_data_x - (0.10 if user_placed else max(0.10, (float(xmin) - float(axis_data_x)) * 0.3))
+                    label_x = axis_data_x - axis_label_gap
                     txt_axis = ax.text(
                         label_x,
                         0.50,
@@ -7395,9 +7361,9 @@ class PESPlotModule(BaseModule):
                 
         if is_aks:
             padding = 0.5 + (len(last_sp_name) * 0.05)
-            ax.set_xlim(_min_x - 0.5, _max_x + padding)
+            ax.set_xlim(min(_min_x - 0.5, axis_left_edge), _max_x + padding)
         else:
-            ax.set_xlim(_min_x - 0.25, _max_x + 0.15)
+            ax.set_xlim(min(_min_x - 0.25, axis_left_edge), _max_x + 0.15)
         grid_mode = (self._grid_mode.get() or "Hide: All Grids").strip()
         if self._show_axis_break.get():
             low = float(self._axis_break_low.get())
@@ -7616,7 +7582,8 @@ class PESPlotModule(BaseModule):
 
         # Run collision avoidance after *all* annotations (including ΔG‡) are created.
         if self._show_collision_avoid.get() and plot_annotations:
-            self._apply_collision_avoidance(fig, ax, plot_annotations)
+            nodes = [ax.transData.transform((px[s["id"]], py[s["id"]])) for s in valid]
+            self._apply_collision_avoidance(fig, ax, plot_annotations, nodes)
 
         def _on_pick(event):
             import tkinter.colorchooser as cc
@@ -7740,7 +7707,7 @@ class PESPlotModule(BaseModule):
                 color_frm = ttk.Frame(frm)
                 color_frm.pack(fill="x", pady=5)
                 ttk.Label(color_frm, text="Segment Color: ").pack(side="left")
-                color_btn = tk.Button(color_frm, bg=init_color, width=10, relief="solid")
+                color_btn = FlatButton(color_frm, bg=init_color, width=10, relief="solid")
                 color_btn.pack(side="left")
                 def pick_c():
                     c_out = cc.askcolor(initialcolor=res["color"], parent=dlg)[1]
@@ -7834,72 +7801,73 @@ class PESPlotModule(BaseModule):
             except Exception:
                 return None
 
+        handle_arts = []
+
         def _draw_selection_handles():
-            """Overlay PPT-like selection handles for the selected image asset."""
+            """Frame, eight squares to resize and a circle to turn, around the selected picture. Positions are pixels."""
+            for art in handle_arts:
+                try:
+                    art.remove()
+                except Exception:
+                    pass
+            handle_arts.clear()
             self._asset_handle_info = None
             ai = self._selected_asset_idx
             if ai is None or ai not in asset_artists:
                 return
-            bb = _asset_bbox_data(ai)
-            if bb is None:
+            from matplotlib.lines import Line2D
+            from matplotlib.transforms import IdentityTransform
+
+            try:
+                bb = asset_artists[ai].get_window_extent(fig.canvas.get_renderer())
+            except Exception:
                 return
-            x0, y0, x1, y1 = bb
-            from matplotlib.patches import Rectangle, Circle
-            # Dashed selection rectangle
-            ax.add_patch(Rectangle(
-                (x0, y0), x1 - x0, y1 - y0,
-                fill=False, linestyle=(0, (5, 3)),
-                edgecolor="#2563eb", lw=1.3, zorder=11.0,
-            ))
-            hw = (x1 - x0) * 0.055
-            hh = (y1 - y0) * 0.055
-            cx = (x0 + x1) * 0.5
-            cy = (y0 + y1) * 0.5
+            x0, y0, x1, y1 = bb.x0, bb.y0, bb.x1, bb.y1
+            cx, cy = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+            pt = fig.dpi / 72.0
+            # Above the picture, or below it when there is no room above.
+            up = y1 + 32.0 * pt < fig.bbox.height
+            turn = (cx, y1 + 22.0 * pt) if up else (cx, y0 - 22.0 * pt)
             handles = {
                 "nw": (x0, y1), "n": (cx, y1), "ne": (x1, y1),
-                "w": (x0, cy),                  "e": (x1, cy),
+                "w": (x0, cy), "e": (x1, cy),
                 "sw": (x0, y0), "s": (cx, y0), "se": (x1, y0),
             }
-            for (hxy) in handles.values():
-                hx, hy = hxy
-                ax.add_patch(Rectangle(
-                    (hx - hw, hy - hh), hw * 2, hh * 2,
-                    fill=True, facecolor="white", edgecolor="#2563eb", lw=1.1, zorder=11.2,
-                ))
-            # Rotate handle
-            rh_y = y1 + (y1 - y0) * 0.18
-            rh_x = cx
-            ax.plot([cx, cx], [y1, rh_y], color="#2563eb", lw=1.1, zorder=11.1)
-            ax.add_patch(Circle(
-                (rh_x, rh_y), radius=max(hw, hh) * 1.2,
-                fill=True, facecolor="white", edgecolor="#2563eb", lw=1.1, zorder=11.3,
-            ))
-            self._asset_handle_info = {
-                "ai": ai, "bbox": bb, "hw": hw, "hh": hh,
-                "handles": handles,
-                "rotate": (rh_x, rh_y, max(hw, hh) * 1.2),
-            }
 
-        # Always draw handles if we have a selection (before binding events)
-        if self._selected_asset_idx is not None:
-            try:
-                _draw_selection_handles()
-            except Exception:
-                pass
+            def _add(xs, ys, z, **kw):
+                art = Line2D(xs, ys, transform=IdentityTransform(), color="#2563eb", zorder=z, **kw)
+                art._pes_handle = True
+                art.set_in_layout(False)
+                fig.add_artist(art)
+                handle_arts.append(art)
 
-        def _hit_handle(xd, yd):
-            """Return ('handle_name', hx, hy) if (xd,yd) is over a handle of selected asset."""
+            _add([x0, x1, x1, x0, x0], [y0, y0, y1, y1, y0], 11.0, lw=1.2, ls=(0, (5, 3)))
+            _add([cx, cx], [y1 if up else y0, turn[1]], 11.1, lw=1.1)
+            white = dict(ls="none", markerfacecolor="white", markeredgecolor="#2563eb", markeredgewidth=1.2)
+            _add([p[0] for p in handles.values()], [p[1] for p in handles.values()], 11.2, marker="s", ms=7, **white)
+            _add([turn[0]], [turn[1]], 11.3, marker="o", ms=9, **white)
+            self._asset_handle_info = {"ai": ai, "handles": handles, "rotate": turn, "reach": 8.0 * pt, "center": (cx, cy), "up": up}
+
+        def _hit_handle(event):
+            """Name of the handle of the selected picture under the mouse, or None."""
             info = self._asset_handle_info
-            if not info:
+            if not info or event.x is None or event.y is None:
                 return None
-            hw, hh = info["hw"], info["hh"]
-            for name, (hx, hy) in info["handles"].items():
-                if (hx - hw * 1.4) <= xd <= (hx + hw * 1.4) and (hy - hh * 1.4) <= yd <= (hy + hh * 1.4):
-                    return (name, hx, hy)
-            rx, ry, rr = info["rotate"]
-            if ((xd - rx) ** 2 + (yd - ry) ** 2) <= (rr * 1.2) ** 2:
-                return ("rotate", rx, ry)
-            return None
+            spots = dict(info["handles"], rotate=info["rotate"])
+            name, d = min(((n, math.hypot(event.x - p[0], event.y - p[1])) for n, p in spots.items()), key=lambda q: q[1])
+            return name if d <= info["reach"] else None
+
+        def _show_pending_asset(ai):
+            """Size and angle while the mouse moves. The plot is drawn again only when the button is released."""
+            asset = self._plot_assets[ai]
+            img = asset_artists[ai].offsetbox
+            pim = asset_images.get(ai)
+            if pim is not None:
+                angle = float(asset.get("angle", 0.0))
+                img.set_data(_np_asarray(pim.rotate(-angle, expand=True) if abs(angle) > 1e-3 else pim))
+            img.set_zoom(max(0.05, min(1.6, float(asset.get("zoom", 0.14)))))
+            _draw_selection_handles()
+            fig.canvas.draw_idle()
 
         def _hit_asset(xd, yd):
             """Return asset index if (xd,yd) is over an image asset (bbox test)."""
@@ -7961,6 +7929,17 @@ class PESPlotModule(BaseModule):
             fig.canvas.draw_idle()
 
         def on_press(event):
+            # Handles of the selected picture lie on top, so they come first.
+            handle = _hit_handle(event) if event.button == 1 else None
+            if handle is not None:
+                ai = self._asset_handle_info["ai"]
+                self._resize_asset_idx = ai
+                self._resize_handle = handle
+                self._resize_center = self._asset_handle_info["center"]
+                self._resize_up = self._asset_handle_info["up"]
+                self._resize_start = (event.x, event.y)
+                self._resize_init_zoom = float(self._plot_assets[ai].get("zoom", 0.14))
+                return
             if getattr(event, "inaxes", None) and event.button == 1:
                 # Check for step line dragging
                 try:
@@ -8087,21 +8066,6 @@ class PESPlotModule(BaseModule):
                 except Exception:
                     pass
 
-            # Resize/rotate handle hit for currently selected asset
-            handle = _hit_handle(event.xdata, event.ydata)
-            if handle is not None and self._selected_asset_idx in asset_artists:
-                ai = self._selected_asset_idx
-                self._resize_asset_idx = ai
-                self._resize_handle = handle[0]
-                self._resize_start = (event.xdata, event.ydata)
-                self._resize_init_zoom = float(self._plot_assets[ai].get("zoom", 0.14))
-                self._resize_init_angle = float(self._plot_assets[ai].get("angle", 0.0))
-                self._resize_center = (
-                    float(self._plot_assets[ai].get("x", 0.0)),
-                    float(self._plot_assets[ai].get("y", 0.0)),
-                )
-                return
-
             # Image body hit -> select (if not selected) or begin move drag
             ai_hit = _hit_asset(event.xdata, event.ydata)
             if ai_hit is not None:
@@ -8207,6 +8171,23 @@ class PESPlotModule(BaseModule):
                 return
                 
         def on_motion(event):
+            # Resize or turn the selected picture with a handle
+            ai = getattr(self, "_resize_asset_idx", None)
+            if ai is not None:
+                if event.x is None or event.y is None or ai not in asset_artists:
+                    return
+                cx, cy = self._resize_center
+                if self._resize_handle == "rotate":
+                    # 0 when the circle is straight above the picture (or below it, when it is drawn there)
+                    flip = 1.0 if self._resize_up else -1.0
+                    ang = math.degrees(math.atan2(flip * (event.x - cx), flip * (event.y - cy)))
+                    self._plot_assets[ai]["angle"] = float(ang % 360.0)
+                else:
+                    d0 = max(1.0, math.hypot(self._resize_start[0] - cx, self._resize_start[1] - cy))
+                    d1 = math.hypot(event.x - cx, event.y - cy)
+                    self._plot_assets[ai]["zoom"] = float(max(0.05, min(1.6, self._resize_init_zoom * d1 / d0)))
+                _show_pending_asset(ai)
+                return
             if getattr(self, "_drag_ann", None) is not None and getattr(event, "inaxes", None):
                 dx = event.xdata - self._drag_ann_start[0]
                 dy = event.ydata - self._drag_ann_start[1]
@@ -8261,27 +8242,6 @@ class PESPlotModule(BaseModule):
                         fig.canvas.draw_idle()
                 except Exception:
                     pass
-                return
-            # Resize / rotate a selected image via handle drag
-            if getattr(self, "_resize_asset_idx", None) is not None and getattr(event, "inaxes", None):
-                ai = self._resize_asset_idx
-                h = getattr(self, "_resize_handle", "")
-                cx, cy = self._resize_center
-                if h == "rotate":
-                    import math
-                    ang = math.degrees(math.atan2(event.ydata - cy, event.xdata - cx))
-                    # top = 90deg in atan2 -> rotation angle offset so dragging upward = 0
-                    new_angle = (90.0 - ang) % 360.0
-                    self._plot_assets[ai]["angle"] = float(new_angle)
-                    self._render_plot()
-                else:
-                    sx, sy = self._resize_start
-                    d0 = max(1e-6, ((sx - cx) ** 2 + (sy - cy) ** 2) ** 0.5)
-                    d1 = ((event.xdata - cx) ** 2 + (event.ydata - cy) ** 2) ** 0.5
-                    factor = d1 / d0
-                    new_zoom = max(0.04, min(2.0, self._resize_init_zoom * factor))
-                    self._plot_assets[ai]["zoom"] = float(new_zoom)
-                    self._render_plot()
                 return
             if getattr(self, "_right_drag_asset_idx", None) is not None and getattr(event, "inaxes", None):
                 ai = self._right_drag_asset_idx
@@ -8365,8 +8325,9 @@ class PESPlotModule(BaseModule):
                         lkind = getattr(ann, "_pes_label_kind", None)
                         if sid is not None and lkind is not None:
                             lo = self._label_offsets.setdefault(sid, {})
-                            curr_off = lo.get(lkind, (0.0, 0.0))
-                            lo[lkind] = (curr_off[0] + dx, curr_off[1] + dy)
+                            # Measured from the automatic place. Adding dx, dy to the stored offset counted the move twice.
+                            base = getattr(ann, "_pes_label_base", (new_x - dx, new_y - dy))
+                            lo[lkind] = (new_x - base[0], new_y - base[1])
                 fig.canvas.draw_idle()
                 return
 
@@ -8554,8 +8515,17 @@ class PESPlotModule(BaseModule):
         fig.canvas.mpl_connect("button_release_event", on_release)
         fig.canvas.mpl_connect("scroll_event", on_scroll)
 
+        def _on_resize(_event):
+            if self._selected_asset_idx is not None:
+                _draw_selection_handles()
+
+        fig.canvas.mpl_connect("resize_event", _on_resize)
+
         # Plot only in popup window (no embedded bottom PES panel).
         self._open_large_plot_window(fig)
+        if self._selected_asset_idx is not None:
+            _draw_selection_handles()
+            fig.canvas.draw_idle()
 
     def _show_kinetics_calculator(self):
         parent = self._plot_window if getattr(self, "_plot_window", None) and self._plot_window.winfo_exists() else self.main_frame.winfo_toplevel()
@@ -8784,6 +8754,12 @@ class PESPlotModule(BaseModule):
 
         bottom_frame = ttk.Frame(self._plot_window)
         bottom_frame.pack(side=tk.BOTTOM, fill=tk.X)
+        missing = self._missing_energy_text((self._plot_energy_basis.get() or "G").strip().upper())
+        if missing:
+            tk.Label(
+                bottom_frame, text="⚠ " + missing, bg="#fef3c7", fg="#78350f", anchor="w", justify="left",
+                padx=10, pady=5, wraplength=1200,
+            ).pack(fill=tk.X, padx=8, pady=(4, 2))
 
         ctrl = ttk.Frame(self._plot_window, padding=(8, 8, 8, 0))
         ctrl.pack(fill=tk.X)
@@ -9059,7 +9035,7 @@ class PESPlotModule(BaseModule):
         import json
         dlg = tk.Toplevel(self.main_frame)
         dlg.title("Step Names")
-        dlg.geometry("900x400")
+        dlg.geometry("1180x400")
         dlg.attributes("-topmost", True)
         
         plotted = [sp for sp in self.species if self._species_on_flow_canvas(sp) and not self._species_flow_faded(sp)]
@@ -9266,13 +9242,58 @@ class PESPlotModule(BaseModule):
     def _save_fig_without_main_title(fig, path, **kwargs):
         axes = list(fig.axes)
         titles = [ax.get_title() for ax in axes]
+        # The frame around a selected picture is for editing only.
+        marks = [a for a in fig.findobj(lambda a: getattr(a, "_pes_handle", False)) if a.get_visible()]
         try:
+            for a in marks:
+                a.set_visible(False)
             for ax in axes:
                 ax.set_title("")
             fig.savefig(path, **kwargs)
         finally:
             for ax, t in zip(axes, titles):
                 ax.set_title(t)
+            for a in marks:
+                a.set_visible(True)
+
+    @staticmethod
+    def _ask_export_format(parent):
+        """Small window in the colours of the app. Returns png, svg, pdf, tif or webp, or None."""
+        dlg = tk.Toplevel(parent)
+        dlg.title("Export Format")
+        dlg.transient(parent)
+        dlg.resizable(False, False)
+        box = ttk.Frame(dlg, padding=16)
+        box.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(box, text="Choose the format of the picture").pack(anchor="w", pady=(0, 8))
+        picked = tk.StringVar(master=dlg, value="png")
+        for value, text in (
+            ("png", "PNG, for slides and documents"),
+            ("svg", "SVG, can be edited and enlarged"),
+            ("pdf", "PDF, for LaTeX and print"),
+            ("tif", "TIF, for journals"),
+            ("webp", "WebP, for websites"),
+        ):
+            ttk.Radiobutton(box, text=text, value=value, variable=picked).pack(anchor="w", pady=2)
+        result = []
+
+        def _ok(_e=None):
+            result.append(picked.get())
+            dlg.destroy()
+
+        row = ttk.Frame(box)
+        row.pack(fill=tk.X, pady=(12, 0))
+        ttk.Button(row, text="Continue", command=_ok).pack(side=tk.RIGHT)
+        ttk.Button(row, text="Cancel", command=dlg.destroy).pack(side=tk.RIGHT, padx=(0, 8))
+        dlg.bind("<Return>", _ok)
+        dlg.bind("<Escape>", lambda _e: dlg.destroy())
+        try:
+            dlg.grab_set()
+        except tk.TclError:
+            pass
+        dlg.focus_set()
+        dlg.wait_window()
+        return result[0] if result else None
 
     def _export_current_plot(self, fmt: str | None):
         fig = getattr(self, "_current_plot_fig", None)
@@ -9282,11 +9303,7 @@ class PESPlotModule(BaseModule):
             return
         parent = win if win is not None else self.main_frame.winfo_toplevel()
         if not fmt:
-            choice = simpledialog.askstring(
-                "Export Format",
-                "Choose format: png, svg, pdf, tif, webp",
-                parent=parent,
-            )
+            choice = self._ask_export_format(parent)
             if not choice:
                 return
             fmt = choice
@@ -9673,240 +9690,73 @@ class PESPlotModule(BaseModule):
         def _cancel():
             top.destroy()
 
-        def _render_ase_snapshot(out_png: str, size: int = 1400) -> bool:
-            """Render a publication-quality molecule image using ASE jmol colors
-            + covalent radii, matplotlib patches, fog-as-blur via alpha, TS dashed bonds."""
+        def _render_snapshot(out_png: str, k: int = 2, ss: int = 2) -> bool:
+            """The molecule as it is on screen, without background, frame or help text. k: pixels per screen point."""
             try:
-                import matplotlib
-                matplotlib.use("Agg", force=False)
-                import matplotlib.pyplot as plt
-                from matplotlib.patches import Circle
-                from ase.data.colors import jmol_colors
-                from ase.data import chemical_symbols, covalent_radii as ase_cov_r
-            except Exception:
-                return False
-            try:
-                sym_to_Z = {s.upper(): i for i, s in enumerate(chemical_symbols)}
-                # Rotated 3D positions in Å (same matrix as live viewer)
-                pos3 = []
-                for i in range(len(atoms)):
-                    x, y, z = _rot(norm[i])
-                    pos3.append((x * max_r, y * max_r, z * max_r))
-                xs = [p[0] for p in pos3]
-                ys = [p[1] for p in pos3]
-                min_x, max_x = min(xs), max(xs)
-                min_y, max_y = min(ys), max(ys)
-                pad = 1.4
-                # Figure sized to output
-                dpi = 200
-                fig_in = size / dpi
-                fig, ax = plt.subplots(figsize=(fig_in, fig_in), dpi=dpi)
-                fig.patch.set_facecolor("white")
-                ax.set_facecolor("white")
-                ax.set_xlim(min_x - pad, max_x + pad)
-                ax.set_ylim(min_y - pad, max_y + pad)
-                ax.set_aspect("equal")
-                ax.set_axis_off()
+                from PIL import Image, ImageDraw, ImageFont
 
-                # Atom radii (ASE covalent radii * nice scale factor)
-                atom_Z = []
-                atom_r = []
-                for sym, _, _, _ in atoms:
-                    Z = sym_to_Z.get(str(sym).upper(), 6)
-                    atom_Z.append(Z)
-                    # Visual radius: covalent * 0.78 gives a compact, publication-style look
-                    atom_r.append(float(ase_cov_r[Z]) * 0.78)
-
-                # Bonds behind atoms (draw outline stroke + colored stroke for "cylinder" look)
-                for i, j in sorted(bonds):
-                    pi, pj = pos3[i], pos3[j]
-                    is_ts = tuple(sorted((i, j))) in ts_bonds
-                    faded = (i in fogged) or (j in fogged)
-                    if is_ts:
-                        if faded:
-                            ax.plot([pi[0], pj[0]], [pi[1], pj[1]], color="#ef4444",
-                                    lw=3.2, linestyle=(0, (5, 3)), alpha=0.30, solid_capstyle="round", zorder=1.2)
-                        else:
-                            ax.plot([pi[0], pj[0]], [pi[1], pj[1]], color="#ef4444",
-                                    lw=3.6, linestyle=(0, (5, 3)), solid_capstyle="round", zorder=1.2)
-                    else:
-                        if faded:
-                            ax.plot([pi[0], pj[0]], [pi[1], pj[1]], color="#9ca3af",
-                                    lw=2.4, solid_capstyle="round", alpha=0.35, zorder=1.0)
-                        else:
-                            # Outline stroke for crisp cylinder-like appearance
-                            ax.plot([pi[0], pj[0]], [pi[1], pj[1]], color="#1f2937",
-                                    lw=5.4, solid_capstyle="round", zorder=1.05)
-                            ax.plot([pi[0], pj[0]], [pi[1], pj[1]], color="#d1d5db",
-                                    lw=3.6, solid_capstyle="round", zorder=1.12)
-
-                # Atoms in depth order (far first)
-                order = sorted(range(len(pos3)), key=lambda k: pos3[k][2])
-                for idx in order:
-                    Z = atom_Z[idx]
-                    rgb = tuple(float(v) for v in jmol_colors[Z])
-                    r = atom_r[idx]
-                    faded = idx in fogged
-                    if faded:
-                        face = tuple(v + (1.0 - v) * 0.72 for v in rgb)
-                        edge = (0.72, 0.76, 0.82)
-                        alpha = 0.40
-                        ew = 0.8
-                        zz = 1.8
-                    else:
-                        face = rgb
-                        edge = (0.07, 0.09, 0.15) if idx in selected else (0.17, 0.22, 0.33)
-                        alpha = 1.0
-                        ew = 1.5 if idx in selected else 1.1
-                        zz = 2.0 + (pos3[idx][2] - min(p[2] for p in pos3)) * 0.01
-                    ax.add_patch(
-                        Circle(
-                            (pos3[idx][0], pos3[idx][1]), radius=r,
-                            facecolor=face, edgecolor=edge,
-                            linewidth=ew, alpha=alpha, zorder=zz,
-                        )
-                    )
-                    if idx in selected:
-                        sym = atoms[idx][0]
-                        ax.text(
-                            pos3[idx][0], pos3[idx][1] + r + 0.18,
-                            f"{sym}{idx}", ha="center", va="bottom",
-                            fontsize=9.5, fontweight="bold", color="#111827", zorder=3.0,
-                        )
-
-                fig.savefig(out_png, dpi=dpi, bbox_inches="tight", pad_inches=0.10, facecolor="white")
-                plt.close(fig)
-                return os.path.isfile(out_png)
-            except Exception as e:
-                try:
-                    messagebox.showerror("3D viewer", f"ASE render failed:\n{e}", parent=top)
-                except Exception:
-                    pass
-                return False
-
-        def _render_pil_snapshot(out_png: str, size: int = 1200) -> bool:
-            try:
-                from PIL import Image, ImageDraw, ImageFilter
-            except Exception as e:
-                messagebox.showerror("3D viewer", f"Pillow not available.\n{e}", parent=top)
-                return False
-            try:
-                def _hex(h_):
-                    h_ = h_.lstrip("#")
-                    return (int(h_[0:2], 16), int(h_[2:4], 16), int(h_[4:6], 16))
-                def _blend_to_white(rgb, factor=0.78):
-                    r, g, b = rgb
-                    return (int(r + (255 - r) * factor),
-                            int(g + (255 - g) * factor),
-                            int(b + (255 - b) * factor))
-
-                # Render at 2x for supersampling, then downscale = sharper edges
-                SS = 2
-                w = h = int(size) * SS
-                im = Image.new("RGBA", (w, h), (255, 255, 255, 255))
-                faded_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-                dr = ImageDraw.Draw(im, "RGBA")
-                dr_f = ImageDraw.Draw(faded_layer, "RGBA")
-
-                proj = []
+                m = k * ss  # drawn larger, then reduced, for smooth edges
+                w = max(2, canvas.winfo_width())
+                h = max(2, canvas.winfo_height())
                 s = min(w, h) * 0.34 * zoom["z"]
-                for i, (sym, _, _, _) in enumerate(atoms):
+                zr = max(0.70, min(1.85, zoom["z"] ** 0.65))
+                proj = []
+                for i, (sym, *_xyz) in enumerate(atoms):
                     x, y, z = _rot(norm[i])
-                    sx = w * 0.5 + x * s
-                    sy = h * 0.5 - y * s
-                    proj.append((i, sym, sx, sy, z))
-                proj.sort(key=lambda t: t[4])
+                    proj.append((i, str(sym), x * s, -y * s, z, max(6, int(rad.get(str(sym).upper(), 11.0) * zr))))
+                pad = 26.0
+                left = min(p[2] - p[5] for p in proj) - pad
+                top_y = min(p[3] - p[5] for p in proj) - pad
+                size = (
+                    int((max(p[2] + p[5] for p in proj) + pad - left) * m),
+                    int((max(p[3] + p[5] for p in proj) + pad - top_y) * m),
+                )
+                im = Image.new("RGBA", size, (255, 255, 255, 0))
+                dr = ImageDraw.Draw(im)
+                at = {p[0]: ((p[2] - left) * m, (p[3] - top_y) * m) for p in proj}
 
-                # bonds
                 for i, j in sorted(bonds):
-                    pi = next(p for p in proj if p[0] == i)
-                    pj = next(p for p in proj if p[0] == j)
-                    is_ts = tuple(sorted((i, j))) in ts_bonds
+                    (x0, y0), (x1, y1) = at[i], at[j]
                     faded = (i in fogged) or (j in fogged)
-                    target = dr_f if faded else dr
-                    if is_ts:
-                        col = (252, 165, 165, 255) if faded else (239, 68, 68, 255)
-                        import math
-                        x0, y0, x1_, y1_ = pi[2], pi[3], pj[2], pj[3]
-                        dxb, dyb = x1_ - x0, y1_ - y0
-                        L = max(1.0, (dxb * dxb + dyb * dyb) ** 0.5)
-                        segs = max(2, int(L / (12 * SS)))
-                        for k in range(segs):
-                            t0 = k / segs
-                            t1 = min(1.0, (k + 0.55) / segs)
-                            a = (x0 + dxb * t0, y0 + dyb * t0)
-                            b = (x0 + dxb * t1, y0 + dyb * t1)
-                            target.line([a, b], fill=col, width=4 * SS)
+                    if (i, j) in ts_bonds:
+                        col, bw = ("#fca5a5" if faded else "#ef4444"), (2 if faded else 3)
+                        length = max(1.0, math.hypot(x1 - x0, y1 - y0))
+                        pos = 0.0
+                        while pos < length:  # 6 on, 4 off, as on screen
+                            a, b = pos / length, min(1.0, (pos + 6 * m) / length)
+                            dr.line([x0 + (x1 - x0) * a, y0 + (y1 - y0) * a, x0 + (x1 - x0) * b, y0 + (y1 - y0) * b], fill=col, width=bw * m)
+                            pos += 10 * m
                     else:
-                        col = (209, 213, 219, 255) if faded else (107, 114, 128, 255)
-                        bw = 2 * SS if faded else 5 * SS
-                        target.line([(pi[2], pi[3]), (pj[2], pj[3])], fill=col, width=bw)
+                        dr.line([x0, y0, x1, y1], fill="#d1d5db" if faded else "#6b7280", width=(2 if faded else 4) * m)
 
-                # atoms
-                for i, sym, sx, sy, _ in proj:
-                    sym_u = str(sym).upper()
-                    zr = max(0.70, min(1.85, zoom["z"] ** 0.65))
-                    r = max(6, int(rad.get(sym_u, 11.0) * zr * (size / 900.0) * SS))
-                    base_rgb = _hex(color.get(sym_u, "#d1d5db"))
-                    faded = i in fogged
-                    if faded:
-                        fill_rgb = _blend_to_white(base_rgb, 0.78)
-                        out_rgb = _hex("#cbd5e1")
-                        ow = 1 * SS
-                        dr_f.ellipse(
-                            [sx - r, sy - r, sx + r, sy + r],
-                            fill=fill_rgb + (255,), outline=out_rgb + (255,), width=ow,
-                        )
+                try:
+                    font = ImageFont.load_default(size=13 * m)
+                except TypeError:
+                    font = ImageFont.load_default()
+                for i, sym, _x, _y, _z, r in sorted(proj, key=lambda p: p[4]):
+                    (x, y), base = at[i], color.get(sym.upper(), "#d1d5db")
+                    if i in fogged:
+                        fill, outline, ow = _lighten(base, 0.78), "#cbd5e1", 1
                     else:
-                        out_rgb = _hex("#111827") if i in selected else _hex("#334155")
-                        ow = 2 * SS if i in selected else 1 * SS
-                        dr.ellipse(
-                            [sx - r, sy - r, sx + r, sy + r],
-                            fill=base_rgb + (255,), outline=out_rgb + (255,), width=ow,
-                        )
-
-                # Blur the faded layer for a true "fog" look and composite under atoms
-                if fogged:
-                    faded_layer = faded_layer.filter(ImageFilter.GaussianBlur(radius=2.5 * SS))
-                composite = Image.alpha_composite(Image.new("RGBA", (w, h), (255, 255, 255, 255)), faded_layer)
-                composite = Image.alpha_composite(composite, im)
-                # Downsample to requested size for sharpness
-                final = composite.resize((int(size), int(size)), Image.Resampling.LANCZOS)
-                final.save(out_png, "PNG")
+                        fill, outline, ow = base, ("#111827" if i in selected else "#334155"), (2 if i in selected else 1)
+                    dr.ellipse([x - r * m, y - r * m, x + r * m, y + r * m], fill=fill, outline=outline, width=ow * m)
+                    if i in selected:
+                        dr.text((x, y - (r + 10) * m), f"{sym}{i}", fill="#111827", font=font, anchor="mm")
+                im = im.resize((max(1, size[0] // ss), max(1, size[1] // ss)), Image.Resampling.LANCZOS)
+                im.save(out_png, "PNG")
                 return True
             except Exception as e:
-                messagebox.showerror("3D viewer", f"Failed to render 3D snapshot.\n{e}", parent=top)
+                messagebox.showerror("3D viewer", f"The picture could not be made.\n{e}", parent=top)
                 return False
 
         def _ok_apply():
             out_dir = os.path.join(self.app_dir, "pes_3d_snapshots")
             os.makedirs(out_dir, exist_ok=True)
-            out_png = os.path.join(out_dir, f"mol3d_{len(self._plot_assets)+1}.png")
-
-            # Prefer exact screenshot of the live viewer canvas so the placed
-            # asset matches exactly what user is currently visualizing.
-            captured = False
-            try:
-                from PIL import ImageGrab  # type: ignore
-                top.update_idletasks()
-                canvas.update_idletasks()
-                x0 = canvas.winfo_rootx()
-                y0 = canvas.winfo_rooty()
-                w = max(2, canvas.winfo_width())
-                h = max(2, canvas.winfo_height())
-                bbox = (int(x0), int(y0), int(x0 + w), int(y0 + h))
-                img = ImageGrab.grab(bbox=bbox)
-                if img is not None:
-                    img.save(out_png, "PNG")
-                    captured = os.path.isfile(out_png)
-            except Exception:
-                captured = False
-
-            # Fallback renderers (kept for environments where screenshot fails).
-            if not captured:
-                if not _render_ase_snapshot(out_png, size=1400):
-                    if not _render_pil_snapshot(out_png, size=1200):
-                        return
+            # A new name each time: a picture used in another place or project must not be replaced.
+            fd, out_png = tempfile.mkstemp(prefix="mol3d_", suffix=".png", dir=out_dir)
+            os.close(fd)
+            if not _render_snapshot(out_png):
+                return
             state = {
                 "selected": sorted(list(selected)),
                 "fog_on": bool(len(fogged) > 0),
@@ -9925,9 +9775,11 @@ class PESPlotModule(BaseModule):
         ttk.Button(bar, text="OK (Place on plot)", command=_ok_apply).pack(side=tk.RIGHT, padx=(0, 8))
 
         canvas.bind("<Button-1>", _pick)
-        canvas.bind("<ButtonPress-3>", _press)
-        canvas.bind("<B3-Motion>", _drag)
-        canvas.bind("<ButtonRelease-3>", _release)
+        # The right button is number 3 on Windows and Linux, and number 2 on a Mac.
+        for n in (2, 3):
+            canvas.bind(f"<ButtonPress-{n}>", _press)
+            canvas.bind(f"<B{n}-Motion>", _drag)
+            canvas.bind(f"<ButtonRelease-{n}>", _release)
         canvas.bind("<MouseWheel>", _wheel)
         canvas.bind("<Button-4>", _wheel)
         canvas.bind("<Button-5>", _wheel)
@@ -9992,6 +9844,32 @@ class PESPlotModule(BaseModule):
             return xmin - default_margin
 
     @staticmethod
+    def _clear_axis_x(fig, artists, px, axis_x, bar_half_w, right_pad=0.15):
+        """Move the energy axis left until it clears the labels and the bar. Returns (axis x, gap to its own label)."""
+        xmin, xmax = min(px.values()), max(px.values())
+        try:
+            renderer = fig.canvas.get_renderer()
+            wide = 0.80 * fig.bbox.width  # width of the plot area in pixels, about
+            labels = []
+            for a in artists:
+                sid = getattr(a, "_pes_label_sid", None)
+                if sid in px:
+                    labels.append((a.get_position()[0], 0.5 * a.get_tightbbox(renderer).width))
+        except Exception:
+            return axis_x, 0.10
+        x = min(axis_x, xmin - bar_half_w - 0.04)
+        gap = 0.10
+        for _ in range(12):  # the plot gets wider in data units when the axis moves, so repeat
+            per_px = (xmax + right_pad - (x - 1.7 * gap)) / wide
+            gap = max(0.10, 24.0 * per_px)
+            left = min([lx - half * per_px - 10.0 * per_px for lx, half in labels] or [x])
+            new_x = min(axis_x, xmin - bar_half_w - 0.04, left)
+            if abs(new_x - x) < 1e-4:
+                break
+            x = new_x
+        return x, gap
+
+    @staticmethod
     def _ccc_axis_pick(event, axis_data_x, trans_blend, xmin, pick_px=48):
         """Screen-space hit test for axis line, label zone, or midpoint handle."""
         if event.x is None or event.y is None:
@@ -10037,151 +9915,57 @@ class PESPlotModule(BaseModule):
         return False
 
     @staticmethod
-    def _apply_collision_avoidance(fig, ax, artists):
+    def _apply_collision_avoidance(fig, ax, artists, nodes=()):
         """
-        Simple deterministic nudge pass to reduce overlapping text/annotations.
+        Moves a label that covers another label, or the point of another species, to the nearest free place.
+        Labels the user dragged stay where they are. nodes: pixel positions of the points.
         """
         try:
+            from matplotlib.text import Text
+            from matplotlib.transforms import Bbox
+
             fig.canvas.draw()
             renderer = fig.canvas.get_renderer()
+            area = ax.get_window_extent(renderer)
         except Exception:
             return
-        y0, y1 = ax.get_ylim()
-        xr0, xr1 = ax.get_xlim()
-        y_span = max(1e-6, y1 - y0)
-        x_span = max(1e-6, xr1 - xr0)
-        step_y = y_span * 0.04
-        step_x = x_span * 0.016
-        max_iter = 10
-        margin_y = 0.02 * y_span
-        margin_x = 0.02 * x_span
 
-        def _bbox(a):
+        def _box(a):
             try:
-                return a.get_window_extent(renderer=renderer)
+                # Text only: an annotation would otherwise include its arrow.
+                return Text.get_window_extent(a, renderer).padded(1.5) if a.get_visible() and a.get_text().strip() else None
             except Exception:
                 return None
 
-        for _ in range(max_iter):
-            moved_any = False
-            bbs = [_bbox(a) for a in artists]
-            for i in range(len(artists)):
-                bi = bbs[i]
-                if bi is None:
-                    continue
-                for j in range(i + 1, len(artists)):
-                    bj = bbs[j]
-                    if bj is None or not bi.overlaps(bj):
-                        continue
-                    a = artists[j]
-                    if getattr(a, "_pes_user_moved", False):
-                        continue
-                    try:
-                        cx_i, cy_i = bi.x0 + 0.5 * bi.width, bi.y0 + 0.5 * bi.height
-                        cx_j, cy_j = bj.x0 + 0.5 * bj.width, bj.y0 + 0.5 * bj.height
-                        sign_y = 1.0 if cy_j >= cy_i else -1.0
-                        sign_x = 1.0 if cx_j >= cx_i else -1.0
-                    except Exception:
-                        sign_y, sign_x = 1.0, 1.0
-                    # Push away mostly along stronger overlap axis.
-                    x_overlap = max(0.0, min(bi.x1, bj.x1) - max(bi.x0, bj.x0))
-                    y_overlap = max(0.0, min(bi.y1, bj.y1) - max(bi.y0, bj.y0))
-                    primary_moves = []
-                    if y_overlap >= x_overlap:
-                        primary_moves = [
-                            (0.0, sign_y * step_y),
-                            (sign_x * step_x, sign_y * step_y),
-                            (0.0, sign_y * 2.0 * step_y),
-                            (-sign_x * step_x, sign_y * step_y),
-                        ]
-                    else:
-                        primary_moves = [
-                            (sign_x * step_x, 0.0),
-                            (sign_x * step_x, sign_y * step_y),
-                            (sign_x * 2.0 * step_x, 0.0),
-                            (sign_x * step_x, -sign_y * step_y),
-                        ]
-                    moved = False
-                    for dx, dy in primary_moves:
-                        if hasattr(a, "xyann"):  # Annotation
-                            x, y = a.xyann
-                            nx = min(max(x + dx, xr0 + margin_x), xr1 - margin_x)
-                            ny = min(max(y + dy, y0 + margin_y), y1 - margin_y)
-                            if abs(nx - x) < 1e-12 and abs(ny - y) < 1e-12:
-                                continue
-                            a.xyann = (nx, ny)
-                            moved = True
-                            break
-                        elif hasattr(a, "get_position") and hasattr(a, "set_position"):
-                            x, y = a.get_position()
-                            nx = min(max(x + dx, xr0 + margin_x), xr1 - margin_x)
-                            ny = min(max(y + dy, y0 + margin_y), y1 - margin_y)
-                            if abs(nx - x) < 1e-12 and abs(ny - y) < 1e-12:
-                                continue
-                            a.set_position((nx, ny))
-                            moved = True
-                            break
-                    if not moved:
-                        if hasattr(a, "xyann"):
-                            x, y = a.xyann
-                            nx = min(max(x + sign_x * step_x, xr0 + margin_x), xr1 - margin_x)
-                            a.xyann = (nx, y)
-                        elif hasattr(a, "get_position") and hasattr(a, "set_position"):
-                            x, y = a.get_position()
-                            nx = min(max(x + sign_x * step_x, xr0 + margin_x), xr1 - margin_x)
-                            a.set_position((nx, y))
-                    moved_any = True
-            if not moved_any:
-                break
-            try:
-                fig.canvas.draw()
-                renderer = fig.canvas.get_renderer()
-            except Exception:
-                break
+        def _hits(b, others):
+            return any(b.x0 < o.x1 and o.x0 < b.x1 and b.y0 < o.y1 and o.y0 < b.y1 for o in others)
 
-        def _font_size_of(a):
-            try:
-                return float(a.get_fontsize())
-            except Exception:
-                return None
-
-        def _shrink_font(a, factor=0.88):
-            fs = _font_size_of(a)
-            if fs is None or fs <= 6.25:
-                return False
-            try:
-                a.set_fontsize(fs * factor)
-                return True
-            except Exception:
-                return False
-
-        for _shrink_pass in range(8):
-            try:
-                fig.canvas.draw()
-                renderer = fig.canvas.get_renderer()
-            except Exception:
-                break
-            bbs2 = [_bbox(a) for a in artists]
-            any_ov = False
-            shrunk = False
-            for i in range(len(artists)):
-                bi = bbs2[i]
-                if bi is None:
-                    continue
-                for j in range(i + 1, len(artists)):
-                    bj = bbs2[j]
-                    if bj is None or not bi.overlaps(bj):
-                        continue
-                    any_ov = True
-                    fi, fj = _font_size_of(artists[i]), _font_size_of(artists[j])
-                    if fi is not None and (fj is None or fi >= fj):
-                        shrunk = _shrink_font(artists[i]) or shrunk
-                    elif fj is not None:
-                        shrunk = _shrink_font(artists[j]) or shrunk
-            if not any_ov:
-                break
-            if not shrunk:
-                break
+        r_node = 5.0 * fig.dpi / 72.0
+        points = [Bbox.from_extents(x - r_node, y - r_node, x + r_node, y + r_node) for x, y in nodes]
+        rank = {"energy": 1, "name": 2}
+        todo = [(a, _box(a)) for a in artists]
+        todo = [(a, b) for a, b in todo if b is not None]
+        todo.sort(key=lambda p: 0 if getattr(p[0], "_pes_user_moved", False) else rank.get(getattr(p[0], "_pes_label_kind", ""), 3))
+        placed = []
+        for a, b in todo:
+            if getattr(a, "_pes_user_moved", False) or not _hits(b, placed + points):
+                placed.append(b)
+                continue
+            step = 0.35 * b.height
+            sign = -1.0 if getattr(a, "_pes_label_kind", "") == "name" else 1.0
+            moves = [(i * step, j * step) for i in range(-24, 25) for j in range(-12, 13)]
+            # Near is best. Up for energies, down for names, and rather up or down than sideways.
+            moves.sort(key=lambda m: (math.hypot(1.3 * m[0], m[1]) + (0.0 if m[1] * sign >= 0 else 0.6 * step), m))
+            for dx, dy in moves:
+                nb = b.translated(dx, dy)
+                inside = nb.x0 >= min(area.x0, b.x0) and nb.x1 <= max(area.x1, b.x1) and nb.y0 >= area.y0 and nb.y1 <= area.y1
+                if inside and not _hits(nb, placed + points):
+                    to_data = a.get_transform()
+                    x, y = to_data.transform(a.get_position())
+                    a.set_position(tuple(to_data.inverted().transform((x + dx, y + dy))))
+                    b = nb
+                    break
+            placed.append(b)
 
     def _init_pane_layout(self):
         """Set a stable initial split so flow lane is always visible."""

@@ -26,13 +26,19 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from modules import app_theme
+from modules import app_theme, responsive, ui_level
+from modules import mol_build
 from modules import mol_editor_engine as eng
 from modules import mol_sketch_engine as ske
+from modules import safe_store
 from modules import ssh_key_manager as skm
+from modules.app_shell import Tooltip
 from modules.autochemy_viewer import AutoChemyViewer
 from modules.base_module import BaseModule
+from modules.edit_bar import EditBar, ELEMENTS, MORE_ELEMENTS
 from modules.embedded_terminal import EmbeddedTerminal
+from modules.molecule_library import LibraryPanel, Molecule
+from modules.symmetry_view import SymmetryBar, analyse
 
 _MAX_UNDO = 80
 _QUICK_ELEMS_ROW1 = ("H", "C", "N", "O", "F", "P", "S", "Cl", "Br", "I")
@@ -63,12 +69,19 @@ class MoleculeEditorModule(BaseModule):
         self.current_path: str = ""
         self.current_fmt: str = "xyz"
         self.remote_origin: Optional[Tuple[str, str]] = None  # (host_name, remote_path)
+        self._save_here: bool = False  # Save may write to current_path without asking
+        self._built_from: Optional[ske.Sketch2D] = None  # the drawing that the structure on screen was made from
         self.dirty: bool = False
+        self._library_mol: Optional[Molecule] = None  # last one picked in the Library tab
+        self._library_atoms: List[eng.AtomRow] = []
+        self._sent_charge: Optional[Tuple[str, str]] = None
+        self._expanded: bool = False
+        self._sidebar_was_compact: bool = False
+        self._panes_before: Optional[Tuple[int, int]] = None  # sash position and total width before Expand
+        self._page_minimum: Tuple[int, int] = (0, 0)
 
-        self._undo_stack: List[Tuple[List[eng.AtomRow], Optional[List[eng.BondEdge]], Optional[Dict[eng.BondEdge, int]], bool]] = []
-        self._redo_stack: List[Tuple[List[eng.AtomRow], Optional[List[eng.BondEdge]], Optional[Dict[eng.BondEdge, int]], bool]] = []
-        self._drag_undo_pushed: bool = False
-        self._suppress_ic_slider: bool = False
+        self._undo_stack: List[Tuple[List[eng.AtomRow], Optional[List[eng.BondEdge]], Optional[Dict[eng.BondEdge, int]], bool, Optional[Molecule], tuple]] = []
+        self._redo_stack: List[Tuple[List[eng.AtomRow], Optional[List[eng.BondEdge]], Optional[Dict[eng.BondEdge, int]], bool, Optional[Molecule], tuple]] = []
         self._suppress_frame_slider: bool = False
         self._suppress_ts_slider: bool = False
 
@@ -93,6 +106,7 @@ class MoleculeEditorModule(BaseModule):
 
         # 2D Draw / ChemDraw sketch state
         self.sketch: ske.Sketch2D = ske.Sketch2D()
+        self._copied_sketch: Optional[ske.Sketch2D] = None
         self._sketch_scale: float = 34.0
         self._sketch_center: Tuple[float, float] = (0.0, 0.0)
         self._sketch_drag_start_id: Optional[int] = None
@@ -137,10 +151,9 @@ class MoleculeEditorModule(BaseModule):
         self.apply_app_theme(self.ctx)
 
     def _build_top_bar(self):
-        bar = ttk.Frame(self.main_frame)
+        bar = self.top_bar = ttk.Frame(self.main_frame)
         bar.grid(row=0, column=0, sticky="ew", pady=(0, 3))
 
-        ttk.Label(bar, text="Molecule Editor", font=("TkDefaultFont", 13, "bold")).pack(side="left", padx=(0, 10))
         ttk.Button(bar, text="Open…", command=self.open_file_dialog).pack(side="left", padx=2)
         ttk.Button(bar, text="Paste ChemDraw", command=self.action_paste_chemdraw).pack(side="left", padx=2)
         self.btn_save = ttk.Button(bar, text="Save", command=self.save_current)
@@ -148,7 +161,7 @@ class MoleculeEditorModule(BaseModule):
         ttk.Button(bar, text="Save As…", command=self.save_as_dialog).pack(side="left", padx=2)
 
         ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=6, pady=2)
-        self.btn_tmpl = ttk.Menubutton(bar, text="Template ▾")
+        self.btn_tmpl = ttk.Menubutton(bar, text="Template")
         tmpl_menu = tk.Menu(self.btn_tmpl, tearoff=False)
         for tname in eng.TEMPLATES:
             tmpl_menu.add_command(label=tname, command=lambda n=tname: self._load_template(n))
@@ -161,12 +174,16 @@ class MoleculeEditorModule(BaseModule):
         self.btn_undo.pack(side="left", padx=2)
         self.btn_redo = ttk.Button(bar, text="↷ Redo", command=self.redo)
         self.btn_redo.pack(side="left", padx=2)
+        self.btn_library = ttk.Button(bar, text="Library", command=self.toggle_library)
+        self.btn_library.pack(side="left", padx=2)
 
         ttk.Button(bar, text="→ Excited State", command=self.send_to_excited_state).pack(side="right", padx=2)
         ttk.Button(bar, text="→ Input Creator", command=self.send_to_input_creator).pack(side="right", padx=2)
 
+        ui_level.advanced_by_text(bar, "Save As…", "Clear All", "→ Excited State")
+
     def _build_status_strip(self):
-        strip = ttk.Frame(self.main_frame)
+        strip = self.status_strip = ttk.Frame(self.main_frame)
         strip.grid(row=1, column=0, sticky="ew", pady=(0, 5))
 
         self.v_formula = tk.StringVar(value="—")
@@ -196,7 +213,7 @@ class MoleculeEditorModule(BaseModule):
         self.viewer_panel = ttk.Frame(self.left_vpaned)
         self.left_vpaned.add(self.viewer_panel, weight=3)
         self.viewer_panel.columnconfigure(0, weight=1)
-        self.viewer_panel.rowconfigure(2, weight=1)
+        self.viewer_panel.rowconfigure(3, weight=1)
 
         vbar = ttk.Frame(self.viewer_panel)
         vbar.grid(row=0, column=0, sticky="ew", pady=(0, 3))
@@ -204,14 +221,18 @@ class MoleculeEditorModule(BaseModule):
         self.v_show_numbers = tk.BooleanVar(value=False)
         self.v_show_clashes = tk.BooleanVar(value=True)
         self.v_show_ghost = tk.BooleanVar(value=False)
+        self.v_show_symmetry = tk.BooleanVar(value=False)
 
         ttk.Checkbutton(vbar, text="Labels", variable=self.v_show_labels, command=self._sync_viewer_flags).pack(side="left", padx=3)
         ttk.Checkbutton(vbar, text="Numbers", variable=self.v_show_numbers, command=self._sync_viewer_flags).pack(side="left", padx=3)
+        ttk.Checkbutton(vbar, text="Symmetry", variable=self.v_show_symmetry, command=self._refresh_symmetry).pack(side="left", padx=3)
         ttk.Checkbutton(vbar, text="Clash Radar", variable=self.v_show_clashes, command=self._sync_viewer_flags).pack(side="left", padx=3)
         ttk.Checkbutton(vbar, text="Ghost Overlay", variable=self.v_show_ghost, command=self._sync_viewer_flags).pack(side="left", padx=3)
 
         self.btn_term_toggle = ttk.Button(vbar, text=">_ SSH Terminal", command=self.toggle_terminal)
         self.btn_term_toggle.pack(side="right", padx=2)
+        self.btn_expand = ttk.Button(vbar, text="Expand", command=self.toggle_expand)
+        self.btn_expand.pack(side="right", padx=2)
         ttk.Button(vbar, text="Reset View", command=lambda: self.viewer.reset_view()).pack(side="right", padx=2)
         ttk.Button(vbar, text="Center", command=self.action_center).pack(side="right", padx=2)
         ttk.Button(vbar, text="Type Group (T)", command=self._open_inline_3d_for_selection).pack(side="right", padx=2)
@@ -220,24 +241,27 @@ class MoleculeEditorModule(BaseModule):
         mbar = ttk.Frame(self.viewer_panel)
         mbar.grid(row=1, column=0, sticky="ew", pady=(0, 4))
         self.v_mouse_mode = tk.StringVar(value="orbit")
-        for mode_key, mode_lbl in (
-            ("orbit", "Orbit (1)"),
-            ("box_select", "Box Select (2)"),
-            ("move", "Move Group (3)"),
-            ("rotate_group", "Rotate Group (4)"),
-            ("stretch", "Stretch Bond (5)"),
+        for mode_key, mode_lbl, tip in (
+            ("orbit", "Orbit", "Drag to turn the molecule, click to select (key 1)"),
+            ("box_select", "Box", "Drag a box around atoms to select them (key 2)"),
+            ("move", "Move", "Drag the selected atoms (key 3)"),
+            ("rotate_group", "Rotate", "Drag to rotate the selected atoms (key 4)"),
+            ("stretch", "Stretch", "Drag a bond to make it longer or shorter (key 5)"),
+            ("build", "Build", "Click and drag to add atoms, change elements and bonds (key 6)"),
         ):
-            ttk.Radiobutton(
+            button = ttk.Radiobutton(
                 mbar,
                 text=mode_lbl,
                 variable=self.v_mouse_mode,
                 value=mode_key,
                 style="Toolbutton",
                 command=lambda m=mode_key: self._set_mouse_mode(m),
-            ).pack(side="left", padx=1)
+            )
+            button.pack(side="left", padx=1)
+            Tooltip(button, tip)
 
         ttk.Separator(mbar, orient="vertical").pack(side="left", fill="y", padx=6, pady=2)
-        self.btn_select_menu = ttk.Menubutton(mbar, text="Select ▾")
+        self.btn_select_menu = ttk.Menubutton(mbar, text="Select")
         sel_menu = tk.Menu(self.btn_select_menu, tearoff=False)
         sel_menu.add_command(label="Select Fragment / Group", command=self.action_select_fragment)
         sel_menu.add_command(label="Select Connected Molecule", command=self.action_select_connected)
@@ -250,8 +274,11 @@ class MoleculeEditorModule(BaseModule):
         self.btn_select_menu.configure(menu=sel_menu)
         self.btn_select_menu.pack(side="left", padx=2)
 
+        ui_level.advanced_by_text(vbar, "Clash Radar", "Ghost Overlay", ">_ SSH Terminal", "Center", "Type Group (T)")
+        ui_level.advanced_by_text(mbar, "Move", "Rotate", "Stretch")
+
         host = ttk.Frame(self.viewer_panel)
-        host.grid(row=2, column=0, sticky="nsew")
+        host.grid(row=3, column=0, sticky="nsew")
         self.viewer = AutoChemyViewer(
             host,
             [],
@@ -268,8 +295,15 @@ class MoleculeEditorModule(BaseModule):
         self.viewer.show_clashes = True
         self.viewer.empty_hint = (
             "Canvas cleared.\n"
-            "Draw in '2D Draw & ChemDraw', choose a Template, Open a file, or click 'Add Bonded'."
+            "Draw in 2D, choose a Template, open the Library or a file,\nor choose Build and click here."
         )
+
+        self.viewer.on_build = self._on_build
+        self.viewer.on_context = self._open_context_menu
+        self.viewer.canvas.bind("<ButtonPress-1>", lambda _e: self.viewer.canvas.focus_set(), add="+")
+
+        self.edit_bar = EditBar(self.viewer_panel, self)
+        self.edit_bar.grid(row=2, column=0, sticky="ew")  # above the view, so that small windows show it too
 
         # Multi-frame slider (hidden until a multi-frame file is loaded)
         self.frame_bar = ttk.Frame(self.viewer_panel, padding=(2, 4, 2, 0))
@@ -279,6 +313,8 @@ class MoleculeEditorModule(BaseModule):
         self.v_frame_pos = tk.DoubleVar(value=0.0)
         self.frame_scale = ttk.Scale(self.frame_bar, variable=self.v_frame_pos, from_=0, to=1, command=self._on_frame_slide)
         self.frame_scale.grid(row=0, column=1, sticky="ew", padx=6)
+
+        self.symmetry_bar = SymmetryBar(self.viewer_panel, self.viewer)  # shown by the Symmetry check box
 
         # ---- Bottom: collapsible docked SSH terminal ----
         self.term_panel = ttk.LabelFrame(self.left_vpaned, text="Docked SSH Terminal", padding=(6, 4))
@@ -311,7 +347,7 @@ class MoleculeEditorModule(BaseModule):
         self.dock_terminal.bind("<<TerminalExited>>", lambda _e: self._sync_term_buttons(False))
 
     def _build_right_inspector(self):
-        right = ttk.Frame(self.main_paned, padding=(5, 0, 0, 0))
+        right = self.inspector = ttk.Frame(self.main_paned, padding=(5, 0, 0, 0))
         self.main_paned.add(right, weight=2)
         right.columnconfigure(0, weight=1)
         right.rowconfigure(0, weight=1)
@@ -319,12 +355,24 @@ class MoleculeEditorModule(BaseModule):
         self.nb = ttk.Notebook(right)
         self.nb.grid(row=0, column=0, sticky="nsew")
 
+        # The library takes the place of the tabs while it is open
+        self.main_paned.bind("<Map>", self._first_split)
+        self.library_box = ttk.Frame(right)
+        self.library_box.columnconfigure(0, weight=1)
+        self.library_box.rowconfigure(1, weight=1)
+        head = ttk.Frame(self.library_box, padding=(6, 0))
+        head.grid(row=0, column=0, sticky="ew")
+        ttk.Label(head, text="Library", font=("TkDefaultFont", 12, "bold")).pack(side="left")
+        ttk.Button(head, text="Close", command=self.close_library).pack(side="right")
+        self.library = LibraryPanel(self.library_box, self.load_library_molecule, self._library_shown)
+        self.library.grid(row=1, column=0, sticky="nsew")
         self._build_tab_2d_draw()
         self._build_tab_edit()
         self._build_tab_symmetry()
         self._build_tab_compare()
         self._build_tab_rgroup()
         self._build_tab_live_text()
+        ui_level.advanced(*(self.nb.nametowidget(t) for t in self.nb.tabs()[2:]))
 
     # ---- Tab 0: 2D Draw & ChemDraw ----
     def _build_tab_2d_draw(self):
@@ -344,6 +392,8 @@ class MoleculeEditorModule(BaseModule):
         ttk.Button(act, text="Paste ChemDraw", command=self.action_paste_chemdraw).pack(side="left", padx=1)
         ttk.Button(act, text="Export .cdxml…", command=self.action_export_cdxml).pack(side="right", padx=1)
         ttk.Button(act, text="Clear", command=self.action_clear_2d).pack(side="right", padx=1)
+
+        ui_level.advanced_by_text(act, "Open .cdxml/.cdx…", "Export .cdxml…")
 
         # Tool palette
         pal_row = ttk.Frame(tab)
@@ -392,43 +442,10 @@ class MoleculeEditorModule(BaseModule):
 
     # ---- Tab 1: Edit & Build ----
     def _build_tab_edit(self):
-        tab = ttk.Frame(self.nb, padding=8)
-        self.nb.add(tab, text="Edit & Build")
+        page = responsive.ScrollPage(self.nb)
+        self.nb.add(page, text="Edit & Build")
+        tab = page.body
         tab.columnconfigure(0, weight=1)
-
-        # Selection & adaptive Internal Coordinates
-        ic_box = ttk.LabelFrame(tab, text="Selection & Internal Coordinates", padding=(8, 6))
-        ic_box.grid(row=0, column=0, sticky="ew", pady=(0, 6))
-        ic_box.columnconfigure(1, weight=1)
-
-        self.v_sel_info = tk.StringVar(value="Click 1–4 atoms in the 3D viewer to edit.")
-        ttk.Label(ic_box, textvariable=self.v_sel_info, font=("TkDefaultFont", 9, "bold"), wraplength=390).grid(
-            row=0, column=0, columnspan=4, sticky="w", pady=(0, 4)
-        )
-
-        self.v_ic_label = tk.StringVar(value="Value:")
-        self.v_ic_val = tk.StringVar(value="")
-        self.v_ic_mode = tk.StringVar(value="fragment")
-        self.ic_controls = ttk.Frame(ic_box)
-        self.ic_controls.grid(row=1, column=0, columnspan=4, sticky="ew")
-        self.ic_controls.columnconfigure(1, weight=1)
-
-        self.ic_lbl = ttk.Label(self.ic_controls, textvariable=self.v_ic_label, width=9)
-        self.ic_lbl.grid(row=0, column=0, sticky="w")
-        self.v_ic_slider = tk.DoubleVar(value=0.0)
-        self.ic_scale = ttk.Scale(self.ic_controls, variable=self.v_ic_slider, from_=0.6, to=4.0, command=self._on_ic_slider)
-        self.ic_scale.grid(row=0, column=1, sticky="ew", padx=4)
-        self.ic_scale.bind("<ButtonPress-1>", self._on_ic_drag_start)
-        self.ic_scale.bind("<ButtonRelease-1>", self._on_ic_drag_end)
-        self.ic_entry = ttk.Entry(self.ic_controls, textvariable=self.v_ic_val, width=8)
-        self.ic_entry.grid(row=0, column=2, padx=2)
-        self.ic_entry.bind("<Return>", lambda _e: self._apply_ic_entry())
-        self.btn_ic_apply = ttk.Button(self.ic_controls, text="Apply", width=6, command=self._apply_ic_entry)
-        self.btn_ic_apply.grid(row=0, column=3, padx=(2, 0))
-
-        self.ic_mode_cb = ttk.Combobox(self.ic_controls, textvariable=self.v_ic_mode, state="readonly", width=15)
-        self.ic_mode_cb.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        self.ic_controls.grid_remove()
 
         # Atom & Bond Tools
         ab_box = ttk.LabelFrame(tab, text="Atom & Bond Tools", padding=(8, 6))
@@ -455,6 +472,7 @@ class MoleculeEditorModule(BaseModule):
         ttk.Button(bh_row, text="Add H", command=self.action_add_hydrogens).pack(side="left", padx=2)
         ttk.Button(bh_row, text="Remove H", command=self.action_remove_hydrogens).pack(side="left", padx=2)
         ttk.Button(bh_row, text="Cycle Bond (1/2/3/Del)", command=self.action_cycle_bond).pack(side="left", padx=2)
+        ttk.Button(bh_row, text="Bonds from Distances", command=self.action_guess_bonds).pack(side="left", padx=2)
 
         # Fragment Substituent Library
         frag_box = ttk.LabelFrame(tab, text="Fragment Substitution Library", padding=(8, 6))
@@ -469,7 +487,7 @@ class MoleculeEditorModule(BaseModule):
         self.v_replace_term = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             frag_box,
-            text="Replace terminal atom (e.g. selected H → substituent, lowest-clash torsion)",
+            text="Replace the selected terminal atom (such as H)",
             variable=self.v_replace_term,
         ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
@@ -525,9 +543,9 @@ class MoleculeEditorModule(BaseModule):
         tol_row = ttk.Frame(sym_box)
         tol_row.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         ttk.Label(tol_row, text="Tolerance (Å):").pack(side="left", padx=(0, 4))
-        self.v_sym_tol = tk.DoubleVar(value=0.15)
+        self.v_sym_tol = tk.DoubleVar(value=0.12)
         ttk.Scale(tol_row, variable=self.v_sym_tol, from_=0.02, to=0.50, command=lambda _v: self.v_sym_tol_lbl.set(f"{self.v_sym_tol.get():.2f}")).pack(side="left", fill="x", expand=True, padx=4)
-        self.v_sym_tol_lbl = tk.StringVar(value="0.15")
+        self.v_sym_tol_lbl = tk.StringVar(value="0.12")
         ttk.Label(tol_row, textvariable=self.v_sym_tol_lbl, width=5).pack(side="left")
 
         btn_row = ttk.Frame(sym_box)
@@ -719,6 +737,7 @@ class MoleculeEditorModule(BaseModule):
             ("<Key-3>", lambda _e: self._shortcut_mode("move")),
             ("<Key-4>", lambda _e: self._shortcut_mode("rotate_group")),
             ("<Key-5>", lambda _e: self._shortcut_mode("stretch")),
+            ("<Key-6>", lambda _e: self._shortcut_mode("build")),
         ):
             try:
                 top.bind(seq, fn, add="+")
@@ -766,7 +785,9 @@ class MoleculeEditorModule(BaseModule):
             self._dismiss_inline_3d_popup()
             self._dismiss_inline_2d_popup()
             return
-        if not self._is_text_focus():
+        if self._expanded:
+            self.toggle_expand()
+        elif not self._is_text_focus():
             self.action_clear_selection()
 
     def _shortcut_delete(self, _ev=None):
@@ -783,7 +804,19 @@ class MoleculeEditorModule(BaseModule):
             list(self.bonds) if self.custom_bonds_active else None,
             dict(self.bond_order) if self.custom_bonds_active else None,
             bool(self.custom_bonds_active),
+            self._library_mol,
+            self._source(),
         )
+
+    def _source(self) -> tuple:
+        return self.current_path, self.remote_origin, self._save_here, self._built_from
+
+    def _forget_file(self):
+        """The structure on screen no longer comes from the opened file, so Save must ask for a name."""
+        self.current_path = ""
+        self.remote_origin = None
+        self._save_here = False
+        self._built_from = None
 
     def _push_undo(self):
         self._undo_stack.append(self._snapshot())
@@ -793,7 +826,10 @@ class MoleculeEditorModule(BaseModule):
         self._update_undo_buttons()
 
     def _apply_snapshot(self, snap):
-        atoms, cb, cbo, active = snap
+        atoms, cb, cbo, active, self._library_mol, source = snap
+        self.current_path, self.remote_origin, self._save_here, self._built_from = source
+        if [a[0] for a in atoms] != [a[0] for a in self.atoms]:
+            self.viewer.measures = []
         self.atoms = list(atoms)
         self.custom_bonds_active = bool(active and cb is not None)
         if self.custom_bonds_active:
@@ -827,6 +863,33 @@ class MoleculeEditorModule(BaseModule):
         except tk.TclError:
             pass
 
+    def _freeze_bonds(self):
+        """From now on bonds change only when the user changes them, not because atoms move apart."""
+        self.bonds = [mol_build.edge(*b) for b in self.bonds]
+        self.bond_order = {mol_build.edge(*b): o for b, o in self.bond_order.items()}
+        self.custom_bonds_active = True
+        self.viewer.custom_bonds = list(self.bonds)
+        self.viewer.custom_bond_order = dict(self.bond_order)
+
+    def _set_structure(self, structure: mol_build.Structure, feedback: str = "", select: Optional[Sequence[int]] = None):
+        """Show an edited structure as one undo step. Selection and kept labels follow their atoms."""
+        old = list(self.atoms)
+        if old:
+            self._push_undo()
+        self.atoms, self.bonds, self.bond_order = list(structure[0]), list(structure[1]), dict(structure[2])
+        where = mol_build.same_places(old, self.atoms)
+        if len(old) == len(self.atoms) and all(i == j for i, j in where.items()):
+            where = {i: i for i in range(len(old))}  # some atoms moved, none came or went
+        self.viewer.measures = [[where[i] for i in m] for m in self.viewer.measures if all(i in where for i in m)]
+        keep = select if select is not None else [where[i] for i in self._ordered_selection() if i in where]
+        self.viewer.selected_order = list(keep)
+        self.viewer.selected = set(keep)
+        self._freeze_bonds()
+        self.dirty = True
+        if feedback:
+            self.v_feedback.set(feedback)
+        self._refresh_all()
+
     def _set_atoms(
         self,
         new_atoms: Sequence[eng.AtomRow],
@@ -837,6 +900,8 @@ class MoleculeEditorModule(BaseModule):
     ):
         if push_undo and self.atoms:
             self._push_undo()
+        if [a[0] for a in new_atoms] != [a[0] for a in self.atoms]:
+            self.viewer.measures = []
         self.atoms = list(new_atoms)
         if reset_custom_bonds:
             self.custom_bonds_active = False
@@ -849,6 +914,14 @@ class MoleculeEditorModule(BaseModule):
         if feedback:
             self.v_feedback.set(feedback)
         self._refresh_all()
+
+    def _set_new_molecule(self, atoms: Sequence[eng.AtomRow], feedback: str = "", sketch: Optional[ske.Sketch2D] = None):
+        """Another structure takes the place of the present one, as one undo step."""
+        self._set_atoms(atoms, push_undo=True, feedback=feedback)
+        if sketch is None or sketch is not self._built_from:  # not just a change in the same drawing
+            self._forget_file()
+            self._built_from = sketch
+        self._update_path_badge()
 
     def _refresh_all(self, *, update_text: bool = True, update_pg: bool = True):
         # 1) Viewer geometry + bonds + clashes
@@ -883,19 +956,9 @@ class MoleculeEditorModule(BaseModule):
             foreground=("#4ade80" if dark else "#15803d") if n_cl == 0 else ("#f87171" if dark else "#dc2626")
         )
         if update_pg:
-            if self.atoms:
-                info = eng.detect_point_group(self.atoms, tol=float(self.v_sym_tol.get()))
-                self._last_pg = info["point_group"]
-                self.v_pg_badge.set(f"PG: {self._last_pg}")
-                el_txt = ", ".join(info["elements"]) or "none"
-                self.v_sym_detail.set(
-                    f"Point group: {info['point_group']}  (max error: {info['error']:.4f} Å)\n"
-                    f"Detected elements: {el_txt}"
-                )
-            else:
-                self._last_pg = "—"
-                self.v_pg_badge.set("PG: —")
-                self.v_sym_detail.set("Point group: —")
+            self._refresh_symmetry()
+        else:
+            self.symmetry_bar.hide()
         self._update_path_badge()
         self._refresh_clash_tree()
         self._refresh_selection_ui()
@@ -910,8 +973,92 @@ class MoleculeEditorModule(BaseModule):
             self.v_path_badge.set(f"SSH {hname}:{rpath}{mark}")
         elif self.current_path:
             self.v_path_badge.set(f"{self.current_path}{mark}")
+        elif self._library_mol is not None and self._library_shown(self._library_mol):
+            self.v_path_badge.set(f"Library: {self._library_mol.title}")
         else:
             self.v_path_badge.set(f"Unsaved{mark}")
+
+    def _refresh_symmetry(self):
+        """Point group of the structure on screen, and its elements in the 3D view if they are wanted."""
+        if not self.atoms:
+            self._last_pg = "—"
+            self.v_pg_badge.set("PG: —")
+            self.v_sym_detail.set("Point group: —")
+            self.symmetry_bar.hide()
+            self.symmetry_bar.grid_remove()
+            return
+        skip = None
+        if self._library_mol is not None and self._library_shown(self._library_mol):
+            skip = "without H" in self._library_mol.group
+        symmetry, no_h = analyse(self.atoms, float(self.v_sym_tol.get()), skip)
+        note = "(without H)" if no_h else ""
+        self._last_pg = symmetry.point_group
+        self.v_pg_badge.set(f"PG: {self._last_pg} {note}".rstrip())
+        kinds = ", ".join(f"{len(e)} {name}" if len(e) > 1 else name for name, e in symmetry.groups().items())
+        self.v_sym_detail.set(f"Point group: {self._last_pg} {note}\nSymmetry elements: {kinds or 'none'}")
+        if self.v_show_symmetry.get():
+            self.symmetry_bar.show(symmetry, note)
+            self.symmetry_bar.grid(row=5, column=0, sticky="ew")
+        else:
+            self.symmetry_bar.hide()
+            self.symmetry_bar.grid_remove()
+            self.viewer.request_draw(force=True)
+
+    def toggle_expand(self):
+        """Give the 3D view the whole page, or bring the tools back."""
+        self._expanded = not self._expanded
+        app = getattr(self.main_frame.winfo_toplevel(), "_orca_app", None)
+        sidebar, page = getattr(app, "sidebar", None), getattr(app, "page", None)
+        if self._expanded:
+            self.top_bar.grid_remove()
+            self.status_strip.grid_remove()
+            if self._panes_before is None:
+                self._panes_before = (self.main_paned.sashpos(0), max(1, self.main_paned.winfo_width()))
+            self.main_paned.forget(self.inspector)
+            if sidebar is not None:
+                self._sidebar_was_compact = bool(sidebar.compact)
+                sidebar.set_compact(True)
+            if page is not None:  # without the tools the page also fits in a small window
+                self._page_minimum = (page.min_width, page.min_height)
+                page.set_minimum(420, 300)
+        else:
+            self.top_bar.grid()
+            self.status_strip.grid()
+            self.main_paned.add(self.inspector, weight=2)
+            if sidebar is not None:
+                sidebar.set_compact(self._sidebar_was_compact)
+            if page is not None:
+                page.set_minimum(*self._page_minimum)
+            self.main_paned.after(40, self._restore_sash)
+        self.btn_expand.configure(text="Close big view" if self._expanded else "Expand")
+
+    def _first_split(self, _event=None, tries: int = 20):
+        """Start with a little more than half of the width for the 3D view."""
+        self.main_paned.unbind("<Map>")
+        width = self.main_paned.winfo_width()
+        if width > 300 and not self._expanded:
+            self.main_paned.sashpos(0, round(0.56 * width))
+        elif tries:
+            self.main_paned.after(30, self._first_split, None, tries - 1)
+
+    def _restore_sash(self, tries: int = 10):
+        """Give the 3D view its old width, once the page itself is as wide as before."""
+        if self._expanded or self._panes_before is None:
+            return
+        position, total = self._panes_before
+        width = self.main_paned.winfo_width()
+        if not self.main_paned.winfo_ismapped():  # the user went to another section
+            self.main_paned.after(300, self._restore_sash)
+        elif width != total and tries:  # still changing, or the window has a new size
+            self.main_paned.after(40, self._restore_sash, tries - 1)
+        else:
+            self.main_paned.sashpos(0, round(position * width / total))
+            self._panes_before = None
+
+    def deactivate(self):
+        if self._expanded:
+            self.toggle_expand()
+        super().deactivate()
 
     def _refresh_clash_tree(self):
         for iid in self.clash_tree.get_children():
@@ -948,130 +1095,47 @@ class MoleculeEditorModule(BaseModule):
         return [i for i in self.viewer.selected_order if 0 <= i < len(self.atoms)]
 
     def _on_viewer_selection(self, _idxs):
+        order = self.viewer.selected_order
+        if self.viewer.picked_by_box and 3 <= len(order) <= 4:
+            self.viewer.selected_order = mol_build.bonded_order(order, self.bonds)
         self._refresh_selection_ui()
 
     def _refresh_selection_ui(self):
         sel = self._ordered_selection()
         if len(sel) == 1:
-            i = sel[0]
-            el, x, y, z = self.atoms[i]
-            self.v_sel_info.set(f"Selected: {el}{i + 1}  ({x:.3f}, {y:.3f}, {z:.3f} Å)")
-            self.v_rg_target.set(f"Attachment atom: {el}{i + 1}")
-            self._rgroup_target_idx = i
-            self.ic_controls.grid_remove()
-            return
-        if len(sel) == 2:
-            i, j = sel
-            d = eng.measure_distance(self.atoms, i, j)
-            self.v_sel_info.set(f"Bond: {self.atoms[i][0]}{i + 1} – {self.atoms[j][0]}{j + 1}  =  {d:.4f} Å")
-            self.v_ic_label.set("Bond (Å):")
-            self._suppress_ic_slider = True
-            try:
-                self.ic_scale.configure(from_=0.6, to=4.0)
-                self.v_ic_slider.set(max(0.6, min(4.0, d)))
-                self.v_ic_val.set(f"{d:.4f}")
-                self.ic_mode_cb.configure(values=["Fragment 2", "Atom 2", "Both"])
-                if self.v_ic_mode.get() not in ("Fragment 2", "Atom 2", "Both"):
-                    self.v_ic_mode.set("Fragment 2")
-            finally:
-                self._suppress_ic_slider = False
-            self.ic_controls.grid()
-            return
-        if len(sel) == 3:
-            i, j, k = sel
-            ang = eng.measure_angle(self.atoms, i, j, k)
-            self.v_sel_info.set(
-                f"Angle: {self.atoms[i][0]}{i + 1}–{self.atoms[j][0]}{j + 1}–{self.atoms[k][0]}{k + 1}  =  {ang:.2f}°"
-            )
-            self.v_ic_label.set("Angle (°):")
-            self._suppress_ic_slider = True
-            try:
-                self.ic_scale.configure(from_=15.0, to=179.0)
-                self.v_ic_slider.set(max(15.0, min(179.0, ang)))
-                self.v_ic_val.set(f"{ang:.2f}")
-                self.ic_mode_cb.configure(values=["Fragment 3", "Atom 3"])
-                if self.v_ic_mode.get() not in ("Fragment 3", "Atom 3"):
-                    self.v_ic_mode.set("Fragment 3")
-            finally:
-                self._suppress_ic_slider = False
-            self.ic_controls.grid()
+            self.v_rg_target.set(f"Attachment atom: {self.atoms[sel[0]][0]}{sel[0] + 1}")
+            self._rgroup_target_idx = sel[0]
+        elif len(sel) > 4:
+            self.v_rg_target.set(f"Attachment atom: select 1 atom ({len(sel)} selected)")
+        self.edit_bar.show(sel)
+
+    def begin_value_drag(self):
+        self._push_undo()
+        self._freeze_bonds()
+        self.viewer.lock_frame()
+
+    def end_value_drag(self):
+        self.viewer.unlock_frame()
+        self._refresh_all()
+
+    def set_value(self, value: float, *, live: bool = False):
+        """Change the bond length, angle or dihedral of the 2, 3 or 4 selected atoms."""
+        sel = self._ordered_selection()
+        if not 2 <= len(sel) <= 4:
             return
         if len(sel) == 4:
-            i, j, k, l = sel
-            dih = eng.measure_dihedral(self.atoms, i, j, k, l)
-            self.v_sel_info.set(
-                f"Dihedral: {self.atoms[i][0]}{i + 1}–{self.atoms[j][0]}{j + 1}–"
-                f"{self.atoms[k][0]}{k + 1}–{self.atoms[l][0]}{l + 1}  =  {dih:.2f}°"
-            )
-            self.v_ic_label.set("Torsion (°):")
-            self._suppress_ic_slider = True
-            try:
-                self.ic_scale.configure(from_=-180.0, to=180.0)
-                self.v_ic_slider.set(max(-180.0, min(180.0, dih)))
-                self.v_ic_val.set(f"{dih:.2f}")
-                self.ic_mode_cb.configure(values=["Fragment 4", "Atom 4"])
-                if self.v_ic_mode.get() not in ("Fragment 4", "Atom 4"):
-                    self.v_ic_mode.set("Fragment 4")
-            finally:
-                self._suppress_ic_slider = False
-            self.ic_controls.grid()
-            return
-        if len(sel) > 4:
-            grp_formula = eng.formula_string([self.atoms[i] for i in sel])
-            self.v_sel_info.set(
-                f"Selected group: {len(sel)} atoms ({grp_formula}) — drag in Move / Rotate / Stretch mode, or Delete / Shift / Rotate."
-            )
-            self.v_rg_target.set(f"Attachment atom: select 1 atom ({len(sel)} selected)")
-            self.ic_controls.grid_remove()
-            return
-        self.v_sel_info.set("Click 1–4 atoms or right-drag a box to select a group.")
-        self.ic_controls.grid_remove()
-
-    def _on_ic_drag_start(self, _ev=None):
-        if not self._drag_undo_pushed and len(self._ordered_selection()) in (2, 3, 4):
+            value = (value + 180.0) % 360.0 - 180.0
+        if not live:
             self._push_undo()
-            self._drag_undo_pushed = True
-
-    def _on_ic_drag_end(self, _ev=None):
-        self._drag_undo_pushed = False
-        self._refresh_all(update_text=True, update_pg=True)
-
-    def _on_ic_slider(self, val_str: str):
-        if self._suppress_ic_slider:
-            return
-        try:
-            val = float(val_str)
-        except ValueError:
-            return
-        self.v_ic_val.set(f"{val:.4f}" if len(self._ordered_selection()) == 2 else f"{val:.2f}")
-        self._apply_ic_value(val, push_undo=False, update_pg=False)
-
-    def _apply_ic_entry(self):
-        try:
-            val = float(self.v_ic_val.get().strip())
-        except ValueError:
-            self.v_feedback.set("Enter a numeric value.")
-            return
-        self._apply_ic_value(val, push_undo=True, update_pg=True)
-
-    def _apply_ic_value(self, val: float, *, push_undo: bool, update_pg: bool):
-        sel = self._ordered_selection()
-        if len(sel) == 2:
-            m_map = {"Fragment 2": "fragment_j", "Atom 2": "atom_j", "Both": "both"}
-            new_a = eng.set_bond_length(self.atoms, self.bonds, sel[0], sel[1], val, mode=m_map.get(self.v_ic_mode.get(), "fragment_j"))
-        elif len(sel) == 3:
-            m_map = {"Fragment 3": "fragment_k", "Atom 3": "atom_k"}
-            new_a = eng.set_bond_angle(self.atoms, self.bonds, sel[0], sel[1], sel[2], val, mode=m_map.get(self.v_ic_mode.get(), "fragment_k"))
-        elif len(sel) == 4:
-            m_map = {"Fragment 4": "fragment_l", "Atom 4": "atom_l"}
-            new_a = eng.set_dihedral_angle(self.atoms, self.bonds, sel[0], sel[1], sel[2], sel[3], val, mode=m_map.get(self.v_ic_mode.get(), "fragment_l"))
-        else:
-            return
-        if push_undo:
-            self._push_undo()
-        self.atoms = new_a
+            self._freeze_bonds()
+        self.atoms = mol_build.set_value(self.atoms, self.bonds, sel, value, self.edit_bar.moves_for(len(sel)))
         self.dirty = True
-        self._refresh_all(update_text=update_pg, update_pg=update_pg)
+        self._refresh_all(update_text=not live, update_pg=not live)
+
+    def keep_label(self, on: bool):
+        sel = self._ordered_selection()
+        self.viewer.measures = [m for m in self.viewer.measures if m != sel] + ([sel] if on else [])
+        self.viewer.request_draw(force=True)
 
     # ------------------------------------------------------------------
     # File I/O & Multi-Hop Remote SSH Save
@@ -1083,12 +1147,79 @@ class MoleculeEditorModule(BaseModule):
             return
         self.frames = [(name, list(tmpl))]
         self.frame_idx = 0
-        self.current_path = ""
-        self.remote_origin = None
         self.frame_bar.grid_remove()
         self._set_atoms(list(tmpl), push_undo=push_undo, feedback=f"Loaded template: {name}")
+        self._forget_file()
+        self._leave_library()
         self.dirty = False
         self._update_path_badge()
+
+    def load_library_molecule(self, mol: Molecule):
+        """Show a molecule from the Library tab, with the bonds stored for it."""
+        # Browsing leaves one undo step, so Undo returns to the user's own structure.
+        browsing = self._library_mol is not None and self.atoms == self._library_atoms
+        if self.atoms and not browsing:
+            self._push_undo()
+        self._library_mol = mol
+        self._library_atoms = list(mol.atoms)
+        self.frames = [(mol.name, list(mol.atoms))]
+        self.frame_idx = 0
+        self._forget_file()
+        self.frame_bar.grid_remove()
+        self.viewer.selected.clear()
+        self.viewer.selected_order.clear()
+        self.viewer.measures = []
+        self.atoms = list(mol.atoms)
+        self.custom_bonds_active = True
+        self.bonds = [(i, j) for i, j, _order in mol.bonds]
+        self.bond_order = {(i, j): order for i, j, order in mol.bonds}
+        self.dirty = False
+        self.v_feedback.set(f"Loaded {mol.title} from the library.")
+        self._refresh_all()
+
+    def toggle_library(self):
+        if self.library_box.winfo_manager():
+            self.close_library()
+        else:
+            self.show_library()
+
+    def show_library(self, category: str = ""):
+        """Open the library in place of the tabs, ready for a search."""
+        self.nb.grid_remove()
+        self.library_box.grid(row=0, column=0, sticky="nsew")
+        self.btn_library.configure(text="Close Library")
+        self.library.open_search(category)
+
+    def close_library(self):
+        """Bring the 2D drawing and the other tabs back."""
+        self.library_box.grid_forget()
+        self.nb.grid()
+        self.btn_library.configure(text="Library")
+        mol = self._library_mol
+        drawable = mol is not None and self._library_shown(mol) and not mol.is_crystal and len(self.atoms) <= 80
+        if drawable and self._sketch_is_copy(self.sketch) and not any(mol_build.is_metal(a[0]) for a in self.atoms):
+            self.action_3d_to_2d()
+            self._copied_sketch = self.sketch
+
+    def _sketch_is_copy(self, sketch) -> bool:
+        """Whether the 2D drawing may be replaced: it is empty, or was made from the 3D structure."""
+        return not sketch.nodes or sketch is self._copied_sketch
+
+    def _leave_library(self):
+        """A file, template or text has replaced what the Library tab loaded."""
+        self._library_mol = None
+        self._library_atoms = []
+        self.library.forget_current()
+
+    def _library_shown(self, mol: Molecule) -> bool:
+        return self._library_mol is mol and self.atoms == self._library_atoms
+
+    def _library_state(self) -> Optional[Molecule]:
+        """The library molecule on screen, as long as its atoms have not been changed."""
+        mol = self._library_mol
+        if mol is None or [a[0] for a in self.atoms] != [a[0] for a in mol.atoms]:
+            return None
+        return mol
 
     def open_file_dialog(self):
         path = filedialog.askopenfilename(
@@ -1114,15 +1245,22 @@ class MoleculeEditorModule(BaseModule):
             return False
         self.frames = frames
         self.frame_idx = len(frames) - 1 if fmt in ("orca_out", "gaussian_log") else 0
+        self.viewer.selected.clear()
+        self.viewer.selected_order.clear()
+        self._set_atoms(frames[self.frame_idx][1], push_undo=True, feedback=f"Loaded {os.path.basename(path)} ({fmt})")
         self.current_path = path
+        self._built_from = None
         self.current_fmt = fmt
+        # Only files that hold nothing but this one geometry are written back. Save would otherwise replace
+        # an output, a complete input or a list of structures by a few coordinates.
+        is_coord = os.path.basename(path).lower().startswith("coord")
+        self._save_here = len(frames) == 1 and ((fmt == "xyz" and not is_coord and not path.lower().endswith(".inp"))
+                                                or (fmt == "coord" and is_coord))
         try:
             self.remote_origin = skm.get_remote_file_manager().origin_for(path)
         except Exception:
             self.remote_origin = None
-        self.viewer.selected.clear()
-        self.viewer.selected_order.clear()
-        self._set_atoms(frames[self.frame_idx][1], push_undo=True, feedback=f"Loaded {os.path.basename(path)} ({fmt})")
+        self._leave_library()
         if fmt in ("cdxml", "cdx"):
             try:
                 p_obj = Path(path)
@@ -1148,7 +1286,7 @@ class MoleculeEditorModule(BaseModule):
                 self.v_frame_lbl.set(f"Frame {self.frame_idx + 1}/{len(frames)}")
             finally:
                 self._suppress_frame_slider = False
-            self.frame_bar.grid(row=3, column=0, sticky="ew")
+            self.frame_bar.grid(row=4, column=0, sticky="ew")
         else:
             self.frame_bar.grid_remove()
         return True
@@ -1167,19 +1305,24 @@ class MoleculeEditorModule(BaseModule):
         low = os.path.basename(path).lower()
         if low == "coord" or low.startswith("coord"):
             return eng.format_turbomole_coord(self.atoms)
+        mol = self._library_state()
         if low.endswith(".inp"):
+            if mol is not None:
+                return eng.format_orca_xyz_block(self.atoms, mol.charge, mol.multiplicity)
             return eng.format_orca_xyz_block(self.atoms)
+        if mol is not None:
+            return eng.format_xyz(self.atoms, f"{mol.name} charge={mol.charge} mult={mol.multiplicity} (AutoChemy library)")
         return eng.format_xyz(self.atoms)
 
     def save_current(self):
         if not self.atoms:
             return
-        if not self.current_path:
+        if not self.current_path or not self._save_here:
             self.save_as_dialog()
             return
         content = self._format_for_path(self.current_path)
         try:
-            Path(self.current_path).write_text(content, encoding="utf-8")
+            safe_store.write_text(self.current_path, content)
         except OSError as exc:
             messagebox.showerror("Save Error", str(exc), parent=self.main_frame)
             return
@@ -1205,12 +1348,15 @@ class MoleculeEditorModule(BaseModule):
             return
         content = self._format_for_path(path)
         try:
-            Path(path).write_text(content, encoding="utf-8")
+            safe_store.write_text(path, content)
         except OSError as exc:
             messagebox.showerror("Save Error", str(exc), parent=self.main_frame)
             return
-        self.current_path = path
-        self.remote_origin = None
+        # Undo within this structure stays with the new file, not with the one it was opened from
+        old, new = self._source(), (path, None, True, self._built_from)
+        for stack in (self._undo_stack, self._redo_stack):
+            stack[:] = [(*snap[:-1], new) if snap[-1] == old and old[0] else snap for snap in stack]
+        self.current_path, self.remote_origin, self._save_here, _drawing = new
         self.dirty = False
         self._update_path_badge()
         self.v_feedback.set(f"Saved {os.path.basename(path)}")
@@ -1266,25 +1412,136 @@ class MoleculeEditorModule(BaseModule):
     # Atom, Bond, Fragment, Cleanup & Transform Actions
     # ------------------------------------------------------------------
 
-    def action_replace_element(self):
+    def _hydrogens(self) -> bool:
+        return bool(self.edit_bar.v_hydrogens.get())
+
+    def change_element(self, symbol: str):
         sel = self._ordered_selection()
         if not sel:
             self.v_feedback.set("Select 1 or more atoms first.")
             return
-        el = eng.cap_elem(self.v_elem.get())
-        new_a = list(self.atoms)
-        for i in sel:
-            _, x, y, z = new_a[i]
-            new_a[i] = (el, x, y, z)
-        self._set_atoms(new_a, feedback=f"Replaced {len(sel)} atom(s) with {el}.")
+        new = mol_build.change_element(self.atoms, self.bonds, self.bond_order, sel, symbol, self._hydrogens())
+        self._set_structure(new, f"Changed {len(sel)} atom(s) to {symbol}.",
+                            select=self._find_again([self.atoms[i] for i in sel], new[0]))
+
+    @staticmethod
+    def _find_again(rows: Sequence[eng.AtomRow], atoms: Sequence[eng.AtomRow]) -> List[int]:
+        """Numbers of these atoms after an edit that may have moved or renumbered them."""
+        places = eng.coords_array(atoms)
+        found = [int(np.argmin(np.linalg.norm(places - np.array(a[1:4]), axis=1))) for a in rows]
+        return found if len(set(found)) == len(found) else []
+
+    def add_atom(self, symbol: str):
+        sel = self._ordered_selection()
+        anchor = sel[-1] if sel else len(self.atoms) - 1 if self.atoms else None
+        new, index = mol_build.add_atom(self.atoms, self.bonds, self.bond_order, anchor, symbol, self._hydrogens())
+        self._set_structure(new, f"Added {symbol}.", select=[index])
+
+    def add_group(self, name: str):
+        self.v_frag.set(name)
+        self.action_attach_fragment()
+
+    def set_bond_kind(self, kind: int):
+        """Single, double, triple or no bond between the 2 selected atoms."""
+        sel = self._ordered_selection()
+        if len(sel) != 2:
+            return
+        old = [self.atoms[i] for i in sel]  # their numbers may change with the hydrogens
+        new = mol_build.set_bond(self.atoms, self.bonds, self.bond_order, *sel, kind, self._hydrogens())
+        text = {0: "Removed the bond.", 1: "Single bond.", 2: "Double bond.", 3: "Triple bond."}[kind]
+        self._set_structure(new, text, select=self._find_again(old, new[0]))
+
+    def action_guess_bonds(self):
+        if self.atoms:
+            self._set_atoms(self.atoms, feedback="Bonds worked out again from the distances.")
+
+    # ---- Build mode and the right-click menu ----
+
+    def _on_build(self, kind: str, info: dict):
+        symbol, hydrogens = self.edit_bar.v_element.get(), self._hydrogens()
+        parts = (self.atoms, self.bonds, self.bond_order)
+        start, atom, bond = info["start"], info["atom"], info["bond"]
+        right, up, _forward = (np.array(v) for v in self.viewer.camera_basis())
+        if kind == "drag" and start is not None:
+            if atom == start:
+                return
+            if atom is not None:
+                now = self.bond_order.get(mol_build.edge(start, atom), 0)
+                self._set_structure(mol_build.set_bond(*parts, start, atom, now % 3 + 1, hydrogens), "Changed the bond.", select=[])
+                return
+            x, y, _z = self.viewer.last[start]
+            way = (info["x"] - x) * right - (info["y"] - y) * up
+            new, _index = mol_build.add_atom(*parts, start, symbol, hydrogens, way / max(1e-9, float(np.linalg.norm(way))))
+            self._set_structure(new, f"Added {symbol}.", select=[])
+        elif kind == "drag":
+            return
+        elif atom is not None:
+            if eng.cap_elem(self.atoms[atom][0]) == symbol:
+                self.v_feedback.set(f"This is already {symbol}. Drag from it to add another atom.")
+                return
+            self._set_structure(mol_build.change_element(*parts, [atom], symbol, hydrogens), f"Changed to {symbol}.", select=[])
+        elif bond is not None:
+            now = self.bond_order.get(mol_build.edge(*bond), 1)
+            self._set_structure(mol_build.set_bond(*parts, *bond, now % 3 + 1, hydrogens), "Changed the bond.", select=[])
+        else:
+            canvas, scale = self.viewer.canvas, self.viewer.angstroms_per_pixel()
+            place = np.array(self.viewer._center) if self.atoms else np.zeros(3)
+            if self.atoms:
+                place = place + ((info["x"] - canvas.winfo_width() / 2) * right - (info["y"] - canvas.winfo_height() / 2) * up) * scale
+            new, _index = mol_build.add_atom(*parts, None, symbol, hydrogens, place=place)
+            self._set_structure(new, f"Added {symbol}.", select=[])
+
+    def _open_context_menu(self, x: int, y: int, atom: Optional[int], bond):
+        menu = tk.Menu(self.viewer.canvas, tearoff=False)
+        if bond is not None:
+            self._select(list(bond))
+            for kind, text in ((1, "Single bond"), (2, "Double bond"), (3, "Triple bond"), (0, "Remove bond")):
+                menu.add_command(label=text, command=lambda k=kind: self.set_bond_kind(k))
+        elif atom is not None:
+            if atom not in self.viewer.selected:
+                self._select([atom])
+            elements = [*ELEMENTS, *MORE_ELEMENTS]
+            for text, items, command, other in (("Change to", elements, self.change_element, True),
+                                                ("Add atom", elements, self.add_atom, True),
+                                                ("Add group", list(eng.FRAGMENTS), self.add_group, False)):
+                sub = tk.Menu(menu, tearoff=False)
+                self.edit_bar.fill_menu(sub, items, command, other)
+                menu.add_cascade(label=text, menu=sub)
+            menu.add_separator()
+            menu.add_command(label="Select group", command=self.action_select_fragment)
+            menu.add_command(label="Select molecule", command=self.action_select_connected)
+            menu.add_separator()
+            menu.add_command(label="Delete", command=self.action_delete_selected)
+        else:
+            menu.add_command(label="Select all", command=self.action_select_all)
+            menu.add_command(label="Add hydrogens", command=self.action_add_hydrogens)
+            menu.add_command(label="Clean up geometry", command=self.action_quick_clean)
+            menu.add_command(label="Bonds from distances", command=self.action_guess_bonds)
+            menu.add_separator()
+            menu.add_command(label="Remove kept labels", command=self._remove_labels,
+                             state="normal" if self.viewer.measures else "disabled")
+            menu.add_command(label="Reset view", command=self.viewer.reset_view)
+        self._context_menu = menu
+        canvas = self.viewer.canvas
+        try:
+            menu.tk_popup(canvas.winfo_rootx() + x, canvas.winfo_rooty() + y)
+        finally:
+            menu.grab_release()
+
+    def _select(self, atoms: List[int]):
+        self.viewer.selected_order = list(atoms)
+        self.viewer.set_selected_indices(atoms)
+
+    def _remove_labels(self):
+        self.viewer.measures = []
+        self.edit_bar.show(self._ordered_selection())
+        self.viewer.request_draw(force=True)
+
+    def action_replace_element(self):
+        self.change_element(eng.cap_elem(self.v_elem.get()))
 
     def action_add_bonded_atom(self):
-        sel = self._ordered_selection()
-        anchor = sel[-1] if sel else (len(self.atoms) - 1)
-        el = eng.cap_elem(self.v_elem.get())
-        new_a = eng.add_bonded_atom(self.atoms, self.bonds, anchor, el)
-        msg = f"Added {el} at origin." if anchor < 0 else f"Added {el} bonded to atom {anchor + 1}."
-        self._set_atoms(new_a, feedback=msg)
+        self.add_atom(eng.cap_elem(self.v_elem.get()))
 
     def action_clear_all(self):
         self._dismiss_inline_3d_popup()
@@ -1300,6 +1557,7 @@ class MoleculeEditorModule(BaseModule):
         self.frame_bar.grid_remove()
         self.viewer.selected.clear()
         self.viewer.selected_order.clear()
+        self._forget_file()
         self.sketch = ske.Sketch2D()
         self._sketch_hover_node = None
         self._sketch_hover_bond = None
@@ -1314,7 +1572,7 @@ class MoleculeEditorModule(BaseModule):
     # ------------------------------------------------------------------
 
     def _set_mouse_mode(self, mode: str):
-        if mode not in ("orbit", "box_select", "move", "rotate_group", "stretch"):
+        if mode not in ("orbit", "box_select", "move", "rotate_group", "stretch", "build"):
             return
         self.v_mouse_mode.set(mode)
         self.viewer.set_interaction_mode(mode)
@@ -1324,8 +1582,10 @@ class MoleculeEditorModule(BaseModule):
             "move": "Move Group mode: drag selected atoms (Shift+drag moves in depth).",
             "rotate_group": "Rotate Group mode: drag to rotate group (Shift+drag twists bridge bond).",
             "stretch": "Stretch Bond mode: drag to stretch/compress a bond or bridged group.",
+            "build": "Build mode: click an atom to change it, drag from an atom to add one.",
         }
         self.v_feedback.set(labels.get(mode, ""))
+        self.edit_bar.show(self._ordered_selection())
 
     def action_select_fragment(self):
         sel = self._ordered_selection()
@@ -1511,14 +1771,13 @@ class MoleculeEditorModule(BaseModule):
                 vec = xyz[j] - xyz[i]
                 d0 = float(np.linalg.norm(vec))
                 u = vec / d0 if d0 > 1e-9 else np.asarray(cam_right, dtype=float)
-                m_map = {"Fragment 2": "fragment_j", "Atom 2": "atom_j", "Both": "both"}
                 state.update({
                     "stretch_kind": "bond",
                     "i": i,
                     "j": j,
                     "d0": d0,
                     "u": u,
-                    "ic_mode": m_map.get(self.v_ic_mode.get(), "fragment_j"),
+                    "moves": self.edit_bar.moves_for(2),
                     "anchor_xyz": xyz[i].copy(),
                 })
             else:
@@ -1557,6 +1816,7 @@ class MoleculeEditorModule(BaseModule):
                     return
 
         self._push_undo()
+        self._freeze_bonds()
         self._drag_state = state
 
     def _on_viewer_drag_update(self, mode: str, info: dict):
@@ -1605,7 +1865,7 @@ class MoleculeEditorModule(BaseModule):
             delta_ang = new_d - d0
             kind = st["stretch_kind"]
             if kind == "bond":
-                new_atoms = eng.set_bond_length(base, st["base_bonds"], st["i"], st["j"], new_d, mode=st["ic_mode"])
+                new_atoms = mol_build.set_value(base, st["base_bonds"], [st["i"], st["j"]], new_d, st["moves"])
                 p1 = new_atoms[st["i"]][1:4]
                 p2 = new_atoms[st["j"]][1:4]
                 self.viewer.drag_axis_3d = (p1, p2)
@@ -1650,19 +1910,16 @@ class MoleculeEditorModule(BaseModule):
         if not sel:
             self.v_feedback.set("Select atom(s) to delete.")
             return
-        new_a = [a for idx, a in enumerate(self.atoms) if idx not in sel]
-        self.viewer.selected.clear()
-        self.viewer.selected_order.clear()
-        self._set_atoms(new_a, feedback=f"Deleted {len(sel)} atom(s).")
+        new = mol_build.delete(self.atoms, self.bonds, self.bond_order, sel, self._hydrogens())
+        self._set_structure(new, f"Deleted {len(sel)} atom(s).", select=[])
 
     def action_add_hydrogens(self):
         if not self.atoms:
             self.v_feedback.set("Add or load an atom first.")
             return
-        sel = self._ordered_selection() or None
-        before = len(self.atoms)
-        new_a = eng.add_hydrogens(self.atoms, self.bonds, self.bond_order, target_indices=sel)
-        self._set_atoms(new_a, feedback=f"Added {len(new_a) - before} hydrogen(s).")
+        sel = self._ordered_selection() or range(len(self.atoms))
+        new = mol_build.fix_hydrogens(self.atoms, self.bonds, self.bond_order, sel, remove=False)
+        self._set_structure(new, f"Added {len(new[0]) - len(self.atoms)} hydrogen(s).")
 
     def action_remove_hydrogens(self):
         if not self.atoms:
@@ -1670,9 +1927,8 @@ class MoleculeEditorModule(BaseModule):
         sel = self._ordered_selection() or None
         before = len(self.atoms)
         new_a = eng.remove_hydrogens(self.atoms, self.bonds, target_indices=sel)
-        self.viewer.selected.clear()
-        self.viewer.selected_order.clear()
-        self._set_atoms(new_a, feedback=f"Removed {before - len(new_a)} hydrogen(s).")
+        self._set_structure(mol_build.carry_bonds(self.atoms, self.bonds, self.bond_order, new_a),
+                            f"Removed {before - len(new_a)} hydrogen(s).", select=[])
 
     def action_cycle_bond(self):
         sel = self._ordered_selection()
@@ -1704,17 +1960,19 @@ class MoleculeEditorModule(BaseModule):
         if not sel:
             self.v_feedback.set("Select an attachment atom (e.g. an H atom) first.")
             return
-        fname = self.v_frag.get()
+        fname, target = self.v_frag.get(), sel[-1]
+        own = [j for b in self.bonds if target in b for j in b if eng.cap_elem(self.atoms[j][0]) == "H"]
+        if self._hydrogens() and self.v_replace_term.get() and own and eng.cap_elem(self.atoms[target][0]) != "H":
+            target = own[-1]  # the group takes the place of a hydrogen on the chosen atom
         try:
             new_a = eng.attach_fragment(
-                self.atoms, self.bonds, sel[-1], fname, replace_terminal=bool(self.v_replace_term.get())
+                self.atoms, self.bonds, target, fname, replace_terminal=bool(self.v_replace_term.get())
             )
         except Exception as exc:
             messagebox.showerror("Attach Fragment", str(exc), parent=self.main_frame)
             return
-        self.viewer.selected.clear()
-        self.viewer.selected_order.clear()
-        self._set_atoms(new_a, feedback=f"Attached {fname}.")
+        self._set_structure(mol_build.carry_bonds(self.atoms, self.bonds, self.bond_order, new_a),
+                            f"Attached {fname}.", select=[])
 
     def action_quick_clean(self):
         if len(self.atoms) < 2:
@@ -1724,7 +1982,7 @@ class MoleculeEditorModule(BaseModule):
         except Exception as exc:
             messagebox.showerror("Quick Clean", str(exc), parent=self.main_frame)
             return
-        self._set_atoms(opt, feedback=f"Quick Clean (FF) done (RMSD: {rmsd:.3f} Å).")
+        self._set_atoms(opt, reset_custom_bonds=not self.custom_bonds_active, feedback=f"Quick Clean (FF) done (RMSD: {rmsd:.3f} Å).")
 
     def action_xtb_clean(self):
         if self._xtb_busy or len(self.atoms) < 2:
@@ -1838,14 +2096,7 @@ class MoleculeEditorModule(BaseModule):
     def action_detect_symmetry(self):
         if not self.atoms:
             return
-        info = eng.detect_point_group(self.atoms, tol=float(self.v_sym_tol.get()))
-        self._last_pg = info["point_group"]
-        self.v_pg_badge.set(f"PG: {self._last_pg}")
-        el_txt = ", ".join(info["elements"]) or "none"
-        self.v_sym_detail.set(
-            f"Point group: {info['point_group']}  (max error: {info['error']:.4f} Å)\n"
-            f"Detected elements: {el_txt}"
-        )
+        self._refresh_symmetry()
         self.v_feedback.set(f"Detected point group: {self._last_pg}")
 
     def action_symmetrize(self):
@@ -2077,11 +2328,17 @@ class MoleculeEditorModule(BaseModule):
         raw = self.live_text.get("1.0", tk.END).strip()
         if not raw:
             return
-        frames, fmt = eng.parse_structure_text(raw)
+        try:
+            frames, fmt = eng.parse_structure_text(raw)
+        except ValueError as e:
+            messagebox.showerror("Live Text", str(e), parent=self.main_frame)
+            return
         if not frames:
             messagebox.showerror("Live Text", "Could not parse coordinates from the text box.", parent=self.main_frame)
             return
-        self._set_atoms(frames[-1][1], push_undo=True, feedback=f"Updated 3D from {fmt} text.")
+        same = [eng.cap_elem(a[0]) for a in frames[-1][1]] == [eng.cap_elem(a[0]) for a in self.atoms]
+        (self._set_atoms if same else self._set_new_molecule)(frames[-1][1], feedback=f"Updated 3D from {fmt} text.")
+        self._leave_library()
 
     def _copy_live_text(self):
         txt = self.live_text.get("1.0", tk.END)
@@ -2200,6 +2457,21 @@ class MoleculeEditorModule(BaseModule):
         stem = Path(self.current_path).stem if self.current_path else eng.formula_string(self.atoms)
         if hasattr(mod, "_apply_geometry_rows"):
             mod._apply_geometry_rows(self.atoms, filename_base=stem)
+            self._send_charge(mod)
+
+    def _send_charge(self, creator):
+        """Fill in charge and multiplicity of a library molecule, and undo that for the next structure."""
+        if not (hasattr(creator, "charge") and hasattr(creator, "mult")):
+            return
+        mol = self._library_state()
+        if mol is not None:
+            self._sent_charge = (str(mol.charge), str(mol.multiplicity))
+            creator.charge.set(self._sent_charge[0])
+            creator.mult.set(self._sent_charge[1])
+        elif self._sent_charge == (creator.charge.get(), creator.mult.get()):
+            self._sent_charge = None
+            creator.charge.set("0")
+            creator.mult.set("1")
 
     def send_to_excited_state(self):
         if not self.atoms:
@@ -2233,9 +2505,9 @@ class MoleculeEditorModule(BaseModule):
         self.viewer.is_dark = dark
         self.viewer.hint = pal.get("fg_muted", "#9ca3af" if dark else "#475569")
         try:
-            self.viewer.canvas.configure(bg=bg, highlightbackground=edge)
+            self.viewer.canvas.configure(bg=bg, highlightbackground=edge, highlightcolor=edge)
             self.viewer.btn_frame.configure(bg=bg)
-            for b in (self.viewer.btn_labels, self.viewer.btn_numbers):
+            for b in self.viewer.btn_frame.winfo_children():
                 b.configure(bg=btn_bg, fg=btn_fg, activebackground=edge, activeforeground=fg)
             self.live_text.configure(bg=bg, fg=fg, insertbackground=fg)
             self._rgroup_canvas.configure(bg=pal.get("bg_root", bg))
@@ -2251,9 +2523,25 @@ class MoleculeEditorModule(BaseModule):
             pass
 
     def get_session_state(self) -> dict:
+        """Everything needed to go on after a crash, also for a structure that was never saved to a file."""
+        sketch = self.sketch
         return {
+            "version": 2,
             "current_path": self.current_path,
+            "current_fmt": self.current_fmt,
+            "remote_origin": list(self.remote_origin) if self.remote_origin else None,
+            "save_here": self._save_here,
+            "dirty": self.dirty,
             "text_fmt": self.v_text_fmt.get() if hasattr(self, "v_text_fmt") else "XYZ (Å)",
+            "atoms": [[a[0], *map(float, a[1:4])] for a in self.atoms],
+            "bonds": [[int(i), int(j), int(self.bond_order.get((i, j), 1))] for i, j in self.bonds] if self.custom_bonds_active else None,
+            "sketch": {
+                "title": sketch.title,
+                "stereo_lost": sketch.stereo_lost,
+                "nodes": [[n.id, float(n.x), float(n.y), n.label, n.hydrogens] for n in sketch.nodes],
+                "bonds": [[b.a, b.b, b.order] for b in sketch.bonds],
+            },
+            "struct_b": {"name": self.struct_b_name, "atoms": [[a[0], *map(float, a[1:4])] for a in self.struct_b_atoms]},
         }
 
     def apply_session_state(self, state: dict):
@@ -2264,9 +2552,43 @@ class MoleculeEditorModule(BaseModule):
         p = state.get("current_path")
         if p and os.path.isfile(p):
             try:
-                self.load_path(p)
+                self.load_path(p)  # also brings back the frames of a trajectory
             except Exception:
                 pass
+        if state.get("version") != 2:
+            return
+        rows = lambda atoms: [(str(a[0]), float(a[1]), float(a[2]), float(a[3])) for a in atoms or []]
+        atoms = rows(state.get("atoms"))
+        bonds = state.get("bonds")
+        # The file can be older than the work on screen, or gone
+        if atoms != [(a[0], *map(float, a[1:4])) for a in self.atoms] or bonds is not None:
+            self._set_atoms(atoms, push_undo=True)
+            if bonds is not None:
+                self.bonds = [(int(i), int(j)) for i, j, _o in bonds]
+                self.bond_order = {(int(i), int(j)): int(o) for i, j, o in bonds}
+                self._freeze_bonds()
+        self._library_mol = None
+        self._built_from = None
+        self.current_path = str(p or "")
+        self.current_fmt = str(state.get("current_fmt") or "xyz")
+        origin = state.get("remote_origin")
+        self.remote_origin = (str(origin[0]), str(origin[1])) if origin else None
+        # A file that is gone, or a copy of a remote one in a temporary folder, must not be written without asking
+        self._save_here = bool(state.get("save_here")) and os.path.isfile(self.current_path)
+        drawing = state.get("sketch") or {}
+        if drawing.get("nodes"):
+            self.sketch = ske.Sketch2D(
+                nodes=[ske.SketchNode(int(n[0]), float(n[1]), float(n[2]), str(n[3]), n[4]) for n in drawing["nodes"]],
+                bonds=[ske.SketchBond(int(a), int(b), int(o)) for a, b, o in drawing.get("bonds") or []],
+                title=str(drawing.get("title") or ""),
+                stereo_lost=bool(drawing.get("stereo_lost")),
+            )
+            self._fit_sketch_view()
+        other = state.get("struct_b") or {}
+        if other.get("atoms"):
+            self.struct_b_name, self.struct_b_atoms = str(other.get("name") or ""), rows(other["atoms"])
+        self.dirty = bool(state.get("dirty"))
+        self._refresh_all()
 
     # ------------------------------------------------------------------
     # Inline 3D Click-and-Type Group Editor (e.g. type "CH3", "OMe", "NO2")
@@ -2331,9 +2653,7 @@ class MoleculeEditorModule(BaseModule):
             self.v_feedback.set(str(exc))
             messagebox.showwarning("Type Group", str(exc), parent=self.main_frame)
             return False
-        self.viewer.selected.clear()
-        self.viewer.selected_order.clear()
-        self._set_atoms(new_a, push_undo=True, feedback=msg)
+        self._set_structure(mol_build.carry_bonds(self.atoms, self.bonds, self.bond_order, new_a), msg, select=[])
         return True
 
     # ------------------------------------------------------------------
@@ -2352,11 +2672,13 @@ class MoleculeEditorModule(BaseModule):
             return
         self.sketch = sk
         self._fit_sketch_view()
-        self.nb.select(0)
+        self.close_library()
+        self.nb.select(self.nb.tabs()[0])  # 2D Draw & ChemDraw
         try:
             atoms_3d = ske.sketch2d_to_3d(sk, add_h=True, relax=True, max_iter=100)
             if atoms_3d:
-                self._set_atoms(atoms_3d, push_undo=True, feedback=f"Pasted {info} → {eng.formula_string(atoms_3d)}")
+                self._set_new_molecule(atoms_3d, feedback=f"Pasted {info} → {eng.formula_string(atoms_3d)}", sketch=sk)
+                self._tell_shape_note(sk, "Paste ChemDraw")
         except Exception as exc:
             self.v_feedback.set(f"Parsed {info}, 3D build failed: {exc}")
 
@@ -2382,9 +2704,12 @@ class MoleculeEditorModule(BaseModule):
             for idx, nd in enumerate(self.sketch.nodes):
                 id_to_i[nd.id] = idx
                 lbl = (nd.label or "C").strip()
-                atoms_2d.append(cd2.Atom2D(index=idx, symbol=lbl, x=nd.x, y=-nd.y, label=("" if lbl == "C" else lbl)))
+                kind, value = ske.resolve_group_label(lbl)
+                element = eng.FRAGMENTS[value][0][0] if kind == "fragment" else value
+                atoms_2d.append(cd2.Atom2D(idx=idx, element=element, x=nd.x, y=nd.y, label=("" if lbl == "C" else lbl)))
             bonds_2d = [
-                cd2.Bond2D(a=id_to_i[b.a], b=id_to_i[b.b], order=b.order)
+                cd2.Bond2D(i=id_to_i[b.a], j=id_to_i[b.b], order=b.order,
+                           style={2: "double", 3: "triple"}.get(b.order, "single"))
                 for b in self.sketch.bonds
                 if b.a in id_to_i and b.b in id_to_i
             ]
@@ -2412,7 +2737,15 @@ class MoleculeEditorModule(BaseModule):
             messagebox.showerror("2D → 3D", str(exc), parent=self.main_frame)
             return
         if atoms_3d:
-            self._set_atoms(atoms_3d, push_undo=True, feedback=f"2D → 3D: {eng.formula_string(atoms_3d)} ({len(atoms_3d)} atoms)")
+            self._set_new_molecule(atoms_3d, feedback=f"2D → 3D: {eng.formula_string(atoms_3d)} ({len(atoms_3d)} atoms)", sketch=self.sketch)
+            self._tell_shape_note(self.sketch, "2D → 3D")
+
+    def _tell_shape_note(self, sketch: ske.Sketch2D, title: str):
+        """Say it if the new 3D shape needs a check."""
+        if sketch.note:
+            self.v_feedback.set(sketch.note)
+            messagebox.showwarning(title, sketch.note, parent=self.main_frame)
+        sketch.stereo_lost = False  # said once is enough
 
     def action_clear_2d(self):
         self._dismiss_inline_2d_popup()
@@ -2423,11 +2756,12 @@ class MoleculeEditorModule(BaseModule):
         if getattr(self, "v_auto_sync_3d", None) is not None and self.v_auto_sync_3d.get() and self.atoms:
             self.viewer.selected.clear()
             self.viewer.selected_order.clear()
-            self._set_atoms([], push_undo=True, feedback="Cleared 2D & 3D canvases (Ctrl+Z to undo).")
+            self._set_new_molecule([], feedback="Cleared 2D & 3D canvases (Ctrl+Z to undo).")
         else:
             self.v_feedback.set("Cleared 2D canvas.")
 
     def _on_sketch_changed(self, msg: str = ""):
+        self._copied_sketch = None
         self._draw_sketch_canvas()
         if msg:
             self.v_feedback.set(msg)
@@ -2435,7 +2769,7 @@ class MoleculeEditorModule(BaseModule):
             try:
                 atoms_3d = ske.sketch2d_to_3d(self.sketch, add_h=True, relax=True, max_iter=60)
                 if atoms_3d:
-                    self._set_atoms(atoms_3d, push_undo=True, feedback=msg or f"2D → 3D: {eng.formula_string(atoms_3d)}")
+                    self._set_new_molecule(atoms_3d, feedback=self.sketch.note or msg or f"2D → 3D: {eng.formula_string(atoms_3d)}", sketch=self.sketch)
             except Exception:
                 pass
 

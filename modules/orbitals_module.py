@@ -46,6 +46,13 @@ class OrbitalsModule(BaseModule):
         if self._panel is not None:
             self._panel.on_tab_shown()
 
+    def get_session_state(self) -> dict | None:
+        return self._panel.session_state() if self._panel is not None else None
+
+    def apply_session_state(self, state: dict) -> None:
+        if self._panel is not None and isinstance(state, dict) and state.get("format") == "orbitals":
+            self._panel.restore_session(state)
+
     def apply_app_theme(self, ctx: dict) -> None:
         self._is_dark = str((ctx or {}).get("mode", "light")).lower() == "dark"
         if self._panel is not None:

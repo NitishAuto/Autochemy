@@ -16,6 +16,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from modules.base_module import BaseModule
+from modules.ui_kit import FlatButton
 
 
 SOLVENT_MOLAR_MASSES = {
@@ -242,16 +243,16 @@ class StructureGeneratorModule(BaseModule):
         split = ttk.PanedWindow(self.main_frame, orient=tk.HORIZONTAL)
         split.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
 
-        left_frame = ttk.LabelFrame(split, text="L")
+        left_frame = ttk.LabelFrame(split, text="Structure")
         left_split = ttk.PanedWindow(left_frame, orient=tk.VERTICAL)
         left_split.pack(fill=tk.BOTH, expand=True)
 
-        rup_frame = ttk.LabelFrame(left_split, text="Rup")
+        rup_frame = ttk.LabelFrame(left_split, text="Build")
         self._build_rup_panel(rup_frame)
         left_split.add(rup_frame, weight=1)
 
-        rdown_frame = ttk.LabelFrame(left_split, text="Rdown")
-        ttk.Label(rdown_frame, text="Placeholder").pack(expand=True)
+        rdown_frame = ttk.LabelFrame(left_split, text="Details")
+        ttk.Label(rdown_frame, text="More tools will appear here.").pack(expand=True)
         left_split.add(rdown_frame, weight=1)
         split.add(left_frame, weight=1)
 
@@ -1034,7 +1035,7 @@ class StructureGeneratorModule(BaseModule):
                 self._viewer_host = self.viewer_frame
 
             panes = tk.PanedWindow(self._viewer_host, orient=tk.VERTICAL,
-                                   sashrelief=tk.RAISED, sashwidth=5)
+                                   sashrelief=tk.FLAT, sashwidth=5)
             panes.pack(fill=tk.BOTH, expand=True)
             self._viewer_layout = panes
             side_frame = ttk.LabelFrame(panes, text="Side view (along x)")
@@ -1079,7 +1080,7 @@ class StructureGeneratorModule(BaseModule):
             side=tk.LEFT, padx=(8, 2)
         )
 
-        reset = tk.Button(
+        reset = FlatButton(
             upper_panel,
             text="Reset view",
             command=self._reset_views,
@@ -1091,7 +1092,7 @@ class StructureGeneratorModule(BaseModule):
             cursor="hand2",
         )
         reset.place(relx=1.0, x=-8, y=8, anchor="ne")
-        popout = tk.Button(
+        popout = FlatButton(
             upper_panel,
             text="Pop out viewer",
             command=self._toggle_popout,

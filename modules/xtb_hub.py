@@ -33,9 +33,8 @@ class XTBHubModule(BaseModule):
 
         header = ttk.Frame(self.main_frame)
         header.pack(fill=tk.X, pady=(0, 8))
-        ttk.Label(header, text="xTB Workspace").pack(side=tk.LEFT)
         self.back_btn = ttk.Button(header, text="Back", command=self._show_home, state=tk.DISABLED)
-        self.back_btn.pack(side=tk.RIGHT)
+        self.back_btn.pack(side=tk.LEFT)
 
         self.view_host = ttk.Frame(self.main_frame)
         self.view_host.pack(fill=tk.BOTH, expand=True)
@@ -59,9 +58,11 @@ class XTBHubModule(BaseModule):
 
         cards = ttk.Frame(hero)
         cards.pack(fill=tk.BOTH, expand=True)
+        cards.columnconfigure((0, 1), weight=1, uniform="cards")
+        cards.rowconfigure(0, weight=1)
 
         xtb_card = ttk.LabelFrame(cards, text="xTB", padding=16)
-        xtb_card.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 8))
+        xtb_card.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
         ttk.Label(
             xtb_card,
             text="Run xTB calculations, scans, constraints, logs, and visualization tools.",
@@ -70,7 +71,7 @@ class XTBHubModule(BaseModule):
         ttk.Button(xtb_card, text="Open xTB", command=self._show_xtb).pack(anchor="w")
 
         conf_card = ttk.LabelFrame(cards, text="Conformational Sampling", padding=16)
-        conf_card.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(8, 0))
+        conf_card.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
         ttk.Label(
             conf_card,
             text="Open conformational sampling workflows such as CREST.",

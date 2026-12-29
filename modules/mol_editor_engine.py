@@ -106,6 +106,82 @@ def _f(tok: str) -> float:
     return float(tok.replace("D", "E").replace("d", "e"))
 
 
+class GeometryTextError(ValueError):
+    """The text holds a geometry in a form that would be misread, so it is refused."""
+
+
+_LABEL_RE = re.compile(r"([A-Za-z]{1,2})(?:[-(\d].*)?")
+_ELEMENTS = {s.upper() for s in ATOMIC_NUM_TO_SYM.values()} | set(COV_RADII) | {"X"}
+_CHARGE_MULT_RE = re.compile(r"\s*[+-]?\d+[\s,]+\d+(?:[\s,]+[+-]?\d+[\s,]+\d+)*\s*")
+
+
+def _tokens(line: str) -> List[str]:
+    return [t for t in re.split(r"[\s,]+", line.strip()) if t]
+
+
+def _label(tok: str) -> str:
+    """Element of an atom label such as C, C1, 6 or C(Iso=13). Empty if it is not one."""
+    if tok.isdigit():
+        return ATOMIC_NUM_TO_SYM.get(int(tok), "")
+    m = _LABEL_RE.fullmatch(tok)
+    return cap_elem(m.group(1)) if m and m.group(1).upper() in _ELEMENTS else ""
+
+
+def _is_num(tok: str) -> bool:
+    return bool(re.fullmatch(_NUM_RE, tok))
+
+
+def bare_freeze_code(p: Sequence[str]) -> bool:
+    """True for a Gaussian row such as ``O -1 0.0 0.0 0.1`` that stands without its Gaussian header.
+    The coordinates must have decimal points, so that ``H 0 0 1 0.5`` keeps its first three numbers."""
+    return (len(p) in (5, 6) and bool(re.fullmatch(r"0|-\d+", p[1])) and all(_is_num(t) and "." in t for t in p[2:5])
+            and (len(p) == 5 or p[5].upper() in ("H", "M", "L")))
+
+
+def orca_units_bohr(text: str) -> bool:
+    return bool(re.search(r"^\s*!.*\bbohrs?\b|^[^#\n]*\bunits\s*=?\s*bohrs?\b", text, re.I | re.M))
+
+
+def gaussian_units_bohr(text: str) -> bool:
+    route = re.search(r"^[ \t]*#.*?(?=\n[ \t]*\n|\Z)", text, re.S | re.M)
+    return bool(route and re.search(r"\bunits\s*(?:=\s*\(?|\()\s*(?:[a-z]+\s*,\s*)*(?:au|bohr)\b", route.group(0), re.I))
+
+
+def looks_like_gaussian(text: str) -> bool:
+    """A charge and multiplicity line with an atom row under it, and no XYZ atom count on top."""
+    lines = text.splitlines()
+    first = next((ln.strip() for ln in lines if ln.strip()), "")
+    if first.isdigit():
+        return False
+    for a, b in zip(lines, lines[1:]):
+        if _CHARGE_MULT_RE.fullmatch(a):
+            p = _tokens(b)
+            if len(p) >= 4 and _label(p[0]) and all(_is_num(t) for t in p[1:4]):
+                return True
+    return False
+
+
+def unreadable_geometry(text: str) -> str:
+    """Why this text must not be read as Cartesian coordinates. Empty if nothing speaks against it."""
+    fix = " Convert it to Cartesian coordinates in Angstrom first, for example as XYZ."
+    if re.search(r"^\s*\$coord\b.*\bfrac", text, re.I | re.M):
+        return "This TURBOMOLE file has fractional coordinates, which cannot be read here." + fix
+    if "CARTESIAN COORDINATES (ANGSTR" in text.upper() or "Standard orientation:" in text or "Input orientation:" in text:
+        return ""  # program output: the Cartesian tables are used
+    if re.search(r"^\s*\*\s*(?:int|internal|gzmt)\b|^\s*ctyp\s*=?\s*(?:int|internal|gzmt)\b", text, re.I | re.M):
+        return "This ORCA input has internal coordinates, which cannot be read here." + fix
+    rows = [_tokens(ln) for ln in text.splitlines()]
+    for a, b in zip(rows, rows[1:]):
+        # Z-matrix: a single atom, then an atom with a partner and a distance
+        if len(a) == 1 and not a[0].isdigit() and _label(a[0]) and len(b) == 3 and _label(b[0]) and b[1] in ("1", a[0]):
+            return "This is a Z-matrix (internal coordinates), which cannot be read here." + fix
+        # The same in ORCA's layout: O 0 0 0 0.0 0.0 0.0 and then H 1 0 0 0.96 0.0 0.0
+        if (len(a) == len(b) == 7 and _label(a[0]) and _label(b[0]) and a[1:4] == ["0", "0", "0"]
+                and b[1:4] == ["1", "0", "0"] and all(_is_num(t) for t in a[4:] + b[4:])):
+            return "These are ORCA internal coordinates, which cannot be read here." + fix
+    return ""
+
+
 def parse_xyz_frames(text: str) -> List[Tuple[str, List[AtomRow]]]:
     """Parse single or multi-frame XYZ text -> [(comment, atoms), ...]."""
     lines = text.splitlines()
@@ -147,6 +223,8 @@ def parse_xyz_frames(text: str) -> List[Tuple[str, List[AtomRow]]]:
                 try:
                     el = ATOMIC_NUM_TO_SYM.get(int(p[0]), p[0]) if p[0].isdigit() else p[0]
                     if re.fullmatch(r"[A-Za-z]{1,2}", el):
+                        if bare_freeze_code(p):
+                            p = p[:1] + p[2:]
                         raw_atoms.append((cap_elem(el), _f(p[1]), _f(p[2]), _f(p[3])))
                 except ValueError:
                     pass
@@ -191,7 +269,7 @@ def parse_orca_inp(text: str) -> List[AtomRow]:
         if not inside:
             if re.match(r"^\*\s*xyz\b", s, re.I):
                 inside = True
-                scale = BOHR_TO_ANG if "bohr" in text.lower() else 1.0
+                scale = BOHR_TO_ANG if orca_units_bohr(text) else 1.0
             continue
         if s.startswith("*"):
             break
@@ -237,20 +315,22 @@ def parse_orca_out_frames(text: str) -> List[Tuple[str, List[AtomRow]]]:
 
 def parse_gaussian_gjf(text: str) -> List[AtomRow]:
     lines = text.splitlines()
+    scale = BOHR_TO_ANG if gaussian_units_bohr(text) else 1.0
     atoms: List[AtomRow] = []
     for i, ln in enumerate(lines):
-        if re.fullmatch(r"\s*[+-]?\d+\s+\d+\s*", ln):
+        if _CHARGE_MULT_RE.fullmatch(ln):
             for row in lines[i + 1:]:
-                s = row.strip()
-                if not s:
+                if not row.strip():
                     break
-                p = s.split()
-                if len(p) >= 4:
-                    try:
-                        el = ATOMIC_NUM_TO_SYM.get(int(p[0]), p[0]) if p[0].isdigit() else p[0]
-                        atoms.append((cap_elem(el), _f(p[-3]), _f(p[-2]), _f(p[-1])))
-                    except ValueError:
-                        pass
+                p = _tokens(row)
+                el = _label(p[0]) or (cap_elem(p[0]) if re.fullmatch(r"[A-Za-z]{1,2}", p[0]) else "")
+                if len(p) < 4 or not el:
+                    continue
+                # Element, then maybe a freeze code (0 or -1), then x y z, then maybe an ONIOM layer
+                at = 2 if len(p) >= 5 and re.fullmatch(r"[+-]?\d+", p[1]) and all(_is_num(t) for t in p[2:5]) else 1
+                if not all(_is_num(t) for t in p[at:at + 3]):
+                    raise GeometryTextError(f"This Gaussian atom line could not be read: {row.strip()[:60]}")
+                atoms.append((el, *(_f(t) * scale for t in p[at:at + 3])))
             if atoms:
                 return atoms
     return atoms
@@ -330,6 +410,9 @@ def parse_mol_v2000(text: str) -> Tuple[List[AtomRow], List[BondEdge], Dict[Bond
 def parse_structure_text(text: str, hint_ext: str = "") -> Tuple[List[Tuple[str, List[AtomRow]]], str]:
     """Auto-detect and parse text -> (frames, detected_format)."""
     ext = (hint_ext or "").lower().lstrip(".")
+    why = unreadable_geometry(text)
+    if why:
+        raise GeometryTextError(why)
     if "$coord" in text.lower() or ext == "coord":
         a = parse_turbomole_coord(text)
         if a:
@@ -346,7 +429,7 @@ def parse_structure_text(text: str, hint_ext: str = "") -> Tuple[List[Tuple[str,
         fr = parse_gaussian_log_frames(text)
         if fr:
             return fr, "gaussian_log"
-    if ext in ("gjf", "com"):
+    if ext in ("gjf", "com") or ("V2000" not in text and looks_like_gaussian(text)):
         a = parse_gaussian_gjf(text)
         if a:
             return [("Gaussian input", a)], "gjf"
@@ -752,9 +835,10 @@ def set_dihedral_angle(
         move_idxs = [l]
     else:
         frag_k, is_ring = downstream_fragment(len(atoms), bonds, j, k)
-        if is_ring:
-            frag_l, _r2 = downstream_fragment(len(atoms), bonds, k, l)
-            move_idxs = sorted(frag_l)
+        if is_ring or l not in frag_k or i in frag_k:  # a ring, or not a plain chain: turn only the branch of l
+            hub = k if (min(k, l), max(k, l)) in bonds or (max(k, l), min(k, l)) in bonds else j
+            frag_l, _r2 = downstream_fragment(len(atoms), bonds, hub, l)
+            move_idxs = sorted(frag_l - {i, j, k}) if l in frag_l and not frag_l & {i, j, k} else [l]
         else:
             frag_k.discard(k)
             move_idxs = sorted(frag_k) if frag_k else [l]
@@ -835,6 +919,11 @@ def add_bonded_atom(
     return out
 
 
+def _free_directions(atoms, bonds, idx: int, count: int, shape: int) -> List[np.ndarray]:
+    from modules import mol_build  # it imports this file
+    return mol_build._free_directions(list(atoms), list(bonds), idx, count, shape)
+
+
 def add_hydrogens(
     atoms: Sequence[AtomRow],
     bonds: Sequence[BondEdge],
@@ -842,6 +931,17 @@ def add_hydrogens(
     target_indices: Optional[Sequence[int]] = None,
 ) -> List[AtomRow]:
     """Complete open standard valences with geometrically placed hydrogens."""
+    return add_hydrogens_with_bonds(atoms, bonds, bond_order, target_indices)[0]
+
+
+def add_hydrogens_with_bonds(
+    atoms: Sequence[AtomRow],
+    bonds: Sequence[BondEdge],
+    bond_order: Optional[Dict[BondEdge, int]] = None,
+    target_indices: Optional[Sequence[int]] = None,
+    counts: Optional[Dict[int, int]] = None,
+) -> Tuple[List[AtomRow], List[BondEdge], Dict[BondEdge, int]]:
+    """Like add_hydrogens, together with the bonds. ``counts`` overrides the usual valence for single atoms."""
     out = list(atoms)
     cur_bonds = list(bonds)
     bo = dict(bond_order or {})
@@ -856,31 +956,21 @@ def add_hydrogens(
             continue
         adj = build_adjacency(len(out), cur_bonds)
         used = sum(bo.get((min(idx, nb), max(idx, nb)), 1) for nb in adj[idx])
-        missing = max(0, val - used)
-        for _ in range(missing):
-            xyz = coords_array(out)
-            adj = build_adjacency(len(out), cur_bonds)
-            nbs = adj[idx]
-            bl = cov_radius(el) + cov_radius("H")
-            if len(nbs) == 2 and missing == 2:
-                v1 = xyz[nbs[0]] - xyz[idx]
-                v2 = xyz[nbs[1]] - xyz[idx]
-                v1 /= max(1e-9, np.linalg.norm(v1))
-                v2 /= max(1e-9, np.linalg.norm(v2))
-                bis = -(v1 + v2)
-                bis /= max(1e-9, np.linalg.norm(bis))
-                nrm = np.cross(v1, v2)
-                nrm /= max(1e-9, np.linalg.norm(nrm))
-                d = math.cos(math.radians(54.75)) * bis + math.sin(math.radians(54.75)) * nrm
-                d /= np.linalg.norm(d)
-            else:
-                d = _open_direction(xyz, idx, nbs)
-            pos = xyz[idx] + d * bl
+        missing = max(0, val - used) if idx not in (counts or {}) else counts[idx]
+        if not missing:
+            continue
+        # All hydrogens of one atom are placed together, so that no two of them share a direction
+        near = [bo.get((min(idx, nb), max(idx, nb)), 1) for nb in adj[idx]]
+        shape = 2 if max(near, default=1) >= 3 or near.count(2) > 1 else 3 if 2 in near else 4
+        bl = cov_radius(el) + cov_radius("H")
+        here = coords_array(out)[idx]
+        for d in _free_directions(out, cur_bonds, idx, missing, shape):
+            pos = here + d * bl
             new_i = len(out)
             out.append(("H", float(pos[0]), float(pos[1]), float(pos[2])))
             cur_bonds.append((idx, new_i))
             bo[(idx, new_i)] = 1
-    return out
+    return out, cur_bonds, bo
 
 
 def remove_hydrogens(
@@ -1462,13 +1552,87 @@ def break_symmetry(
 # Fast Built-in Geometry Cleanup (Pure NumPy/SciPy L-BFGS)
 # ======================================================================
 
+def _is_metal(elem: str) -> bool:
+    return elem.upper() not in DEFAULT_VALENCE
+
+
+def small_rings(adj: Sequence[Sequence[int]], largest: int = 6) -> List[Tuple[int, ...]]:
+    """Rings of 3 to ``largest`` atoms without a shortcut, each once, in the order around the ring."""
+    found: Dict[frozenset, Tuple[int, ...]] = {}
+    near = [set(a) for a in adj]
+    for start in range(len(adj)):
+        stack = [(start,)]
+        while stack:
+            path = stack.pop()
+            for nb in adj[path[-1]]:
+                if nb == start and len(path) >= 3:
+                    chords = sum(1 for a in path for b in path if a < b and b in near[a])
+                    if chords == len(path):
+                        found.setdefault(frozenset(path), path)
+                elif nb > start and nb not in path and len(path) < largest:
+                    stack.append(path + (nb,))
+    return list(found.values())
+
+
+# Usual lengths in aromatic rings (Å); other pairs get 0.92 of a single bond
+_AROMATIC_LENGTH = {
+    frozenset(("C",)): 1.395, frozenset(("C", "N")): 1.35, frozenset(("C", "O")): 1.37,
+    frozenset(("C", "S")): 1.71, frozenset(("N",)): 1.33, frozenset(("N", "O")): 1.39,
+}
+
+
+def aromatic_rings(
+    atoms: Sequence[AtomRow],
+    adj: Sequence[Sequence[int]],
+    bond_order: Optional[Dict[BondEdge, int]] = None,
+) -> List[Tuple[int, ...]]:
+    """Aromatic 5- and 6-membered rings, from the drawn double bonds or from the shape.
+
+    Structures read from coordinates often have no double bonds in their rings, so a flat ring
+    with bond lengths between those of single and double bonds counts as well.
+    """
+    bo = bond_order or {}
+    elems = [cap_elem(a[0]) for a in atoms]
+    organic = [[j for j in nbs if not _is_metal(elems[j])] for nbs in adj]
+    rings = [r for r in small_rings(organic) if len(r) >= 5
+             and all(elems[i] in ("C", "N", "O", "S", "B", "P") and len(organic[i]) <= 3 for i in r)]
+    xyz = coords_array(atoms)
+    shaped: List[Tuple[int, ...]] = []
+    drawn = []
+    for r in rings:
+        pts = xyz[list(r)]
+        flat = float(np.linalg.svd(pts - pts.mean(axis=0))[1][-1]) < 0.12 * math.sqrt(len(r))
+        lengths_ok = True
+        for a, b in zip(r, r[1:] + r[:1]):
+            usual = _AROMATIC_LENGTH.get(frozenset((elems[a], elems[b])), 0.92 * (cov_radius(elems[a]) + cov_radius(elems[b])))
+            lengths_ok = lengths_ok and abs(float(np.linalg.norm(xyz[a] - xyz[b])) - usual) < 0.055
+        (shaped if flat and lengths_ok else drawn).append(r)
+    # Drawn double bonds: every ring atom has one inside the ring system, or gives a lone pair
+    while True:
+        system = {i for r in shaped + drawn for i in r}
+        good = []
+        for r in drawn:
+            without = [i for i in r if not any(bo.get((min(i, j), max(i, j)), 1) == 2 and j in system for j in organic[i])]
+            pair = len(r) == 5 and len(without) == 1 and elems[without[0]] in ("N", "O", "S")
+            if not without or pair:
+                good.append(r)
+        if len(good) == len(drawn):
+            return shaped + good
+        drawn = good
+
+
 def quick_forcefield_cleanup(
     atoms: Sequence[AtomRow],
     bonds: Sequence[BondEdge],
     bond_order: Optional[Dict[BondEdge, int]] = None,
     max_iter: int = 120,
+    new_structure: bool = False,
 ) -> Tuple[List[AtomRow], float]:
-    """Fast built-in spring + angle + steric-repulsion cleanup (<0.2s, no external binaries)."""
+    """Fast built-in spring + angle + steric-repulsion cleanup (<0.2s, no external binaries).
+
+    ``new_structure`` also pulls aromatic rings and double bonds with their neighbours into one plane and keeps
+    atoms without a bond farther apart. An existing structure may be twisted or crowded on purpose.
+    """
     from scipy.optimize import minimize
 
     n = len(atoms)
@@ -1480,6 +1644,26 @@ def quick_forcefield_cleanup(
     bo = bond_order or {}
     adj = build_adjacency(n, bonds)
 
+    def order_of(i: int, j: int) -> int:
+        return bo.get((min(i, j), max(i, j)), 1)
+
+    metal = [_is_metal(e) for e in elems]
+    organic = [[j for j in nbs if not metal[j]] for nbs in adj]
+    aromatic = aromatic_rings(atoms, adj, bo)
+    in_ring: Dict[BondEdge, int] = {}
+    for ring in aromatic:
+        for a, b in zip(ring, ring[1:] + ring[:1]):
+            in_ring[(min(a, b), max(a, b))] = len(ring)
+    flat_atoms = {i for ring in aromatic for i in ring}
+    sp2 = [i in flat_atoms or any(order_of(i, j) == 2 for j in organic[i]) for i in range(n)]
+    # Carbon between a metal and one O, N or S: carbonyl, cyanide, isocyanide end
+    linear = [elems[i] == "C" and len(adj[i]) == 2 and len(organic[i]) == 1
+              and elems[organic[i][0]] in ("O", "N", "S")
+              and (order_of(i, organic[i][0]) >= 2 or measure_distance(atoms, i, organic[i][0]) < 1.32) for i in range(n)]
+
+    nitro = [elems[i] == "N" and len(adj[i]) == 3
+             and sum(1 for j in organic[i] if elems[j] == "O" and len(adj[j]) == 1) == 2 for i in range(n)]
+
     bond_pairs: List[Tuple[int, int, float]] = []
     bond_set: Set[BondEdge] = set()
     for i, j in bonds:
@@ -1487,33 +1671,81 @@ def quick_forcefield_cleanup(
         bond_set.add(e)
         r0 = radii[i] + radii[j]
         order = bo.get(e, 1)
-        if order == 2:
+        pair = {elems[i], elems[j]}
+        if metal[i] or metal[j]:
+            # Bonds to a metal differ too much for one rule, so a sensible length is kept
+            now = float(np.linalg.norm(xyz0[i] - xyz0[j]))
+            low, high = (r0 - 0.42, r0 - 0.12) if linear[i] or linear[j] else (0.78 * r0, 1.12 * r0)
+            usual = r0 - 0.26 if linear[i] or linear[j] else r0
+            r0 = now if low <= now <= high else usual
+        elif e in in_ring:
+            r0 = _AROMATIC_LENGTH.get(frozenset(pair), 0.92 * r0)
+        elif (linear[i] or linear[j]) and pair == {"C", "O"}:
+            r0 = 1.14
+        elif (linear[i] or linear[j]) and pair == {"C", "N"}:
+            r0 = 1.16
+        elif pair == {"N", "O"} and nitro[i if elems[i] == "N" else j]:
+            r0 = 1.23
+        elif order == 2:
             r0 *= 0.88
         elif order >= 3:
             r0 *= 0.79
+        elif pair == {"C"} and sp2[i] and sp2[j]:
+            r0 = 1.48
+        elif pair in ({"C", "O"}, {"C", "N"}) and sp2[i] != sp2[j] and sp2[i if elems[i] == "C" else j]:
+            r0 *= 0.95
         bond_pairs.append((i, j, float(r0)))
+
+    # Angle inside the smallest ring that holds both bonds
+    ring_angle: Dict[Tuple[int, int, int], float] = {}
+    for ring in sorted(small_rings(organic), key=len, reverse=True):
+        size = len(ring)
+        for k in range(size):
+            u, j, v = ring[k - 1], ring[k], ring[(k + 1) % size]
+            if size <= 4:
+                inside = 60.0 if size == 3 else 90.0
+            elif size == 5:
+                inside = 108.0 if sp2[j] else 105.0
+            else:
+                continue
+            ring_angle[(min(u, v), j, max(u, v))] = inside
+    five = {j: inside for (_u, j, _v), inside in ring_angle.items() if inside == 108.0}
 
     triplets: List[Tuple[int, int, int, float]] = []
     pair_13: Set[BondEdge] = set()
     for j in range(n):
         nbs = adj[j]
-        deg = len(nbs)
-        if deg < 2:
+        if len(nbs) < 2:
             continue
+        near = organic[j]
+        deg = len(near)
+        orders = [order_of(j, nb) for nb in near]
         if deg == 2:
-            has_triple = any(bo.get((min(j, nb), max(j, nb)), 1) >= 3 for nb in nbs)
-            has_double = any(bo.get((min(j, nb), max(j, nb)), 1) == 2 for nb in nbs)
-            ideal = 180.0 if has_triple else (120.0 if has_double else 109.5)
+            straight = max(orders) >= 3 or orders.count(2) == 2
+            ideal = 180.0 if straight else (120.0 if sp2[j] else 109.5)
         elif deg == 3:
-            has_double = any(bo.get((min(j, nb), max(j, nb)), 1) >= 2 for nb in nbs)
-            ideal = 120.0 if (has_double or elems[j] in ("C", "B")) else 109.5
+            flat = sp2[j] or elems[j] in ("C", "B")
+            if nitro[j]:
+                flat = True
+            elif not flat and elems[j] == "N":
+                flat = sum(measure_angle(atoms, near[a], j, near[b]) for a, b in ((0, 1), (1, 2), (0, 2))) > 350.0
+            ideal = 120.0 if flat else 109.5
         else:
             ideal = 109.5
-        cos_ideal = math.cos(math.radians(ideal))
-        for a in range(deg):
-            for b in range(a + 1, deg):
+        for a in range(len(nbs)):
+            for b in range(a + 1, len(nbs)):
                 u, v = nbs[a], nbs[b]
-                triplets.append((u, j, v, cos_ideal))
+                key = (min(u, v), j, max(u, v))
+                if metal[j] or metal[u] or metal[v]:
+                    # The shape around a metal is kept as it is
+                    angle = 180.0 if linear[j] else measure_angle(atoms, u, j, v)
+                elif key in ring_angle:
+                    angle = ring_angle[key]
+                elif deg == 3 and j in five:
+                    angle = (360.0 - five[j]) / 2.0
+                else:
+                    angle = ideal
+                triplets.append((u, j, v, math.cos(math.radians(angle))))
                 pair_13.add((min(u, v), max(u, v)))
 
     nb_i, nb_j, nb_cut = [], [], []
@@ -1523,10 +1755,26 @@ def quick_forcefield_cleanup(
                 continue
             nb_i.append(i)
             nb_j.append(j)
-            nb_cut.append(1.15 * (radii[i] + radii[j]))
+            cut = 1.15 * (radii[i] + radii[j])
+            if new_structure and not (metal[i] or metal[j]):
+                cut = max(cut, (2.5, 2.25, 2.0)[(elems[i] == "H") + (elems[j] == "H")])
+            nb_cut.append(cut)
     nb_i_arr = np.array(nb_i, dtype=int)
     nb_j_arr = np.array(nb_j, dtype=int)
     nb_cut_arr = np.array(nb_cut, dtype=float)
+
+    planes: List[List[int]] = []
+    if new_structure:
+        planes = [sorted({*ring, *(k for i in ring for k in organic[i])}) for ring in aromatic]
+        planes += [sorted({i, j, *organic[i], *organic[j]}) for i, j in bond_set
+                   if (i, j) not in in_ring and order_of(i, j) == 2 and len(adj[i]) == 3 and len(adj[j]) == 3]
+    b_i = np.array([p[0] for p in bond_pairs], dtype=int)
+    b_j = np.array([p[1] for p in bond_pairs], dtype=int)
+    b_r = np.array([p[2] for p in bond_pairs], dtype=float)
+    t_i = np.array([p[0] for p in triplets], dtype=int)
+    t_j = np.array([p[1] for p in triplets], dtype=int)
+    t_k = np.array([p[2] for p in triplets], dtype=int)
+    t_c = np.array([p[3] for p in triplets], dtype=float)
 
     def energy_and_grad(x_flat: np.ndarray) -> Tuple[float, np.ndarray]:
         X = x_flat.reshape((n, 3))
@@ -1534,31 +1782,37 @@ def quick_forcefield_cleanup(
         G = np.zeros_like(X)
 
         k_bond = 240.0
-        for i, j, r0 in bond_pairs:
-            d = X[j] - X[i]
-            r = math.sqrt(float(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])) + 1e-9
-            dr = r - r0
-            E += 0.5 * k_bond * dr * dr
-            f = (k_bond * dr / r) * d
-            G[j] += f
-            G[i] -= f
+        d = X[b_j] - X[b_i]
+        r = np.linalg.norm(d, axis=1) + 1e-9
+        dr = r - b_r
+        E += 0.5 * k_bond * float(np.sum(dr * dr))
+        f = (k_bond * dr / r)[:, None] * d
+        np.add.at(G, b_j, f)
+        np.add.at(G, b_i, -f)
 
-        k_ang = 35.0
-        for i, j, k, c0 in triplets:
-            v1 = X[i] - X[j]
-            v2 = X[k] - X[j]
-            r1 = math.sqrt(float(v1[0] * v1[0] + v1[1] * v1[1] + v1[2] * v1[2])) + 1e-9
-            r2 = math.sqrt(float(v2[0] * v2[0] + v2[1] * v2[1] + v2[2] * v2[2])) + 1e-9
+        if len(t_i) > 0:
+            k_ang = 35.0
+            v1 = X[t_i] - X[t_j]
+            v2 = X[t_k] - X[t_j]
+            r1 = np.linalg.norm(v1, axis=1)[:, None] + 1e-9
+            r2 = np.linalg.norm(v2, axis=1)[:, None] + 1e-9
             u1 = v1 / r1
             u2 = v2 / r2
-            c = float(u1[0] * u2[0] + u1[1] * u2[1] + u1[2] * u2[2])
-            dc = c - c0
-            E += 0.5 * k_ang * dc * dc
-            g1 = (k_ang * dc / r1) * (u2 - c * u1)
-            g2 = (k_ang * dc / r2) * (u1 - c * u2)
-            G[i] += g1
-            G[k] += g2
-            G[j] -= (g1 + g2)
+            c = np.sum(u1 * u2, axis=1)
+            dc = c - t_c
+            E += 0.5 * k_ang * float(np.sum(dc * dc))
+            g1 = (k_ang * dc)[:, None] / r1 * (u2 - c[:, None] * u1)
+            g2 = (k_ang * dc)[:, None] / r2 * (u1 - c[:, None] * u2)
+            np.add.at(G, t_i, g1)
+            np.add.at(G, t_k, g2)
+            np.add.at(G, t_j, -(g1 + g2))
+
+        for group in planes:
+            part = X[group] - X[group].mean(axis=0)
+            normal = np.linalg.eigh(part.T @ part)[1][:, 0]
+            off = part @ normal
+            E += 0.5 * 30.0 * float(off @ off)
+            G[group] += 30.0 * off[:, None] * normal
 
         if len(nb_i_arr) > 0:
             diff = X[nb_j_arr] - X[nb_i_arr]

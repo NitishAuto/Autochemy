@@ -1,0 +1,622 @@
+{
+ "turbomole": {
+  "id": "turbomole",
+  "name": "TURBOMOLE",
+  "text": "A fast program for DFT, CC2 and excited states of molecules. AutoChemy writes inputs for TURBOMOLE 8.1, 8.0 and 7.",
+  "price": "Free for teaching and coursework, if you can prove that you are enrolled. The free licence **does not cover research**, and that includes thesis work and unpublished results. For research you need the [academic licence](https://store.turbomole.org/product/turbomole-8-1-academic/), from 500 euros plus tax for one person. Many groups already have one, so ask yours first.",
+  "systems": "Linux and Macs with an Apple M chip (macOS 15 or newer). On Windows there is only TmoleX, the graphical program.",
+  "download": [
+   {
+    "text": "Ask your group or computing centre whether TURBOMOLE is already on your cluster. If it is, continue with **Cluster**."
+   },
+   {
+    "text": "For a course, open the [Teaching and Coursework Licence](https://store.turbomole.org/product/turbomole-8-1-educational/) in the TURBOMOLE store and read what it allows. For research, open the [academic licence](https://store.turbomole.org/product/turbomole-8-1-academic/)."
+   },
+   {
+    "text": "Create an account in the store and start the application for the teaching licence there. You need a current enrolment certificate or student ID.",
+    "note": "You can also send the signed [licence agreement](https://store.turbomole.org/wp-content/uploads/TURBOMOLE_License_Agreement_Education.pdf) to order@turbomole.org."
+   },
+   {
+    "text": "Wait for the approval, which comes by email. Then download the file for your computer from [your store account](https://store.turbomole.org/my-account/downloads/)."
+   }
+  ],
+  "install": [
+   {
+    "id": "mac",
+    "steps": [
+     {
+      "text": "Open the Terminal app and go to the folder with the downloaded file:",
+      "code": "cd ~/Downloads"
+     },
+     {
+      "text": "Tell macOS that you trust the file, and unpack it:",
+      "code": "xattr -d com.apple.quarantine TURBOMOLE-*-macos-arm64.tar.xz\ntar -xf TURBOMOLE-*-macos-arm64.tar.xz"
+     },
+     {
+      "text": "Move the new folder to a place where it can stay, such as your home folder. Don't use `sudo`."
+     },
+     {
+      "text": "Open the settings file of your shell:",
+      "code": "touch ~/.zshrc\nopen -e ~/.zshrc"
+     },
+     {
+      "text": "Add these lines at the end, with the path of your folder, and save. Then open a new Terminal window.",
+      "code": "export TURBODIR=$HOME/TURBOMOLE\nsource $TURBODIR/Config_turbo_env"
+     },
+     {
+      "text": "Find the name of your disk container. It looks like `disk3` and stands next to `APFS Container Scheme` or `Container`:",
+      "code": "diskutil list"
+     },
+     {
+      "text": "Make a volume that tells upper and lower case apart. Replace `disk3` with your name:",
+      "code": "diskutil apfs addVolume disk3 \"Case-sensitive APFS\" TMcalc",
+      "note": "Always calculate in `/Volumes/TMcalc`. On the normal Mac disk, files such as `CCRE0` and `ccre0` overwrite each other, and CC2 properties of excited states come out **wrong without an error message**. The volume shares the free space of your disk."
+     }
+    ]
+   },
+   {
+    "id": "linux",
+    "steps": [
+     {
+      "text": "Go to the folder where TURBOMOLE should live and unpack the file there. Use the name of your file:",
+      "code": "gunzip turbomole_81.tar.gz\ntar -xvf turbomole_81.tar",
+      "note": "Never install or run TURBOMOLE as root."
+     },
+     {
+      "text": "Add these lines at the end of `~/.bashrc`, with the path of your folder. Then open a new terminal.",
+      "code": "export TURBODIR=$HOME/TURBOMOLE\nsource $TURBODIR/Config_turbo_env"
+     },
+     {
+      "text": "Allow a large stack, which bigger calculations need. Add this line too:",
+      "code": "ulimit -s hard"
+     }
+    ]
+   },
+   {
+    "id": "windows",
+    "steps": [
+     {
+      "text": "Download TmoleX from [your store account](https://store.turbomole.org/my-account/downloads/) and install it. It draws molecules and starts calculations with buttons."
+     },
+     {
+      "text": "The files from AutoChemy are made for the command line, which needs Linux or a Mac. Copy them to a Linux computer or a cluster, and follow **Linux** or **Cluster** there."
+     }
+    ]
+   },
+   {
+    "id": "cluster",
+    "steps": [
+     {
+      "text": "Log in and look for TURBOMOLE among the installed programs:",
+      "code": "module avail 2>&1 | grep -i turbomole"
+     },
+     {
+      "text": "Load it with the name you found, for example:",
+      "code": "module load turbomole/8.1"
+     },
+     {
+      "text": "Check that it is there. You should see a folder:",
+      "code": "echo $TURBODIR"
+     },
+     {
+      "text": "Write the same module name in the Input Creator under **Queue and cores**. Then the script loads it for you."
+     }
+    ]
+   }
+  ],
+  "test": {
+   "text": "One energy of a water molecule. It takes a few seconds.",
+   "file": {
+    "name": "control",
+    "text": "$coord\n   0.00000000000000   0.73493149740208   0.00000000000000  o\n   1.46986110507804  -0.73492960767596   0.00000000000000  h\n  -1.46986110507804  -0.73492960767596   0.00000000000000  h\n$atoms\n   basis =def2-SV(P)\n$eht charge=0 unpaired=0\n$dft\n   functional pbe0\n   gridsize 3\n$rij\n$disp3 -bj\n$end\n"
+   },
+   "steps": [
+    {
+     "text": "Make an empty folder and put the file `control` into it. The name must stay `control`, without an ending. On a Mac, use a folder in `/Volumes/TMcalc`."
+    },
+    {
+     "text": "Open a terminal in this folder and start the calculation:",
+     "code": "ridft > ridft.out"
+    },
+    {
+     "text": "Look at the result:",
+     "code": "grep \"total energy\" ridft.out\ntail ridft.out"
+    }
+   ],
+   "expect": "The energy is -76.2308 Hartree, and `ridft : all done` stands near the end. We got this with TURBOMOLE 8.1 on Linux."
+  },
+  "run": [
+   {
+    "text": "In the Input Creator, answer **Where will it run?** with **A cluster** or **My own computer**."
+   },
+   {
+    "text": "Download the files and unpack them into a new, empty folder. Every calculation needs its own folder."
+   },
+   {
+    "text": "Open a terminal in this folder and make the input. The script answers the questions of `define` for you:",
+    "code": "bash setup.sh",
+    "note": "It should say `control is ready`. If there is no `setup.sh`, skip this step."
+   },
+   {
+    "text": "On your own computer, start the calculation:",
+    "code": "bash run.sh"
+   },
+   {
+    "text": "On a cluster with SLURM, send it to the queue instead. With PBS, use `qsub`.",
+    "code": "sbatch run.sh"
+   },
+   {
+    "text": "After an optimization, look for the file `GEO_OPT_CONVERGED`. Only then is the structure finished:",
+    "code": "ls GEO_OPT*"
+   },
+   {
+    "text": "Save the final structure for AutoChemy or another viewer:",
+    "code": "t2x -c > final.xyz"
+   },
+   {
+    "text": "Frequencies are in the file `vibspectrum`. The first rows with 0.00 are the movement of the whole molecule. A stable structure has no negative frequency, and a transition state has exactly one."
+   }
+  ],
+  "autochemy": [],
+  "problems": [
+   {
+    "see": "command not found: ridft",
+    "fix": "The shell doesn't know TURBOMOLE. On a cluster, load the module. On your computer, check the two lines with `TURBODIR` and open a new terminal."
+   },
+   {
+    "see": "TURBODIR: unbound variable",
+    "fix": "The same reason. `echo $TURBODIR` must show the folder of TURBOMOLE before you start `run.sh`."
+   },
+   {
+    "see": "define stopped before the end",
+    "fix": "One answer did not fit your molecule. Open `define.out` and read the last question. A wrong charge, number of unpaired electrons or basis set is the usual reason."
+   },
+   {
+    "see": "There is a control file already",
+    "fix": "The folder holds an older calculation. Use a new folder."
+   },
+   {
+    "see": "GEO_OPT_FAILED",
+    "fix": "This file says why the optimization stopped. If it only ran out of steps, start `run.sh` again, and it continues from the last structure."
+   },
+   {
+    "see": "No stationary point of energy",
+    "fix": "You asked for frequencies of a structure that is not optimized with the same settings. Choose **Optimize, then frequencies**."
+   },
+   {
+    "see": "Several programs stop without a clear reason",
+    "fix": "The memory limits of your account are often too small. Type `ulimit -s hard` and start again."
+   }
+  ],
+  "sources": [
+   {
+    "name": "TURBOMOLE 8.1 manual: installation",
+    "url": "https://manual.turbomole.org/v8.1/"
+   },
+   {
+    "name": "Teaching and Coursework Licence",
+    "url": "https://store.turbomole.org/product/turbomole-8-1-educational/"
+   },
+   {
+    "name": "Academic licence",
+    "url": "https://store.turbomole.org/product/turbomole-8-1-academic/"
+   }
+  ],
+  "checked": "27 December 2026"
+ },
+ "orca": {
+  "id": "orca",
+  "name": "ORCA",
+  "text": "A general quantum chemistry program: structures, energies, frequencies, spectra and accurate coupled cluster energies. A good first choice for your own computer.",
+  "price": "Free for academic and personal use, after you register and accept the license. Companies need a license from [FACCTs](https://www.faccts.de/orca/).",
+  "systems": "Mac, Linux and Windows. It has no window of its own, you start it with one typed command.",
+  "download": [
+   {
+    "text": "Create a free account in the [ORCA forum](https://orcaforum.kofo.mpg.de/) and accept the license there."
+   },
+   {
+    "text": "Sign in, open the [Filebase](https://orcaforum.kofo.mpg.de/filebase/) and choose the newest version."
+   },
+   {
+    "text": "Download the file for your computer. Mac and Linux get one file that ends in `.run`, Windows gets a `.zip`.",
+    "note": "On a Mac, `uname -m` in the Terminal tells you which one you need: `arm64` is Apple Silicon, `x86_64` is Intel."
+   }
+  ],
+  "install": [
+   {
+    "id": "mac",
+    "steps": [
+     {
+      "text": "Open the Terminal and go to the folder of your download.",
+      "code": "cd ~/Downloads"
+     },
+     {
+      "text": "Allow the installer to run, then start it. Put the real name of your file in both lines.",
+      "code": "chmod u+x orca_7_0_0_YOURS.run\n./orca_7_0_0_YOURS.run",
+      "note": "It installs into your user folder, so you need no administrator rights. To choose the folder, add `-- -p /your/folder` at the end."
+     },
+     {
+      "text": "Close the Terminal and open a new one. Then ask where ORCA is.",
+      "code": "command -v orca",
+      "note": "You should see a path that ends in `/orca`."
+     }
+    ]
+   },
+   {
+    "id": "linux",
+    "steps": [
+     {
+      "text": "Open the Terminal and go to the folder of your download.",
+      "code": "cd ~/Downloads"
+     },
+     {
+      "text": "Allow the installer to run, then start it. Put the real name of your file in both lines.",
+      "code": "chmod u+x orca_7_0_0_YOURS.run\n./orca_7_0_0_YOURS.run",
+      "note": "It installs into your user folder, so you need no administrator rights. To choose the folder, add `-- -p /your/folder` at the end."
+     },
+     {
+      "text": "Close the Terminal and open a new one. Then ask where ORCA is.",
+      "code": "command -v orca",
+      "note": "You should see a path that ends in `/orca`. If it says `/usr/bin/orca`, that is the Linux screen reader with the same name. Start the program with the full path of your ORCA folder instead."
+     }
+    ]
+   },
+   {
+    "id": "windows",
+    "steps": [
+     {
+      "text": "Extract the `.zip`, open the new folder and start the `.exe`."
+     },
+     {
+      "text": "Follow the installer. **Typical** is enough to calculate on one core. **Full** also installs what ORCA needs for several cores.",
+      "note": "Several cores also need Microsoft MPI."
+     },
+     {
+      "text": "Open a new Command Prompt and ask where ORCA is.",
+      "code": "where orca",
+      "note": "You should see a path that ends in `orca.exe`."
+     }
+    ]
+   },
+   {
+    "id": "cluster",
+    "steps": [
+     {
+      "text": "ORCA is often installed already. Look for its module.",
+      "code": "module avail orca",
+      "note": "Ask your administrator if you find nothing. The license must allow them to install it for you."
+     },
+     {
+      "text": "Load it with the name that you found, together with the Open MPI version that belongs to it.",
+      "code": "module load orca/7.0.0 openmpi/4.1.6",
+      "note": "The names are different on every cluster. Write the same names into the Input Creator under **Queue and cores**, with a space between them."
+     }
+    ]
+   }
+  ],
+  "test": {
+   "text": "The energy of one water molecule. It takes a few seconds.",
+   "file": {
+    "name": "water.inp",
+    "text": "! HF def2-SVP\n\n* xyz 0 1\nO   0.0000   0.0000   0.0626\nH  -0.7920   0.0000  -0.4973\nH   0.7920   0.0000  -0.4973\n*\n"
+   },
+   "steps": [
+    {
+     "text": "Make a new folder, put `water.inp` into it and open a terminal in that folder. On Windows, use the Command Prompt."
+    },
+    {
+     "text": "Start the calculation. The result goes into a new file, `water.out`.",
+     "code": "orca water.inp > water.out"
+    },
+    {
+     "text": "Open `water.out` with a text editor and look at the end, or drop it into the [Output Viewer](/app/output)."
+    }
+   ],
+   "expect": "the end says `ORCA TERMINATED NORMALLY` and the line `FINAL SINGLE POINT ENERGY` shows -75.9593."
+  },
+  "run": [
+   {
+    "text": "In the [Input Creator](/app/input), choose **ORCA** and answer the questions. Under **Where will it run?**, choose **My own computer**. Then download `job.inp`."
+   },
+   {
+    "text": "Put it into a new folder of its own and open a terminal there. ORCA writes many files next to it."
+   },
+   {
+    "text": "On a Mac or on Linux, start it with this line.",
+    "code": "\"$(command -v orca)\" job.inp > job.out",
+    "note": "This gives ORCA its full path, which it needs for more than one core."
+   },
+   {
+    "text": "On Windows, use this line in the Command Prompt.",
+    "code": "\"%ORCADIR%\\orca\" job.inp > job.out"
+   },
+   {
+    "text": "Wait until the prompt comes back. Then open `job.out` in the [Output Viewer](/app/output).",
+    "note": "Water takes a minute, a drug molecule can take many hours. The calculation stops if you close the terminal or the computer goes to sleep."
+   },
+   {
+    "text": "On a cluster, copy `job.inp` and `job.sh` into a new folder and submit the script.",
+    "code": "sbatch job.sh",
+    "note": "With PBS the command is `qsub job.sh`."
+   }
+  ],
+  "autochemy": [],
+  "problems": [
+   {
+    "see": "orca: command not found",
+    "fix": "Open a new terminal first. If it stays, add the ORCA folder to your PATH, for example with `export PATH=\"/your/orca/folder:$PATH\"` in `~/.zshrc` on a Mac or `~/.bashrc` on Linux."
+   },
+   {
+    "see": "ORCA has to be called with full pathname",
+    "fix": "You asked for more than one core. Start ORCA with the line under **Run your files**, not with `orca` alone."
+   },
+   {
+    "see": "mpirun was not found, or an error in Startup",
+    "fix": "More than one core needs Open MPI on Mac and Linux, in the version that belongs to your ORCA file. The name of the file says it: `openmpi418` means 4.1.8. Version 4.1.6 also worked in our test. Set the cores to 1 to go on without it."
+   },
+   {
+    "see": "UNRECOGNIZED OR DUPLICATED KEYWORD(S)",
+    "fix": "ORCA does not know a word in the line that starts with `!`. The message names it. Our inputs are written for ORCA 7, and older versions may not know every word."
+   },
+   {
+    "see": "Please increase MaxCore",
+    "fix": "Give more memory per core in the Input Creator, or use fewer cores."
+   },
+   {
+    "see": "The file is not found although it is there",
+    "fix": "Windows may have saved it as `job.inp.txt`. Turn on file name extensions in the Explorer and remove `.txt`."
+   }
+  ],
+  "sources": [
+   {
+    "name": "ORCA 7.0 tutorial: Installing ORCA",
+    "url": "https://www.faccts.de/docs/orca/7.0/tutorials/first_steps/install.html"
+   },
+   {
+    "name": "Running in parallel",
+    "url": "https://www.faccts.de/docs/orca/7.0/tutorials/first_steps/parallel.html"
+   },
+   {
+    "name": "ORCA 7.0 manual",
+    "url": "https://www.faccts.de/docs/orca/7.0/manual/index.html"
+   },
+   {
+    "name": "FACCTs",
+    "url": "https://www.faccts.de/orca/"
+   }
+  ],
+  "checked": "27 December 2026"
+ },
+ "gaussian": {
+  "id": "gaussian",
+  "name": "Gaussian",
+  "text": "A widely used program for energies, structures, frequencies and spectra of molecules. AutoChemy writes inputs for Gaussian 16.",
+  "price": "Gaussian is paid software, and its price lists show no free version for students or universities. Many universities own a site licence, so ask your group or computing centre first. The [prices](https://gaussian.com/pricing/) for universities outside the USA start at $1,150 for one computer.",
+  "systems": "Windows, Mac (Intel and Apple M-series) and Linux.",
+  "download": [
+   {
+    "text": "Ask your group, your computing centre or the software shop of your university: “Do we have a Gaussian 16 licence, and may I use it?” If it is on your cluster, you don't have to install anything. Continue with **Cluster**."
+   },
+   {
+    "text": "If there is no licence, you or your group can order one by email from [Gaussian](https://gaussian.com/order-form/) or a [sales agent in your country](https://gaussian.com/salesagents/). Say which system you have. For most licences you sign an agreement before you receive the program.",
+    "note": "Gaussian has no public download. Its instructions describe a DVD. Your university may give you the same files in another way."
+   },
+   {
+    "text": "Check that your system is in the [list of supported systems](https://gaussian.com/g16/g16_plat.pdf). A Mac with an Apple M chip needs revision C.02."
+   },
+   {
+    "text": "GaussView, the program that shows Gaussian results as pictures, is sold separately. You don't need it to run files from AutoChemy."
+   }
+  ],
+  "install": [
+   {
+    "id": "windows",
+    "steps": [
+     {
+      "text": "Insert the DVD or open the folder you received, and double-click `setup.exe`. If Windows asks for permission, click Yes."
+     },
+     {
+      "text": "Follow the installer. It asks for your name, your organization and the serial number of your licence."
+     },
+     {
+      "text": "At the end, choose a folder for temporary files, such as the `Scratch` folder inside `G16W`. You need the right to write there."
+     }
+    ]
+   },
+   {
+    "id": "mac",
+    "steps": [
+     {
+      "text": "Open the folder `tar` that came with Gaussian and double-click the file that starts with `M` and ends with `.tbz`. A folder named `g16` appears."
+     },
+     {
+      "text": "Move `g16` to **Applications**. Don't rename it. The path to it must not contain spaces."
+     },
+     {
+      "text": "Open the Terminal app and make a folder for temporary files:",
+      "code": "mkdir -p ~/g16_scratch"
+     },
+     {
+      "text": "Open the settings file of the bash shell:",
+      "code": "touch ~/.bash_profile\nopen -e ~/.bash_profile"
+     },
+     {
+      "text": "Add these lines at the end and save:",
+      "code": "export g16root=/Applications\n. $g16root/g16/bsd/g16.profile\nexport GAUSS_SCRDIR=$HOME/g16_scratch",
+      "note": "`g16root` is the folder that contains `g16`, not `g16` itself."
+     },
+     {
+      "text": "Open a new Terminal window and start bash, which reads these lines. Do this each time before you use Gaussian:",
+      "code": "bash -l",
+      "note": "Gaussian's instructions describe bash and tcsh. Newer Macs start with zsh, which doesn't read this file."
+     }
+    ]
+   },
+   {
+    "id": "linux",
+    "steps": [
+     {
+      "text": "Decide where Gaussian will live, such as `/usr/local`, and which user group may use it. On a shared computer, ask the administrator to do these steps."
+     },
+     {
+      "text": "Go to that folder and unpack the file that came with Gaussian. Replace the path with yours. For a file that ends with `.tbz`, use `xvfj` instead of `xvfJ`.",
+      "code": "cd /usr/local\ntar xvfJ /path/to/your-file.tbJ"
+     },
+     {
+      "text": "Give the files to the group and run the installer. Replace `yourgroup`:",
+      "code": "chgrp -R yourgroup g16\ncd g16\n./bsd/install",
+      "note": "Gaussian's instructions do this in the C shell, which you start with `csh`."
+     },
+     {
+      "text": "Make a folder for temporary files, on a disk with plenty of space:",
+      "code": "mkdir -p ~/g16_scratch"
+     },
+     {
+      "text": "Add these lines to `~/.bash_profile`, then log in again:",
+      "code": "export g16root=/usr/local\n. $g16root/g16/bsd/g16.profile\nexport GAUSS_SCRDIR=$HOME/g16_scratch",
+      "note": "`g16root` is the folder that contains `g16`, not `g16` itself."
+     }
+    ]
+   },
+   {
+    "id": "cluster",
+    "steps": [
+     {
+      "text": "Log in and look for Gaussian among the installed programs:",
+      "code": "module avail 2>&1 | grep -i gauss"
+     },
+     {
+      "text": "Load it with the name you found, for example:",
+      "code": "module load gaussian/16"
+     },
+     {
+      "text": "Check that the command is there. For Gaussian 09 it is `g09`.",
+      "code": "command -v g16",
+      "note": "Many clusters let only members of a certain user group run Gaussian, because of the licence. The administrator can add you."
+     },
+     {
+      "text": "In the Input Creator, open **Computer** and write the same module name into **Module**, so that the job script loads it."
+     }
+    ]
+   }
+  ],
+  "test": {
+   "text": "This small job finds the structure of water and calculates its vibrations.",
+   "file": {
+    "name": "water.gjf",
+    "text": "%chk=water.chk\n%nprocshared=1\n%mem=800MB\n#p opt freq b3lyp/def2SVP empiricaldispersion=gd3bj\n\nwater\n\n0 1\nO       0.00000000     0.38890900     0.00000000\nH       0.77781700    -0.38890800     0.00000000\nH      -0.77781700    -0.38890800     0.00000000\n\n"
+   },
+   "steps": [
+    {
+     "text": "Save `water.gjf` in a new folder. Keep the empty line at its end, because Gaussian needs it."
+    },
+    {
+     "text": "**Mac and Linux:** open a terminal in that folder and type:",
+     "code": "g16 water",
+     "note": "Gaussian reads `water.gjf` and writes `water.log`."
+    },
+    {
+     "text": "**Windows:** start Gaussian 16W, choose **File**, **Open** and select `water.gjf`. Then click **Run**. Gaussian asks where to save the output."
+    },
+    {
+     "text": "**Cluster:** don't run it on the login computer. Use a job script, as described under **Run your files**."
+    }
+   ],
+   "expect": "the last line of the output starts with `Normal termination of Gaussian`. Above it you find `Stationary point found` and three lines or columns of `Frequencies`, all positive."
+  },
+  "run": [
+   {
+    "text": "In the [Input Creator](/app/input), choose **Gaussian**, add your molecule and answer the questions. Under **Where will it run?**, choose your own computer or a cluster."
+   },
+   {
+    "text": "Put the downloaded files into a new folder, one folder for each job."
+   },
+   {
+    "text": "**Mac and Linux:** open a terminal in that folder. For a file named `job.gjf`, type:",
+    "code": "g16 job"
+   },
+   {
+    "text": "**Windows:** open the `.gjf` file in Gaussian 16W and click **Run**."
+   },
+   {
+    "text": "**Cluster:** copy both files there. Then send the script to the queue, with `sbatch` for SLURM or `qsub` for PBS:",
+    "code": "sbatch job.sh"
+   },
+   {
+    "text": "Don't ask for more cores or memory than the computer has. You can change both under **Computer** in the Input Creator."
+   },
+   {
+    "text": "To use the orbitals in other programs, convert the checkpoint file:",
+    "code": "formchk job.chk job.fchk"
+   }
+  ],
+  "autochemy": [
+   {
+    "text": "In the Python app, press **Programs** at the top and choose **Gaussian**. The app looks for it by itself."
+   },
+   {
+    "text": "If it is not found, press **Choose the Gaussian folder** and pick the folder named `g16`."
+   },
+   {
+    "text": "Press **Run a test calculation**. It calculates one water molecule."
+   }
+  ],
+  "problems": [
+   {
+    "see": "`g16: command not found`",
+    "fix": "The settings were not read. On a Mac, type `bash -l` first. On a cluster, load the module. Then check that `g16root` names the folder that contains `g16`."
+   },
+   {
+    "see": "`l1.exe: Permission denied`",
+    "fix": "You are not in the user group that may run Gaussian. Ask the administrator to add you. Don't copy or change the program files."
+   },
+   {
+    "see": "The output stops without `Normal termination`",
+    "fix": "Read the last 20 lines of the output. The reason usually stands just above the end. On a cluster, also look at the queue's own output file: the job may have needed more time or memory."
+   },
+   {
+    "see": "The optimization stops because it ran out of steps",
+    "fix": "Open the last structure in the Molecule Editor, check that it looks sensible, and start a new job from it."
+   },
+   {
+    "see": "A negative frequency after “Find the stable structure”",
+    "fix": "The structure is not a minimum. Move the atoms a little along that vibration and optimize again."
+   },
+   {
+    "see": "Large files named `Gau-…` stay behind",
+    "fix": "Gaussian deletes its temporary files only when a job ends well. When no job is running, you can delete old ones from your scratch folder."
+   }
+  ],
+  "sources": [
+   {
+    "name": "Installation for Windows",
+    "url": "https://gaussian.com/g16/g16win_install.pdf"
+   },
+   {
+    "name": "Mac",
+    "url": "https://gaussian.com/g16/g16m_install.pdf"
+   },
+   {
+    "name": "Linux",
+    "url": "https://gaussian.com/g16/g16bin_install.pdf"
+   },
+   {
+    "name": "Running Gaussian",
+    "url": "https://gaussian.com/running/"
+   },
+   {
+    "name": "Gaussian 16W",
+    "url": "https://gaussian.com/g16wproc/"
+   },
+   {
+    "name": "Price list",
+    "url": "https://gaussian.com/wp-content/uploads/dl/ousa_acad.pdf"
+   },
+   {
+    "name": "Users Reference",
+    "url": "https://gaussian.com/man/"
+   }
+  ],
+  "checked": "27 December 2026"
+ }
+}

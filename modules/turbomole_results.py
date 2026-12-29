@@ -5,7 +5,7 @@ import re
 import tkinter as tk
 from modules import turbomole_dialogs as filedialog
 from tkinter import ttk, messagebox
-from tkinter.scrolledtext import ScrolledText
+from modules.ui_kit import ScrolledText
 
 from modules.turbomole_frontier import Frontier
 from modules import turbomole_dashboard as dashboard

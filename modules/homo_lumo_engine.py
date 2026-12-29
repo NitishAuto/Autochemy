@@ -3,7 +3,7 @@
 Provides:
 - Compiled C++17 smooth Surface-Nets orbital renderer (+ pure-NumPy fallback)
 - Gaussian .cube & TURBOMOLE .plt volumetric grid parsers and writer
-- Realistic analytic 3D MO demo builder (trans-1,3-butadiene)
+- Example orbitals calculated with GFN2-xTB (trans-1,3-butadiene)
 - Direct settings & coordinates import from InputCreatorModule5
 - ORCA single-point / opt+freq / TD-DFT / UKS+QRO input builder & local runner
 - orca_plot Gaussian cube generator & HPC bundle exporter
@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Callable, Optional
 import weakref
 
@@ -150,6 +151,7 @@ class OrbitalLevel:
     grid: Optional[OrbitalGrid] = None
     custom_image: Optional[Image.Image] = None
     custom_image_path: str = ""
+    note: str = ""                # what to look at (example orbitals)
 
     @property
     def is_occupied(self) -> bool:
@@ -193,6 +195,7 @@ class CriticalMetrics:
     multiplicity: Optional[int] = None
     orca_version: Optional[str] = None
     keywords: str = ""
+    input_text: str = ""            # the input that ORCA repeats in its output
     job_type: str = ""
     source_path: str = ""
     n_tddft_states: int = 0
@@ -531,162 +534,148 @@ def parse_turbomole_plt(plt_path: str | Path, atoms: list[tuple[str, float, floa
 
 
 # ---------------------------------------------------------------------------
-# Realistic Analytic Frontier MO Demo (trans-1,3-Butadiene, B3LYP-D3/def2-TZVP)
+# Example orbitals: trans-1,3-butadiene, really calculated with GFN2-xTB
 # ---------------------------------------------------------------------------
+# xTB 6.8.0, gas phase:  xtb butadiene.xyz --ohess vtight --gfn 2
+#                        xtb xtbopt.xyz --gfn 2 --molden
+# The numbers below are the geometry, the basis functions and the orbital coefficients of
+# that calculation, so the orbitals are computed on a grid here and no cube file is needed.
+# xTB describes the valence electrons only: 22 electrons, HOMO = orbital 11.
+
+_DEMO_SOURCE = "Demo: trans-1,3-Butadiene (GFN2-xTB)"
+
+_DEMO_ATOMS: list[tuple[str, float, float, float]] = [
+    ("C", -1.786075, -0.404375, 0.0),
+    ("C", -0.658869, 0.298679, 0.0),
+    ("C", 0.658869, -0.298679, 0.0),
+    ("C", 1.786075, 0.404375, 0.0),
+    ("H", -2.754210, 0.066239, 0.0),
+    ("H", -1.777970, -1.482368, 0.0),
+    ("H", -0.690683, 1.380772, 0.0),
+    ("H", 0.690683, -1.380772, 0.0),
+    ("H", 1.777970, 1.482368, 0.0),
+    ("H", 2.754210, -0.066239, 0.0),
+]
+
+# (exponent in bohr^-2, coefficient including the normalisation of the Gaussian)
+_DEMO_BASIS = {
+    ("C", "s"): ((51.049363096, -0.163120632), (8.791122741, -0.199110246), (0.706404222, 0.318820478), (0.269228134, 0.127065042)),
+    ("C", "p"): ((5.826365614, 0.737164515), (1.510689602, 0.682163716), (0.532564833, 0.357830539), (0.212023237, 0.053983030)),
+    ("H", "s"): ((3.370227698, 0.273591106), (0.613891182, 0.264605407), (0.166142911, 0.082465948)),
+}
+
+# number, label, occupation, energy (Eh), coefficients (C: s px py pz, H: s, in the order of the atoms), what to see
+_DEMO_ORBITALS = (
+    (9, "HOMO-2", 2.0, -0.449403011,
+     (0, 0, 0, 0.344943, 0, 0, 0, 0.505388, 0, 0, 0, 0.505388, 0, 0, 0, 0.344945, 0, 0, 0, 0, 0, 0),
+     "lowest π orbital: all four carbons in phase, no node along the chain"),
+    (10, "HOMO-1", 2.0, -0.425570590,
+     (0.018726, -0.139170, 0.196419, 0, 0.063883, 0.231700, -0.287773, 0, 0.063884, -0.231700, 0.287772, 0, 0.018726, 0.139169, -0.196417, 0, 0.249690, -0.229017, -0.310262, -0.310261, -0.229015, 0.249688),
+     "σ orbital: lies in the plane of the molecule, along the bonds"),
+    (11, "HOMO", 2.0, -0.386874727,
+     (0, 0, 0, 0.552894, 0, 0, 0, 0.370008, 0, 0, 0, -0.370005, 0, 0, 0, -0.552895, 0, 0, 0, 0, 0, 0),
+     "π orbital: one node, in the middle of the chain. The two outer C-C bonds are bonding"),
+    (12, "LUMO", 0.0, -0.247835973,
+     (0, 0, 0, -0.636600, 0, 0, 0, 0.438508, 0, 0, 0, 0.438511, 0, 0, 0, -0.636599, 0, 0, 0, 0, 0, 0),
+     "empty π* orbital: two nodes, across the outer C-C bonds. The middle bond is bonding"),
+    (13, "LUMO+1", 0.0, -0.141692492,
+     (0, 0, 0, -0.468535, 0, 0, 0, 0.704819, 0, 0, 0, -0.704819, 0, 0, 0, 0.468533, 0, 0, 0, 0, 0, 0),
+     "empty π* orbital: three nodes, one across every C-C bond"),
+    (14, "LUMO+2", 0.0, 0.115901558,
+     (0.492072, -0.033210, -0.183873, 0, -0.570690, -0.076917, -0.239341, 0, 0.570690, -0.076916, -0.239340, 0, -0.492073, -0.033211, -0.183873, 0, -0.230589, -0.440040, 0.584306, -0.584306, 0.440042, 0.230590),
+     "empty σ* orbital: symmetric above and below the plane of the molecule"),
+)
 
 
-def _butadiene_demo_atoms() -> list[tuple[str, float, float, float]]:
-    return [
-        ("C", -1.860, -0.490, 0.0),   # 0: C1
-        ("C", -0.640,  0.075, 0.0),   # 1: C2
-        ("C",  0.640, -0.075, 0.0),   # 2: C3
-        ("C",  1.860,  0.490, 0.0),   # 3: C4
-        ("H", -2.760,  0.115, 0.0),   # 4
-        ("H", -1.965, -1.568, 0.0),   # 5
-        ("H", -0.575,  1.158, 0.0),   # 6
-        ("H",  0.575, -1.158, 0.0),   # 7
-        ("H",  1.965,  1.568, 0.0),   # 8
-        ("H",  2.760, -0.115, 0.0),   # 9
-    ]
+def _demo_orbital_values(points_bohr: np.ndarray, coefficients) -> np.ndarray:
+    """Value of one example orbital (atomic units) at points (..., 3) in bohr."""
+    psi = np.zeros(points_bohr.shape[:-1])
+    c = iter(coefficients)
+    for el, *xyz in _DEMO_ATOMS:
+        d = points_bohr - np.array(xyz) * ANGSTROM_TO_BOHR
+        r2 = (d * d).sum(-1)
+        for kind in ("s", "p") if el == "C" else ("s",):
+            radial = sum(k * np.exp(-a * r2) for a, k in _DEMO_BASIS[el, kind])
+            if kind == "s":
+                psi += next(c) * radial
+            else:
+                psi += (next(c) * d[..., 0] + next(c) * d[..., 1] + next(c) * d[..., 2]) * radial
+    return psi
+
+
+def _is_demo(metrics: Optional[CriticalMetrics]) -> bool:
+    return bool(metrics and str(metrics.source_path).startswith("Demo:"))
 
 
 def build_demo_homo_lumo_workspace() -> tuple[CalculationConfig, list[OrbitalLevel], CriticalMetrics]:
-    """Create a realistic interactive trans-1,3-butadiene HOMO-LUMO demo dataset."""
-    atoms = _butadiene_demo_atoms()
-    nx, ny, nz = 42, 34, 30
-    xmin, xmax = -4.2, 4.2
-    ymin, ymax = -3.1, 3.1
-    zmin, zmax = -2.6, 2.6
-
-    gx = np.linspace(xmin, xmax, nx, dtype=np.float32)
-    gy = np.linspace(ymin, ymax, ny, dtype=np.float32)
-    gz = np.linspace(zmin, zmax, nz, dtype=np.float32)
-    X, Y, Z = np.meshgrid(gx, gy, gz, indexing="ij")
-
-    origin = np.array([xmin, ymin, zmin], dtype=np.float32)
-    axes = np.diag([
-        (xmax - xmin) / (nx - 1),
-        (ymax - ymin) / (ny - 1),
-        (zmax - zmin) / (nz - 1),
-    ]).astype(np.float32)
-
-    carbons = [atoms[i] for i in range(4)]
-
-    def _pi_comb(coeffs: tuple[float, float, float, float], zeta: float = 1.92) -> np.ndarray:
-        psi = np.zeros_like(X, dtype=np.float32)
-        for c, (_el, ax, ay, az) in zip(coeffs, carbons):
-            dx = X - ax
-            dy = Y - ay
-            dz = Z - az
-            r = np.sqrt(dx * dx + dy * dy + dz * dz + np.float32(1e-4))
-            psi += np.float32(c) * dz * np.exp(np.float32(-zeta) * r)
-        peak = float(np.max(np.abs(psi))) or 1.0
-        return (psi * np.float32(0.18 / peak)).astype(np.float32)
-
-    def _sigma_comb(coeffs: tuple[float, float, float, float], zeta: float = 1.88) -> np.ndarray:
-        psi = np.zeros_like(X, dtype=np.float32)
-        for c, (_el, ax, ay, az) in zip(coeffs, carbons):
-            dx = X - ax
-            dy = Y - ay
-            dz = Z - az
-            r = np.sqrt(dx * dx + dy * dy + dz * dz + np.float32(1e-4))
-            psi += np.float32(c) * (dx * np.float32(0.75) + dy * np.float32(0.65)) * np.exp(np.float32(-zeta) * r)
-        peak = float(np.max(np.abs(psi))) or 1.0
-        return (psi * np.float32(0.17 / peak)).astype(np.float32)
-
-    # Energy levels (eV) representative of B3LYP-D3(BJ)/def2-TZVP for trans-1,3-butadiene
-    mo_specs = [
-        (12, "HOMO-2", 2.0, -10.842, _sigma_comb((0.7, -0.7, 0.7, -0.7))),
-        (13, "HOMO-1", 2.0,  -8.915, _pi_comb((0.46, 0.62, 0.62, 0.46), zeta=1.94)),
-        (14, "HOMO",   2.0,  -6.418, _pi_comb((0.62, 0.44, -0.44, -0.62), zeta=1.90)),
-        (15, "LUMO",   0.0,  -1.142, _pi_comb((0.62, -0.45, -0.45, 0.62), zeta=1.82)),
-        (16, "LUMO+1", 0.0,   1.385, _pi_comb((0.48, -0.62, 0.62, -0.48), zeta=1.80)),
-        (17, "LUMO+2", 0.0,   3.012, _sigma_comb((0.7, 0.7, -0.7, -0.7))),
+    """Example to play with: six calculated orbitals of trans-1,3-butadiene (GFN2-xTB)."""
+    atoms = list(_DEMO_ATOMS)
+    step = 0.2
+    half = np.array([5.2, 4.2, 3.4])
+    shape = np.round(2 * half / step).astype(int) + 1
+    axis = [-h + step * np.arange(n) for h, n in zip(half, shape)]
+    points = np.stack(np.meshgrid(*axis, indexing="ij"), axis=-1) * ANGSTROM_TO_BOHR
+    levels = [
+        OrbitalLevel(
+            index=number,
+            label=label,
+            spin="restricted",
+            occupation=occupation,
+            energy_eh=eh,
+            energy_ev=eh * HARTREE_TO_EV,
+            grid=OrbitalGrid(
+                atoms=atoms,
+                origin=(-half).astype(np.float32),
+                axes=(np.eye(3) * step).astype(np.float32),
+                data=np.ascontiguousarray(_demo_orbital_values(points, coefficients), dtype=np.float32),
+                label=label,
+            ),
+            note=note,
+        )
+        for number, label, occupation, eh, coefficients, note in _DEMO_ORBITALS
     ]
-
-    levels: list[OrbitalLevel] = []
-    for idx, lbl, occ, e_ev, arr in mo_specs:
-        grid = OrbitalGrid(
-            atoms=atoms,
-            origin=origin.copy(),
-            axes=axes.copy(),
-            data=arr,
-            label=lbl,
-        )
-        levels.append(
-            OrbitalLevel(
-                index=idx,
-                label=lbl,
-                spin="restricted",
-                occupation=occ,
-                energy_eh=e_ev / HARTREE_TO_EV,
-                energy_ev=e_ev,
-                grid=grid,
-            )
-        )
-
-    homo_ev, lumo_ev = -6.418, -1.142
-    gap_ev = lumo_ev - homo_ev
-    mu_ev = 0.5 * (homo_ev + lumo_ev)
-    eta_ev = 0.5 * (lumo_ev - homo_ev)
-    omega_ev = (mu_ev * mu_ev) / (2.0 * eta_ev)
-
+    homo = next(v for v in levels if v.label == "HOMO")
+    lumo = next(v for v in levels if v.label == "LUMO")
+    gap_ev = lumo.energy_ev - homo.energy_ev
+    mu_ev = 0.5 * (homo.energy_ev + lumo.energy_ev)
     metrics = CriticalMetrics(
-        electronic_energy=-155.98412650,
-        zpe=0.08461200,
-        total_thermal_energy=-155.89421800,
-        total_enthalpy=-155.89327400,
-        entropy_term=0.03214500,
-        gibbs_energy=-155.92541900,
-        g_minus_eel=0.05870750,
+        electronic_energy=-11.552702196,
+        zpe=0.082837556,
+        total_enthalpy=-11.464135712,
+        entropy_term=0.0316576,
+        gibbs_energy=-11.495793289,
+        g_minus_eel=0.056908907,
         temperature_k=298.15,
-        pressure_atm=1.00,
-        homo_ev=homo_ev,
-        homo_eh=homo_ev / HARTREE_TO_EV,
-        homo_idx=14,
-        lumo_ev=lumo_ev,
-        lumo_eh=lumo_ev / HARTREE_TO_EV,
-        lumo_idx=15,
+        homo_ev=homo.energy_ev,
+        homo_eh=homo.energy_eh,
+        homo_idx=homo.index,
+        lumo_ev=lumo.energy_ev,
+        lumo_eh=lumo.energy_eh,
+        lumo_idx=lumo.index,
         gap_ev=gap_ev,
         gap_kcal=gap_ev * (HARTREE_TO_KCAL / HARTREE_TO_EV),
         gap_eh=gap_ev / HARTREE_TO_EV,
         gap_nm=1239.841984 / gap_ev,
         chemical_potential_ev=mu_ev,
-        chemical_hardness_ev=eta_ev,
-        electrophilicity_ev=omega_ev,
-        dipole_debye=0.000,
+        chemical_hardness_ev=0.5 * gap_ev,
+        electrophilicity_ev=mu_ev * mu_ev / gap_ev,
+        dipole_debye=0.0,
         imaginary_modes=0,
-        lowest_freq_cm1=164.32,
+        lowest_freq_cm1=144.43,
         scf_converged=True,
         opt_converged=True,
-        n_basis=212,
-        n_electrons=30,
+        n_basis=22,
+        n_electrons=22,
         charge=0,
         multiplicity=1,
-        orca_version="6.0.0",
-        keywords="B3LYP D3BJ def2-TZVP RIJCOSX def2/J TightSCF Opt Freq CPCM(Dichloromethane)",
         job_type="Optimisation + Frequency",
-        source_path="Demo: trans-1,3-Butadiene (Analytic LCAO MOs)",
+        source_path=_DEMO_SOURCE,
     )
-
+    # Settings for an ORCA run that the user may start with this molecule. They do not describe the example.
     cfg = CalculationConfig(
         title="butadiene_homo_lumo_demo",
         rows=atoms,
         calc_type="Opt + Freq + SP",
-        method_type="DFT",
-        functional="B3LYP",
-        basis="def2-TZVP",
-        dispersion="Grimme D3 (BJ)",
-        ri_approx="RIJCOSX",
-        aux_basis="def2/J",
-        use_solvent=True,
-        solvent="Dichloromethane",
-        charge=0,
-        multiplicity=1,
-        nprocs=8,
-        maxcore=2000,
-        selected_orbitals=["HOMO-1", "HOMO", "LUMO", "LUMO+1"],
-        cube_grid=64,
     )
     return cfg, levels, metrics
 
@@ -1016,7 +1005,8 @@ def parse_orca_homo_lumo_output(
         chemical_hardness_ev=eta_ev,
         electrophilicity_ev=omega_ev,
         dipole_debye=dipole.get("debye"),
-        imaginary_modes=rep.get("imaginary_modes"),
+        # Without a frequency section there is no statement about imaginary modes
+        imaginary_modes=rep.get("imaginary_modes") if freqs else None,
         lowest_freq_cm1=lowest_freq,
         s2_expectation=rep.get("s2_expectation"),
         s2_ideal=rep.get("s2_ideal"),
@@ -1028,6 +1018,7 @@ def parse_orca_homo_lumo_output(
         multiplicity=job.get("multiplicity"),
         orca_version=job.get("version"),
         keywords=str(job.get("keywords") or ""),
+        input_text="\n".join(parser.get_input_lines()),
         job_type=str(rep.get("job_type") or ""),
         source_path=str(p),
         n_tddft_states=len(excited),
@@ -1125,7 +1116,8 @@ def run_orca_plot_for_orbitals(
     if not orca_plot_exe or not os.path.isfile(orca_plot_exe):
         raise FileNotFoundError("orca_plot executable was not found.")
 
-    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    from modules import orca_plot_run     # not part of the website's copy, which cannot start programs
+
     written: dict[tuple[int, int], str] = {}
     grid_val = max(24, min(200, int(grid_n)))
 
@@ -1135,58 +1127,17 @@ def run_orca_plot_for_orbitals(
         by_op.setdefault(int(spin_op), []).append(int(mo_idx))
 
     for spin_op, indices in by_op.items():
-        # Interactive menu sequence for ORCA 5/6 orca_plot:
-        # 1 (enter type) -> 1 (MO) -> 3 (operator) -> <spin_op> -> 4 (grid) -> <N> -> 5 (format) -> 7 (cube)
-        # Then for each MO: 2 -> <mo_idx> -> 10 (generate plot)
-        # Finally 11 (exit)
-        keys = ["1", "1", "3", str(spin_op), "4", str(grid_val), "5", "7"]
-        for mo_idx in indices:
-            keys += ["2", str(mo_idx), "10"]
-        keys.append("11")
-
-        before = {p.name for p in dest.glob("*.cube")}
-        if src.parent.resolve() != dest.resolve():
-            local_src = dest / src.name
-            if not local_src.exists():
-                shutil.copy2(src, local_src)
-            run_target = local_src.name
-        else:
-            run_target = src.name
-
+        orca_plot_run.copy_with_densities(str(src), str(dest / src.name))
         if log_cb:
-            log_cb(f"Running orca_plot on {run_target} (operator={spin_op}, grid={grid_val}^3, MOs={indices})...")
-
-        proc = subprocess.run(
-            [orca_plot_exe, run_target, "-i"],
-            cwd=str(dest),
-            input="\n".join(keys) + "\n",
-            capture_output=True,
-            text=True,
-            errors="replace",
-            creationflags=flags,
-            timeout=600,
-        )
-        if proc.returncode != 0:
-            raise RuntimeError(f"orca_plot failed (exit {proc.returncode}):\n{(proc.stderr or proc.stdout)[-500:]}")
-
-        after = {p.name for p in dest.glob("*.cube")}
-        new_files = sorted(after - before)
+            log_cb(f"Running orca_plot on {src.name} (operator={spin_op}, grid={grid_val}^3, MOs={indices})...")
+        found = orca_plot_run.write_cubes(orca_plot_exe, src.name, str(dest), indices, grid_val, spin_op)
         for mo_idx in indices:
-            # Match ORCA naming convention: <stem>.mo<idx>a.cube or <stem>.mo<idx>b.cube
-            spin_ch = "b" if spin_op == 1 else "a"
-            cand = None
-            for fn in new_files:
-                if f"mo{mo_idx}{spin_ch}" in fn.lower() or f"mo{mo_idx}." in fn.lower():
-                    cand = dest / fn
-                    break
-            if cand is None:
-                glob_hits = sorted(dest.glob(f"*mo{mo_idx}*.cube"))
-                if glob_hits:
-                    cand = glob_hits[-1]
-            if cand is not None and cand.is_file():
-                written[(mo_idx, spin_op)] = str(cand)
+            if mo_idx in found:
+                written[(mo_idx, spin_op)] = found[mo_idx]
                 if log_cb:
-                    log_cb(f"  Generated {cand.name}")
+                    log_cb(f"  Generated {os.path.basename(found[mo_idx])}")
+            elif log_cb:
+                log_cb(f"  No cube file for orbital {mo_idx}")
     return written
 
 
@@ -1229,11 +1180,12 @@ def run_homo_lumo_orca_workflow(
             if stop_event is not None and stop_event.is_set():
                 proc.terminate()
                 raise InterruptedError("ORCA calculation stopped by user.")
-            proc.wait(timeout=0.5)
+            time.sleep(0.2)
 
-    if proc.returncode != 0:
-        tail = out_path.read_text(errors="replace")[-800:] if out_path.is_file() else ""
-        raise RuntimeError(f"ORCA exited with code {proc.returncode}.\n{tail}")
+    # ORCA can end with code 0 although it failed, so its own last words count.
+    text = out_path.read_text(errors="replace") if out_path.is_file() else ""
+    if "ORCA TERMINATED NORMALLY" not in text:
+        raise RuntimeError(f"ORCA did not end normally (exit code {proc.returncode}).\n{text[-800:]}")
 
     if log_cb:
         log_cb("ORCA calculation finished cleanly. Parsing output & orbitals...")
@@ -1285,8 +1237,8 @@ def export_hpc_bundle(cfg: CalculationConfig, dest_dir: str | Path) -> list[str]
         'ORCA_DIR="$(dirname "$ORCA_EXE")"',
         f'"$ORCA_EXE" "{stem}.inp" > "{stem}.out" 2>&1',
         f'echo "ORCA finished: {stem}.out"',
-        'python3 - << \'PY\'',
-        'import re, subprocess',
+        'python3 - "$ORCA_DIR" << \'PY\'',
+        'import os, re, subprocess, sys',
         f'txt = open("{stem}.out", errors="ignore").read()',
         'm = re.search(r"ORBITAL ENERGIES\\s*\\n[- ]+\\n\\s*NO\\s+OCC[\\s\\S]+?(?=\\n\\s*\\n)", txt)',
         'if m:',
@@ -1296,12 +1248,12 @@ def export_hpc_bundle(cfg: CalculationConfig, dest_dir: str | Path) -> list[str]
         '        if mm:',
         '            (occ if float(mm.group(2)) > 0.1 else vir).append(int(mm.group(1)))',
         '    picks = [x for x in (occ[-2:] + vir[:2])]',
-        f'    keys = ["1", "1", "3", "0", "4", "{int(cfg.cube_grid)}", "5", "7"]',
-        '    for p in picks: keys += ["2", str(p), "10"]',
-        '    keys.append("11")',
-        f'    subprocess.run(["orca_plot", "{stem}.gbw", "-i"], input="\\n".join(keys)+"\\n", text=True, check=False)',
+        f'    subprocess.run(["python3", "orca_plot_run.py", os.path.join(sys.argv[1], "orca_plot"), "{stem}.gbw", "{int(cfg.cube_grid)}", "0"] + [str(p) for p in picks], check=True)',
         'PY',
     ]
+    from modules import orca_plot_run
+
+    shutil.copy2(orca_plot_run.__file__, dest / "orca_plot_run.py")
     sh_path.write_text("\n".join(sh_lines) + "\n", encoding="utf-8")
 
     bat_lines = [
@@ -1614,7 +1566,7 @@ class OrbitalSceneRenderer:
 
 
 def _shade_molecule_vec(base_rgb: np.ndarray, nx: np.ndarray, ny: np.ndarray, nz: np.ndarray) -> np.ndarray:
-    """Vectorized CYLview Pearl molecule shading matching orbital_surface_engine.cpp."""
+    """Vectorized pearl molecule shading matching orbital_surface_engine.cpp."""
     key_dir = np.array([-0.40, 0.54, 0.74], dtype=np.float32)
     key_dir /= np.linalg.norm(key_dir)
     fill_dir = np.array([0.72, -0.32, 0.52], dtype=np.float32)
@@ -2789,109 +2741,341 @@ def export_homo_lumo_figure(
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# Method settings, read from the input that ORCA repeats at the top of its output
+# ---------------------------------------------------------------------------
+
+CHECK = "[CHECK: {}]"
+
+# Reference texts. Only papers whose details are known go here; everything else is marked for the author.
+_REFERENCES: dict[str, str] = {
+    "orca6": "Neese, F. Software Update: The ORCA Program System—Version 6.0. WIREs Comput. Mol. Sci. 2025, 15, e70019.",
+    "orca5": "Neese, F. Software Update: The ORCA Program System—Version 5.0. WIREs Comput. Mol. Sci. 2022, 12, e1606.",
+    "orca4": "Neese, F. Software Update: The ORCA Program System, Version 4.0. WIREs Comput. Mol. Sci. 2018, 8, e1327.",
+    "orca": "Neese, F. The ORCA Program System. WIREs Comput. Mol. Sci. 2012, 2, 73–78.",
+    "becke93": "Becke, A. D. J. Chem. Phys. 1993, 98, 5648–5652.",
+    "lyp": "Lee, C.; Yang, W.; Parr, R. G. Phys. Rev. B 1988, 37, 785–789.",
+    "camb3lyp": "Yanai, T.; Tew, D. P.; Handy, N. C. Chem. Phys. Lett. 2004, 393, 51–57.",
+    "pbe": "Perdew, J. P.; Burke, K.; Ernzerhof, M. Phys. Rev. Lett. 1996, 77, 3865–3868.",
+    "pbe0": "Adamo, C.; Barone, V. J. Chem. Phys. 1999, 110, 6158–6170.",
+    "becke88": "Becke, A. D. Phys. Rev. A 1988, 38, 3098–3100.",
+    "p86": "Perdew, J. P. Phys. Rev. B 1986, 33, 8822–8824.",
+    "tpss": "Tao, J.; Perdew, J. P.; Staroverov, V. N.; Scuseria, G. E. Phys. Rev. Lett. 2003, 91, 146401.",
+    "tpssh": "Staroverov, V. N.; Scuseria, G. E.; Tao, J.; Perdew, J. P. J. Chem. Phys. 2003, 119, 12129–12137.",
+    "m06": "Zhao, Y.; Truhlar, D. G. Theor. Chem. Acc. 2008, 120, 215–241.",
+    "r2scan": "Furness, J. W.; Kaplan, A. D.; Ning, J.; Perdew, J. P.; Sun, J. J. Phys. Chem. Lett. 2020, 11, 8208–8215.",
+    "wb97xd3": "Lin, Y.-S.; Li, G.-D.; Mao, S.-P.; Chai, J.-D. J. Chem. Theory Comput. 2013, 9, 263–272.",
+    "wb97xv": "Mardirossian, N.; Head-Gordon, M. Phys. Chem. Chem. Phys. 2014, 16, 9904–9924.",
+    "wb97mv": "Mardirossian, N.; Head-Gordon, M. J. Chem. Phys. 2016, 144, 214110.",
+    "wb97xd4": "Najibi, A.; Goerigk, L. J. Comput. Chem. 2020, 41, 2562–2572.",
+    "hf3c": "Sure, R.; Grimme, S. J. Comput. Chem. 2013, 34, 1672–1685.",
+    "pbeh3c": "Grimme, S.; Brandenburg, J. G.; Bannwarth, C.; Hansen, A. J. Chem. Phys. 2015, 143, 054107.",
+    "b973c": "Brandenburg, J. G.; Bannwarth, C.; Hansen, A.; Grimme, S. J. Chem. Phys. 2018, 148, 064104.",
+    "r2scan3c": "Grimme, S.; Hansen, A.; Ehlert, S.; Mewes, J.-M. J. Chem. Phys. 2021, 154, 064103.",
+    "wb97x3c": "Müller, M.; Hansen, A.; Grimme, S. J. Chem. Phys. 2023, 158, 014103.",
+    "gfn2": "Bannwarth, C.; Ehlert, S.; Grimme, S. J. Chem. Theory Comput. 2019, 15, 1652–1671.",
+    "gfn1": "Grimme, S.; Bannwarth, C.; Shushkov, P. J. Chem. Theory Comput. 2017, 13, 1989–2009.",
+    "d3": "Grimme, S.; Antony, J.; Ehrlich, S.; Krieg, H. J. Chem. Phys. 2010, 132, 154104.",
+    "d3bj": "Grimme, S.; Ehrlich, S.; Goerigk, L. J. Comput. Chem. 2011, 32, 1456–1465.",
+    "d4": "Caldeweyher, E.; Ehlert, S.; Hansen, A.; Neugebauer, H.; Spicher, S.; Bannwarth, C.; Grimme, S. J. Chem. Phys. 2019, 150, 154122.",
+    "def2": "Weigend, F.; Ahlrichs, R. Phys. Chem. Chem. Phys. 2005, 7, 3297–3305.",
+    "def2j": "Weigend, F. Phys. Chem. Chem. Phys. 2006, 8, 1057–1065.",
+    "cosx": "Neese, F.; Wennmohs, F.; Hansen, A.; Becker, U. Chem. Phys. 2009, 356, 98–109.",
+    "cpcm": "Barone, V.; Cossi, M. J. Phys. Chem. A 1998, 102, 1995–2001.",
+    "smd": "Marenich, A. V.; Cramer, C. J.; Truhlar, D. G. J. Phys. Chem. B 2009, 113, 6378–6396.",
+}
+
+# Methods that AutoChemy recognises: keyword -> (name to print, references). None means that the author adds the reference.
+_FUNCTIONALS: dict[str, tuple[str, Optional[tuple[str, ...]]]] = {
+    "B3LYP": ("B3LYP", ("becke93", "lyp")), "B3LYP/G": ("B3LYP (VWN3, as in Gaussian)", ("becke93", "lyp")),
+    "CAM-B3LYP": ("CAM-B3LYP", ("camb3lyp",)), "PBE": ("PBE", ("pbe",)), "PBE0": ("PBE0", ("pbe0",)),
+    "BP86": ("BP86", ("becke88", "p86")), "BP": ("BP86", ("becke88", "p86")), "BLYP": ("BLYP", ("becke88", "lyp")),
+    "TPSS": ("TPSS", ("tpss",)), "TPSSH": ("TPSSh", ("tpssh",)), "M06": ("M06", ("m06",)), "M062X": ("M06-2X", ("m06",)),
+    "M06-2X": ("M06-2X", ("m06",)), "R2SCAN": ("r2SCAN", ("r2scan",)), "WB97X-D3": ("ωB97X-D3", ("wb97xd3",)),
+    "WB97X-V": ("ωB97X-V", ("wb97xv",)), "WB97M-V": ("ωB97M-V", ("wb97mv",)), "WB97X-D4": ("ωB97X-D4", ("wb97xd4",)),
+    **{k.upper(): (k.replace("wB97", "ωB97"), None) for k in (
+        "HFS", "LDA", "LSD", "SVWN", "VWN", "VWN5", "VWN3", "PW91", "PW6B95", "PWLDA", "mPWPW", "mPWLYP", "OLYP", "OPBE", "GLYP", "XLYP", "PWP", "revPBE",
+        "RPBE", "RPW86PBE", "B97-D", "B97-D3", "B97-D4", "B97M-V", "B97M-D3BJ", "B97M-D4", "M06L", "M06-L", "revTPSS", "SCANfunc", "rSCAN", "TPSS0", "r2SCANh",
+        "r2SCAN0", "r2SCAN50", "B1LYP", "B1P", "B3P", "B3PW", "B3P86", "O3LYP", "X3LYP", "G1LYP", "G3LYP", "PW1PW", "mPW1PW", "mPW1LYP", "revPBE0", "revPBE38", "BHANDHLYP",
+        "wB97", "wB97X", "wB97X-D3BJ", "wB97X-D4rev", "wB97M-D3BJ", "wB97M-D4", "wB97M-D4rev", "LC-BLYP", "LC-PBE", "wr2SCAN", "B2PLYP", "mPW2PLYP", "B2GP-PLYP",
+        "PWPB95", "revDSD-PBEP86/2021", "revDSD-PBEP86-D4/2021", "DSD-BLYP", "DSD-PBEP86", "DSD-PBEB95", "Pr2SCAN50", "wPr2SCAN50", "wB97X-2", "wB97M(2)", "wB2PLYP", "wB2GP-PLYP", "RSX-QIDH", "PBE-QIDH", "PBE0-DH")},
+}
+# These carry their own basis set and corrections.
+_COMPOSITES: dict[str, tuple[str, Optional[tuple[str, ...]]]] = {
+    "HF-3C": ("HF-3c", ("hf3c",)), "PBEH-3C": ("PBEh-3c", ("pbeh3c",)), "B97-3C": ("B97-3c", ("b973c",)),
+    "R2SCAN-3C": ("r2SCAN-3c", ("r2scan3c",)), "WB97X-3C": ("ωB97X-3c", ("wb97x3c",)), "B3LYP-3C": ("B3LYP-3c", None),
+    "XTB": ("GFN2-xTB", ("gfn2",)), "XTB2": ("GFN2-xTB", ("gfn2",)), "GFN2-XTB": ("GFN2-xTB", ("gfn2",)),
+    "XTB1": ("GFN1-xTB", ("gfn1",)), "GFN1-XTB": ("GFN1-xTB", ("gfn1",)), "XTBFF": ("GFN-FF", None), "GFN-FF": ("GFN-FF", None),
+    "AM1": ("AM1", None), "PM3": ("PM3", None), "MNDO": ("MNDO", None),
+}
+_WAVEFUNCTION_RE = re.compile(
+    r"^(HF|RHF|UHF|ROHF|(RI-|DLPNO-)?(SCS-|OO-|SOS-)?(MP2|MP3|MP2\.5)|(DLPNO-|LPNO-)?(CCSD|QCISD)(\(T1?\)|-F12.*)?|"
+    r"(DLPNO-)?(STEOM|EOM)-CCSD|HFLD|CASSCF|NEVPT2|CIS|CIS\(D\)|ADC2|CC2)$", re.I)
+_BASIS_RE = re.compile(
+    r"^((ma-|x2c-|zora-|dkh-|sarc\d?-|old-)*(def2-|def-|dkh-def2-|zora-def2-)?(m?sv\(?p?\)?|svpp?d?|tzvpp?d?|tzvp\(-f\)|mtzvpp?|qzvpp?d?)(-f)?(all|all-s|all-2c)?|"
+    r"(def2-|ma-def2-|zora-def2-|dkh-def2-|x2c-)\S+|(aug-|jul-|jun-|may-|apr-|heavy-aug-)?cc-p[wc]*v\S+|"
+    r"(m?6-31|6-311|3-21|4-22)\+{0,2}g\S*|sto-3g|(aug-)?pc(seg|sseg|j)?-\d|epr-ii+|iglo-ii+|lanl\S+|sdd|vdzp|ano-\S+|sapporo-\S+|sarc\S+|minix|sv)$", re.I)
+_DISPERSION: dict[str, tuple[str, tuple[str, ...]]] = {
+    "D2": ("D2 dispersion correction", ()), "D3": ("D3 dispersion correction", ("d3",)),
+    "D3BJ": ("D3 dispersion correction with Becke–Johnson damping", ("d3", "d3bj")),
+    "D3ZERO": ("D3 dispersion correction with zero damping", ("d3",)), "D4": ("D4 dispersion correction", ("d4",)),
+    "NL": ("non-local VV10 correction", ()), "SCNL": ("self-consistent non-local VV10 correction", ()),
+}
+_RI = {"RI": "RI", "RI-J": "RI-J", "SPLIT-RI-J": "Split-RI-J", "RIJCOSX": "RIJCOSX", "RIJK": "RI-JK", "RI-JK": "RI-JK", "RIJONX": "RIJONX", "RIJDX": "RIJONX"}
+_SCF = {k.upper(): k for k in ("SloppySCF", "LooseSCF", "NormalSCF", "StrongSCF", "TightSCF", "VeryTightSCF", "ExtremeSCF")}
+_SOLVENT_RE = re.compile(r"^(CPCM|CPCMC|C-PCM|SMD|COSMO|DDCOSMO|CPCMX|ALPB|GBSA|COSMORS|DRACO)(?:\((.*)\))?$", re.I)
+
+
+@dataclass
+class MethodSettings:
+    """What the repeated ORCA input states. An empty value means that it was not found there."""
+    found: bool = False
+    method: str = ""
+    basis: str = ""
+    aux_basis: list[str] = field(default_factory=list)
+    dispersion: str = ""
+    ri: str = ""
+    scf: str = ""
+    solvent_model: str = ""
+    solvent: str = ""
+    optimised: bool = False
+    transition_state: bool = False
+    frequency: str = ""              # "", "analytical", "numerical" or "default"
+    built_in_basis: bool = False
+    references: dict[str, Optional[tuple[str, ...]]] = field(default_factory=dict)
+    problems: list[str] = field(default_factory=list)
+
+
+def read_method_settings(input_text: str) -> MethodSettings:
+    """Read the method from an ORCA input. Nothing is guessed: what is missing or unclear goes to `problems`."""
+    s = MethodSettings()
+    # A comment runs from # to the next # or to the end of the line
+    lines = [re.sub(r"#[^#]*(#|$)", " ", line).strip() for line in (input_text or "").splitlines()]
+    words = [w for line in lines if line.startswith("!") for w in line[1:].split()]
+    text = "\n".join(lines)
+    s.found = bool(words)
+    if not words:
+        s.problems.append("the ORCA input was not found in the output, so add the method, basis set and solvent yourself")
+        return s
+
+    methods: list[str] = []
+    bases: list[str] = []
+    for word in words:
+        up = word.upper()
+        known = _COMPOSITES.get(up) or _FUNCTIONALS.get(up)
+        solvent = _SOLVENT_RE.match(word)
+        if known:
+            methods.append(known[0])
+            s.references["method"] = known[1]
+            s.built_in_basis = s.built_in_basis or up in _COMPOSITES
+        elif _WAVEFUNCTION_RE.match(up):
+            methods.append(word)
+            s.references["method"] = None
+        elif re.search(r"/(J|JK|C)$", up) or up == "AUTOAUX" or up.endswith("-CABS"):
+            s.aux_basis.append(word)
+        elif _BASIS_RE.match(word):
+            bases.append(word)
+        elif up in _DISPERSION:
+            s.dispersion, s.references["dispersion"] = _DISPERSION[up][0], _DISPERSION[up][1] or None
+        elif up in _RI:
+            s.ri = _RI[up]
+        elif up in _SCF:
+            s.scf = _SCF[up]
+        elif solvent:
+            s.solvent_model, s.solvent = solvent.group(1).upper(), (solvent.group(2) or "").strip()
+        elif re.fullmatch(r"(LOOSE|NORMAL|TIGHT|VERYTIGHT)?(C|Z|L-|GDIIS-)?OPT(H)?", up):
+            s.optimised = True
+        elif up in ("OPTTS", "NEB-TS"):
+            s.optimised = s.transition_state = True
+        elif up in ("FREQ", "ANFREQ", "NUMFREQ"):
+            s.frequency = {"FREQ": "default", "ANFREQ": "analytical", "NUMFREQ": "numerical"}[up]
+
+    if re.search(r"^\s*\$new_job", text, re.I | re.M) or re.search(r"^%compound", text, re.I | re.M):
+        s.problems.append("the input contains several jobs, so check which settings belong to which step")
+    unique = list(dict.fromkeys(methods))
+    if len(unique) > 1:
+        # HF next to a correlated method only names its reference state
+        unique = [m for m in unique if m.upper() not in ("HF", "RHF", "UHF", "ROHF")] or unique
+    if len(unique) > 1:
+        s.problems.append("several methods were found in the input: " + ", ".join(unique))
+        s.references["method"] = None
+    elif unique:
+        s.method = unique[0]
+    if re.search(r"^%(method|xtb)\b", text, re.I | re.M):
+        s.problems.append("the input also changes the method in a %method or %xtb block")
+    if not unique:
+        s.problems.append("the method was not recognised in the input keywords")
+
+    unique = list(dict.fromkeys(bases))
+    if len(unique) > 1:
+        s.problems.append("several basis sets were found in the input: " + ", ".join(unique))
+    elif unique:
+        s.basis = unique[0]
+    elif methods and not s.built_in_basis:
+        s.problems.append("the basis set was not recognised in the input keywords")
+    if re.search(r"^%basis\b", text, re.I | re.M) or re.search(r"\bnewgto\b", text, re.I):
+        s.problems.append("the input also sets basis functions in a %basis block or for single atoms")
+
+    block = re.search(r"^%(cpcm|cosmors)\b(.*?)^\s*end\b", text, re.I | re.M | re.S)
+    if block or re.search(r"^%(cpcm|cosmors)\b", text, re.I | re.M):
+        body = block.group(2) if block else ""
+        smd = re.search(r"\bsmd\s+true\b", body, re.I)
+        name = re.search(r"\b(?:smd)?solvent\s+\"?([^\"\n]+)\"?", body, re.I)
+        s.solvent_model = "SMD" if smd else (s.solvent_model or ("CPCM" if block and block.group(1).lower() == "cpcm" else "COSMO-RS"))
+        if name:
+            s.solvent = name.group(1).strip()
+    if s.solvent_model and not s.solvent:
+        s.problems.append("the solvent name was not found in the input")
+    if s.solvent_model in ("SMD", "CPCM", "CPCMC", "C-PCM"):
+        s.references["solvent"] = ("smd",) if s.solvent_model == "SMD" else ("cpcm",)
+    elif s.solvent_model:
+        s.references["solvent"] = None
+    if s.basis:
+        s.references["basis"] = ("def2",) if re.match(r"^def2-(sv|tz|qz)", s.basis, re.I) else None
+    if s.ri == "RIJCOSX":
+        s.references["ri"] = ("cosx",)
+    if any(a.lower() == "def2/j" for a in s.aux_basis):
+        s.references["aux"] = ("def2j",)
+    return s
+
+
+def _orca_reference(version: Optional[str]) -> str:
+    major = re.match(r"\d+", version or "")
+    n = int(major.group()) if major else 0
+    return "orca6" if n >= 6 else "orca5" if n == 5 else "orca4" if n == 4 else "orca"
+
+
 def generate_computational_details(
     cfg: CalculationConfig,
     metrics: Optional[CriticalMetrics],
     style: OrbitalRenderStyle,
     detail_level: str = "journal",
 ) -> str:
-    """Generate publication-ready Computational Details / SI / Figure Caption text."""
-    orca_ver = (metrics.orca_version if metrics and metrics.orca_version else None) or "6.0"
-    func = cfg.functional.strip() or "B3LYP"
-    basis = cfg.basis.strip() or "def2-TZVP"
-    disp_str = ""
-    if cfg.dispersion and cfg.dispersion != "None":
-        disp_str = f" with {cfg.dispersion} empirical dispersion correction"
-    ri_str = ""
-    if cfg.ri_approx and cfg.ri_approx != "None":
-        aux_txt = f" alongside the {cfg.aux_basis} auxiliary basis set" if cfg.aux_basis.strip() else ""
-        ri_str = f" The {cfg.ri_approx} approximation{aux_txt} was employed to accelerate integral evaluation."
+    """Draft of the Computational Details, SI text or figure caption.
 
-    solv_str = (
-        f" Implicit solvation effects in {cfg.solvent} were treated using the conductor-like polarizable continuum model (CPCM)."
-        if cfg.use_solvent and cfg.solvent.strip()
-        else " All calculations were carried out in the gas phase."
-    )
-
-    scf_str = f"{cfg.scf_acc} SCF convergence criteria" if cfg.scf_acc.strip() else "tight SCF convergence criteria"
-    ref_map = {
-        "B3LYP": "Becke (1993) and Lee, Yang, & Parr (1988)",
-        "PBE0": "Adamo & Barone (1999)",
-        "M06-2X": "Zhao & Truhlar (2008)",
-        "wB97X-D3": "Chai & Head-Gordon / Lin et al.",
-        "BP86": "Becke (1988) & Perdew (1986)",
-        "TPSSh": "Tao, Perdew, Staroverov, & Scuseria (2003)",
-    }
-    func_ref = ref_map.get(func, f"the {func} density functional")
-
-    temp_k = f"{metrics.temperature_k:.2f} K" if (metrics and metrics.temperature_k) else "298.15 K"
-    freq_clause = ""
-    if "Freq" in cfg.calc_type or (metrics and metrics.imaginary_modes is not None):
-        n_imag = metrics.imaginary_modes if (metrics and metrics.imaginary_modes is not None) else 0
-        nature = "a true local minimum (zero imaginary frequencies)" if n_imag == 0 else f"a stationary point with {n_imag} imaginary frequency mode(s)"
-        freq_clause = (
-            f" Analytical harmonic vibrational frequency calculations were performed at the same level of theory "
-            f"to verify the structure as {nature} and to compute zero-point energy and thermal Gibbs free energy corrections at {temp_k}."
-        )
-
-    gap_clause = ""
-    if metrics and metrics.gap_ev is not None and metrics.homo_ev is not None and metrics.lumo_ev is not None:
-        gap_clause = (
-            f" At this level of theory, the frontier orbital energies were found to be "
-            f"ε(HOMO) = {metrics.homo_ev:.3f} eV and ε(LUMO) = {metrics.lumo_ev:.3f} eV, yielding a HOMO–LUMO energy gap of "
-            f"ΔE = {metrics.gap_ev:.2f} eV ({metrics.gap_kcal:.1f} kcal/mol)."
-        )
-
+    Method settings come only from the opened ORCA output, never from `cfg`, which holds the plan for the next run.
+    What the output does not state is left out or marked with [CHECK: ...].
+    """
     mode = (detail_level or "journal").lower().strip()
-    if mode == "caption":
-        txt = (
-            f"Frontier molecular orbitals (HOMO and LUMO) and energy level diagram computed at the "
-            f"{'U' if cfg.multiplicity > 1 else ''}{func}{f'-{DISPERSION_KEYWORDS.get(cfg.dispersion, cfg.dispersion)}' if disp_str else ''}/"
-            f"{basis}{f'/CPCM({cfg.solvent})' if cfg.use_solvent else ''} level of theory "
-            f"(isovalue = ±{style.isovalue:.3f} a.u.; positive phase: {style.pos_color}, negative phase: {style.neg_color})."
+    if _is_demo(metrics):
+        gap = f"HOMO {metrics.homo_ev:.2f} eV, LUMO {metrics.lumo_ev:.2f} eV, gap {metrics.gap_ev:.2f} eV ({metrics.gap_kcal:.1f} kcal/mol)"
+        if mode == "caption":
+            return (f"Frontier molecular orbitals of trans-1,3-butadiene calculated with GFN2-xTB in the gas phase "
+                    f"(isovalue = ±{style.isovalue:.3f} a.u.). {gap}.")
+        return (
+            "Example: trans-1,3-butadiene\n\n"
+            "The structure was optimised with GFN2-xTB in the gas phase using xTB 6.8.0 [1]. A frequency calculation at the "
+            f"same level gave no imaginary modes. {gap}. xTB describes the valence electrons only, so the total energy "
+            "cannot be compared with DFT energies.\n\n"
+            "Open your own ORCA output to get the text for your calculation.\n\n"
+            "Reference:\n[1] Bannwarth, C.; Ehlert, S.; Grimme, S. J. Chem. Theory Comput. 2019, 15, 1652–1671."
         )
-        if gap_clause:
-            txt += f" ΔE(HOMO–LUMO) = {metrics.gap_ev:.2f} eV ({metrics.gap_kcal:.1f} kcal/mol)."
-        return txt
+    if metrics is None or not metrics.source_path:
+        return "Open an ORCA output first. The text is written from the settings and results in that file."
 
-    header = "Supporting Information — Computational Details" if mode == "si" else "Computational Methods"
-    para1 = (
-        f"All quantum chemical calculations were performed using the ORCA program package (version {orca_ver}) [1]. "
-        f"Structures (charge = {cfg.charge}, spin multiplicity = {cfg.multiplicity}) were evaluated using {func_ref} ({func}){disp_str} [2] "
-        f"and the Ahlrichs {basis} basis set [3], applying {scf_str}.{ri_str}{freq_clause}{solv_str}"
-    )
-    para2 = (
-        f"Frontier molecular orbital (HOMO/LUMO) energies and volumetric electron-density grids "
-        f"(resolution {cfg.cube_grid} × {cfg.cube_grid} × {cfg.cube_grid}) were generated with orca_plot "
-        f"and rendered at an isovalue contour of ±{style.isovalue:.3f} a.u. using AutoChemy Publication Studio [4].{gap_clause}"
-    )
+    s = read_method_settings(metrics.input_text)
+    refs: list[str] = []
+
+    def cite(kind: str) -> str:
+        """Number the references for one part of the method, or ask the author for one."""
+        keys = s.references.get(kind)
+        if not keys:
+            return " " + CHECK.format("add the reference")
+        for key in keys:
+            if key not in refs:
+                refs.append(key)
+        return " [" + ",".join(str(refs.index(key) + 1) for key in keys) + "]"
+
+    s.references["orca"] = (_orca_reference(metrics.orca_version),)
+    gap_text = ""
+    if metrics.gap_ev is not None and metrics.gap_kcal is not None and metrics.homo_ev is not None and metrics.lumo_ev is not None:
+        gap_text = (f"ε(HOMO) = {metrics.homo_ev:.3f} eV, ε(LUMO) = {metrics.lumo_ev:.3f} eV and a HOMO–LUMO gap of "
+                    f"{metrics.gap_ev:.2f} eV ({metrics.gap_kcal:.1f} kcal/mol)")
+
+    if mode == "caption":
+        level = s.method + (f"/{s.basis}" if s.basis else "")
+        if s.dispersion:
+            level += f" with {s.dispersion}"
+        if s.solvent_model:
+            level += f", {s.solvent_model}({s.solvent or CHECK.format('solvent')})"
+        txt = (f"Frontier molecular orbitals and orbital energies calculated with {level if s.method else CHECK.format('level of theory')} "
+               f"(isovalue = ±{style.isovalue:.3f} a.u.; positive phase: {style.pos_color}, negative phase: {style.neg_color}).")
+        if gap_text:
+            txt += f" ΔE(HOMO–LUMO) = {metrics.gap_ev:.2f} eV ({metrics.gap_kcal:.1f} kcal/mol)."
+        return txt + _open_points(s.problems)
+
+    version = f"ORCA {metrics.orca_version}" if metrics.orca_version else "ORCA " + CHECK.format("version")
+    sentences = [f"The calculations were performed with {version}{cite('orca')}."]
+    if s.method:
+        text = f"The {s.method} method{cite('method')} was used"
+        if s.basis:
+            text += f" with the {s.basis} basis set{cite('basis')}"
+        if s.dispersion:
+            text += f"{' and' if s.basis else ' with'} the {s.dispersion}{cite('dispersion')}"
+        sentences.append(text + ".")
+    elif s.basis:
+        sentences.append(f"The basis set was {s.basis}{cite('basis')}. " + CHECK.format("add the method"))
+    if s.ri:
+        sentences.append(f"The {s.ri} approximation was used{cite('ri') if 'ri' in s.references else ''}.")
+    if s.aux_basis:
+        sentences.append(f"Auxiliary basis: {', '.join(s.aux_basis)}{cite('aux') if 'aux' in s.references else ''}.")
+    if s.scf:
+        sentences.append(f"The SCF convergence setting was {s.scf}.")
+    if s.solvent_model:
+        sentences.append(f"Solvation was described with the {s.solvent_model} model{cite('solvent')} (solvent: {s.solvent or CHECK.format('solvent')}).")
+    elif s.found:
+        sentences.append("No solvent model was used.")
+    if metrics.charge is not None and metrics.multiplicity is not None:
+        sentences.append(f"The charge was {metrics.charge} and the spin multiplicity {metrics.multiplicity}.")
+
+    optimised = s.optimised or metrics.opt_converged is not None and "Optimisation" in metrics.job_type
+    if optimised:
+        kind = "optimised to a transition state" if s.transition_state else "optimised"
+        if metrics.opt_converged:
+            sentences.append(f"The geometry was {kind}.")
+        else:
+            sentences.append(CHECK.format("the output does not show that the geometry optimisation converged"))
+    if metrics.lowest_freq_cm1 is not None and metrics.imaginary_modes is not None:
+        n = metrics.imaginary_modes
+        how = {"analytical": "analytical ", "numerical": "numerical "}.get(s.frequency, "")
+        text = f"The {how}harmonic frequency calculation gave {'no imaginary frequencies' if n == 0 else f'{n} imaginary ' + ('frequency' if n == 1 else 'frequencies')}"
+        if optimised and metrics.opt_converged and n == 0:
+            text += ", as expected for a local minimum"
+        elif optimised and metrics.opt_converged and n == 1 and s.transition_state:
+            text += ", as expected for a transition state"
+        if metrics.temperature_k is not None and metrics.gibbs_energy is not None:
+            text += f". Thermal corrections were calculated at {metrics.temperature_k:.2f} K"
+        sentences.append(text + ".")
+    elif s.frequency:
+        sentences.append(CHECK.format("the input asks for frequencies, but none were found in the output"))
+    elif optimised:
+        sentences.append(CHECK.format("no frequency calculation in this file, so it does not show that the structure is a minimum"))
+    if metrics.n_tddft_states:
+        sentences.append(f"The output also contains {metrics.n_tddft_states} excited states. " + CHECK.format("describe the excited-state method"))
+
+    para2 = f"The orbitals were drawn with AutoChemy at an isovalue of ±{style.isovalue:.3f} a.u."
+    if gap_text:
+        para2 += f" The calculation gave {gap_text}."
 
     extra_stats = ""
-    if mode == "si" and metrics is not None:
-        parts = []
-        if metrics.electronic_energy is not None:
-            parts.append(f"E(el) = {metrics.electronic_energy:.6f} Eh")
-        if metrics.total_enthalpy is not None:
-            parts.append(f"H = {metrics.total_enthalpy:.6f} Eh")
-        if metrics.gibbs_energy is not None:
-            parts.append(f"G = {metrics.gibbs_energy:.6f} Eh")
-        if metrics.dipole_debye is not None:
-            parts.append(f"|μ| = {metrics.dipole_debye:.3f} Debye")
-        if metrics.chemical_hardness_ev is not None:
-            parts.append(f"η = {metrics.chemical_hardness_ev:.3f} eV")
-        if metrics.electrophilicity_ev is not None:
-            parts.append(f"ω = {metrics.electrophilicity_ev:.3f} eV")
+    if mode == "si":
+        parts = [f"{name} = {value:{spec}} {unit}" for name, value, spec, unit in (
+            ("E(el)", metrics.electronic_energy, ".6f", "Eh"), ("H", metrics.total_enthalpy, ".6f", "Eh"), ("G", metrics.gibbs_energy, ".6f", "Eh"),
+            ("|μ|", metrics.dipole_debye, ".3f", "Debye"), ("η", metrics.chemical_hardness_ev, ".3f", "eV"), ("ω", metrics.electrophilicity_ev, ".3f", "eV"),
+        ) if value is not None]
         if parts:
-            extra_stats = "\n\nSummary of Calculated Energetics & Reactivity Descriptors:\n" + "; ".join(parts) + "."
+            extra_stats = "\n\nCalculated values:\n" + "; ".join(parts) + "."
+        if s.found:
+            extra_stats += f"\n\nORCA keywords in this file:\n! {metrics.keywords}"
 
-    refs = (
-        "\n\nReferences:\n"
-        "[1] Neese, F. Software update: the ORCA program system—Version 5.0 / 6.0. Wiley Interdiscip. Rev. Comput. Mol. Sci. 2022, 12, e1606.\n"
-        "[2] Grimme, S.; Ehrlich, S.; Goerigk, L. J. Comput. Chem. 2011, 32, 1456–1465.\n"
-        "[3] Weigend, F.; Ahlrichs, R. Phys. Chem. Chem. Phys. 2005, 7, 3297–3305.\n"
-        "[4] AutoChemy Publication Studio (3D Molecular & Frontier Orbital Renderer, inspired by CYLview by C. Y. Legault)."
-    )
-    return f"{header}\n\n{para1}\n\n{para2}{extra_stats}{refs}"
+    header = "Supporting Information — Computational Details" if mode == "si" else "Computational Methods"
+    ref_text = "\n\nReferences:\n" + "\n".join(f"[{i}] {_REFERENCES[key]}" for i, key in enumerate(refs, 1))
+    note = "\n\nDraft: read it against your output. ORCA lists the papers to cite for this run near the end of the file."
+    return f"{header}\n\n{' '.join(sentences)}\n\n{para2}{extra_stats}{ref_text}{_open_points(s.problems)}{note}"
+
+
+def _open_points(problems: list[str]) -> str:
+    return "\n\nPlease check:\n" + "\n".join(f"- {p[0].upper()}{p[1:]}." for p in problems) if problems else ""
 
 
 def compute_chemical_formula(rows: list[tuple[str, float, float, float]]) -> str:
@@ -2926,26 +3110,40 @@ def generate_ai_writing_prompt(
     target = (ai_target or "gemini").lower().strip()
     formula = compute_chemical_formula(cfg.rows)
     n_atoms = len(cfg.rows)
-    orca_ver = (metrics.orca_version if metrics and metrics.orca_version else None) or "6.0"
-    disp = cfg.dispersion if (cfg.dispersion and cfg.dispersion != "None") else "None"
-    ri_txt = f"{cfg.ri_approx} ({cfg.aux_basis})" if (cfg.ri_approx and cfg.ri_approx != "None") else "None"
-    solv_txt = f"CPCM({cfg.solvent})" if (cfg.use_solvent and cfg.solvent.strip()) else "Gas phase"
+    s = read_method_settings(metrics.input_text if metrics else "")
+    unknown = "Not found in the output"
+    solv_txt = f"{s.solvent_model}({s.solvent or 'solvent not found'})" if s.solvent_model else ("None" if s.found else unknown)
+    charge = metrics.charge if metrics and metrics.charge is not None else unknown
+    mult = metrics.multiplicity if metrics and metrics.multiplicity is not None else unknown
+    keys = [_orca_reference(metrics.orca_version if metrics else None)]
+    for part in ("method", "basis", "dispersion", "ri", "aux", "solvent"):
+        keys += [k for k in s.references.get(part) or () if k not in keys]
+    known_refs = [_REFERENCES[k] for k in keys]
 
     setup_lines = [
         f"- System Title: {cfg.title or 'Molecule'}",
         f"- Chemical Formula / Atoms: {formula} ({n_atoms} atoms)",
-        f"- Charge / Spin Multiplicity: {cfg.charge} / {cfg.multiplicity}",
-        f"- Software & Version: ORCA {orca_ver} + orca_plot + AutoChemy Publication Studio",
-        f"- Calculation Type: {cfg.calc_type}",
-        f"- Functional / Method: {cfg.functional} ({cfg.method_type})",
-        f"- Basis Set: {cfg.basis}",
-        f"- Dispersion Correction: {disp}",
-        f"- RI / Auxiliary Basis: {ri_txt}",
-        f"- SCF Convergence: {cfg.scf_acc}",
+        f"- Charge / Spin Multiplicity: {charge} / {mult}",
+        f"- Software & Version: ORCA {(metrics.orca_version if metrics else None) or '(version not found)'}; orbitals drawn with AutoChemy",
+        f"- Calculation Type: {(metrics.job_type if metrics else '') or unknown}",
+        f"- Functional / Method: {s.method or unknown}",
+        f"- Basis Set: {s.basis or ('part of the method' if s.built_in_basis else unknown)}",
+        f"- Dispersion Correction: {s.dispersion or 'No separate keyword in the input'}",
+        f"- RI / Auxiliary Basis: {' '.join([s.ri, *s.aux_basis]).strip() or 'No keyword in the input'}",
+        f"- SCF Convergence: {s.scf or 'No keyword in the input'}",
         f"- Solvation Model: {solv_txt}",
-        f"- Cube Grid Resolution: {cfg.cube_grid} x {cfg.cube_grid} x {cfg.cube_grid}",
+        *(f"- CHECK: {p}" for p in s.problems),
         f"- Isosurface Contour & Colors: +/-{style.isovalue:.3f} a.u. (+ phase: {style.pos_color}, - phase: {style.neg_color})",
     ]
+    if _is_demo(metrics):
+        setup_lines = setup_lines[:3] + [
+            "- Software & Version: xTB 6.8.0 + AutoChemy Publication Studio",
+            "- Calculation Type: Optimisation + Frequency",
+            "- Method: GFN2-xTB (semiempirical tight binding, valence electrons only)",
+            "- Solvation Model: Gas phase",
+            setup_lines[-1],
+        ]
+        known_refs = [_REFERENCES["gfn2"]]
     if metrics and metrics.keywords:
         setup_lines.append(f"- Echoed ORCA Keywords: ! {metrics.keywords}")
 
@@ -2990,12 +3188,16 @@ def generate_ai_writing_prompt(
         orb_lines.append("  * No orbital table loaded.")
 
     deliverables = (
-        "Produce a clean, peer-review-ready manuscript package with the following 4 sections:\n"
-        "1. **Computational Details (Methods Section)**: Concise ACS/RSC journal prose describing software, functional, dispersion, basis set, RI/auxiliary basis, SCF/frequency verification, solvation model, orbital cube generation, and visualization, with numbered literature references.\n"
+        "Write a draft with the following 4 sections, which I will check against my output:\n"
+        "1. **Computational Details (Methods Section)**: Concise ACS/RSC journal prose describing the software, method, basis set, corrections, solvation model and visualization that are listed above.\n"
         "2. **Frontier Orbital & Energetics Analysis (Results & Discussion)**: Clear scientific interpretation of the HOMO and LUMO energies, HOMO-LUMO separation (Delta E in eV and kcal/mol), kinetic stability / chemical hardness (eta), electrophilicity (omega), dipole moment, and thermochemistry (E_el, H, G).\n"
-        "3. **Critical Parameters Summary Table**: Provide both a clean Markdown table (for pasting into Word/Docs) and a LaTeX tabular snippet containing only non-empty verified values.\n"
+        "3. **Critical Parameters Summary Table**: Provide both a clean Markdown table (for pasting into Word/Docs) and a LaTeX tabular snippet containing only the values that are present.\n"
         "4. **Figure Caption**: One crisp publication figure caption for the HOMO/LUMO diagram including level of theory, solvent, isovalue contour, and phase colors.\n\n"
-        "Strict accuracy rule: Use ONLY the numerical values provided above. Never invent, round excessively, or alter any digits; omit fields marked 'Not computed'."
+        "Strict accuracy rule: Use ONLY the numerical values provided above. Never invent, round excessively, or alter any digits; omit fields marked 'Not computed'. "
+        "Do not state a setting that is not listed above, and do not call the structure a minimum unless frequencies were calculated and none is imaginary. "
+        "Keep every CHECK line as an open question for me.\n"
+        "Cite only the references below. Where another one is needed, write [add reference] instead of supplying one from memory.\n"
+        + "\n".join(f"- {r}" for r in known_refs)
     )
 
     if target == "claude":
@@ -3012,7 +3214,7 @@ def generate_ai_writing_prompt(
     if target == "chatgpt":
         return (
             "Act as an expert computational organic/organometallic chemist and ACS journal manuscript editor.\n\n"
-            "Using ONLY the verified quantum chemistry setup and output values below, write a clean publication-ready package for my paper and Supporting Information.\n\n"
+            "Using ONLY the quantum chemistry setup and output values below, which AutoChemy read from my output file, write a draft for my paper and Supporting Information.\n\n"
             "=== CALCULATION SETUP ===\n" + "\n".join(setup_lines) + "\n\n"
             "=== CRITICAL NUMBERS & THERMOCHEMISTRY ===\n" + "\n".join(results_lines) + "\n\n"
             "=== FRONTIER MOLECULAR ORBITALS ===\n" + "\n".join(orb_lines) + "\n\n"
@@ -3023,7 +3225,7 @@ def generate_ai_writing_prompt(
     return (
         "## Role\n"
         "You are an expert computational chemist preparing manuscript text for a high-impact chemistry journal (e.g., JACS, Angew. Chem., Org. Lett.).\n\n"
-        "## Verified Calculation Setup\n" + "\n".join(setup_lines) + "\n\n"
+        "## Calculation Setup (read from the output file)\n" + "\n".join(setup_lines) + "\n\n"
         "## Critical Energetics & Descriptors\n" + "\n".join(results_lines) + "\n\n"
         "## Frontier Molecular Orbital Ladder\n" + "\n".join(orb_lines) + "\n\n"
         "## Task & Deliverable Format\n" + deliverables

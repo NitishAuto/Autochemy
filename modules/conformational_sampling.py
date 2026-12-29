@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import webbrowser
 
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
@@ -93,10 +94,29 @@ class ConformationalSamplingModule(BaseModule):
         ).pack(anchor="w", pady=(0, 12))
         ttk.Button(crest_card, text="Open CREST", command=self._show_crest).pack(anchor="w")
 
+    def _show_citation(self) -> None:
+        """The papers named in CREST's own README, and the method that it uses by default."""
+        papers = {
+            "CREST 3: Pracht et al., J. Chem. Phys. 2024, 160, 114110": "https://doi.org/10.1063/5.0197592",
+            "CREST: Pracht, Bohle, Grimme, Phys. Chem. Chem. Phys. 2020, 22, 7169": "https://doi.org/10.1039/C9CP06869D",
+            "Metadynamics: Grimme, J. Chem. Theory Comput. 2019, 15, 2847": "https://doi.org/10.1021/acs.jctc.9b00143",
+            "GFN2-xTB: Bannwarth, Ehlert, Grimme, J. Chem. Theory Comput. 2019, 15, 1652": "https://doi.org/10.1021/acs.jctc.8b01176",
+        }
+        win = tk.Toplevel(self.crest_frame.winfo_toplevel())
+        win.title("CREST — citations")
+        ttk.Label(win, text="CREST is made by P. Pracht, S. Grimme and co-workers. If you publish CREST results, please cite:").pack(anchor="w", padx=16, pady=12)
+        for label, url in papers.items():
+            row = ttk.Frame(win)
+            row.pack(fill=tk.X, padx=16, pady=4)
+            ttk.Label(row, text=label).pack(side=tk.LEFT)
+            ttk.Button(row, text="Open", command=lambda u=url: webbrowser.open(u)).pack(side=tk.RIGHT, padx=(12, 0))
+        ttk.Button(win, text="Close", command=win.destroy).pack(anchor="e", padx=16, pady=12)
+
     def _build_crest_view(self) -> None:
         top = ttk.Frame(self.crest_frame)
         top.pack(fill=tk.X, pady=(0, 8))
         ttk.Label(top, text="CREST Conformational Sampling").pack(side=tk.LEFT)
+        ttk.Button(top, text="Cite CREST", command=self._show_citation).pack(side=tk.RIGHT)
 
         outer = ttk.PanedWindow(self.crest_frame, orient=tk.HORIZONTAL)
         outer.pack(fill=tk.BOTH, expand=True)
@@ -1377,10 +1397,11 @@ class ConformationalSamplingModule(BaseModule):
         return confs
 
     def _energies_from_comments(self, confs) -> list[float]:
+        from modules.xtb_support import comment_energy
         energies = []
         for comment, _ in confs:
             try:
-                energies.append(float(comment.strip().split()[0]))
+                energies.append(comment_energy(comment))
             except Exception:
                 energies.append(0.0)
         return energies

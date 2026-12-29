@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import copy
 import os
 import tkinter as tk
@@ -159,6 +160,31 @@ class ChemDraw2DTab:
         self._update_mode_buttons()
         self._redraw_canvas()
 
+    def session_state(self) -> dict:
+        """The drawing and the slide as JSON types, for the saved session."""
+        snap = self._snapshot()
+        items = []
+        for it in self.slide.items:
+            row = {k: v for k, v in vars(it).items() if not k.startswith("_") and k != "image_png_bytes"}
+            if it.image_png_bytes:
+                # Pictures do not change, so each one is only turned into text once
+                if getattr(it, "_as_text", (None,))[0] is not it.image_png_bytes:
+                    it._as_text = (it.image_png_bytes, base64.b64encode(it.image_png_bytes).decode("ascii"))
+                row["image"] = it._as_text[1]
+            items.append(row)
+        snap["slide"] = {"aspect": self.slide.aspect, "bg_color": self.slide.bg_color, "items": items}
+        snap["synced"] = self._synced_once
+        return snap
+
+    def restore_session(self, snap: dict) -> None:
+        slide = SlideDocument(aspect=snap["slide"]["aspect"], bg_color=snap["slide"]["bg_color"])
+        for row in snap["slide"]["items"]:
+            row = dict(row)
+            image = row.pop("image", None)
+            slide.items.append(SlideItem(**row, image_png_bytes=base64.b64decode(image) if image else None))
+        self._restore({**snap, "slide": slide})
+        self._synced_once = bool(snap.get("synced"))
+
     def _push_undo(self, label: str) -> None:
         self._undo_stack.append((label, self._snapshot()))
         if len(self._undo_stack) > self.MAX_UNDO:
@@ -221,7 +247,7 @@ class ChemDraw2DTab:
         bar = top_strip.inner
 
         # Load dropdown
-        mb_load = ttk.Menubutton(bar, text="Load ▾")
+        mb_load = ttk.Menubutton(bar, text="Load")
         m_load = tk.Menu(mb_load, tearoff=False)
         m_load.add_command(label="Load .xyz / ORCA .out...", command=self._load_file_dialog)
         m_load.add_command(label="Sync from 3D Tab", command=lambda: self.sync_from_3d(push_undo=True))
@@ -240,7 +266,7 @@ class ChemDraw2DTab:
         ttk.Button(bar, text="Paste from PPT", command=self.paste_from_ppt_or_clipboard).pack(side=tk.LEFT, padx=(0, 8))
 
         # Export dropdown
-        mb_exp = ttk.Menubutton(bar, text="Export ▾")
+        mb_exp = ttk.Menubutton(bar, text="Export")
         m_exp = tk.Menu(mb_exp, tearoff=False)
         m_exp.add_command(label="ChemDraw XML (.cdxml)...", command=self._export_cdxml_dialog)
         m_exp.add_command(label="Vector SVG (.svg)...", command=self._export_svg_dialog)

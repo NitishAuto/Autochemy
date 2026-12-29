@@ -36,6 +36,7 @@ class AddMachinePopup(tk.Toplevel):
         self.ws_run_mode = tk.StringVar(value="Directly")
         self.ws_orca_path = tk.StringVar(value="")
         self.ws_mpi_path = tk.StringVar(value="")
+        self.ws_xtb_path = tk.StringVar(value="")
         self.ws_scratch = tk.StringVar(value="")
         
         # HPC vars

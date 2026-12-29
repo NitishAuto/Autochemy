@@ -25,7 +25,7 @@ from modules.orca_parser import (
     ORCAParser, HARTREE_TO_KCAL, HARTREE_TO_KJ, HARTREE_TO_EV,
 )
 from modules.base_module import BaseModule
-from modules import app_theme
+from modules import app_theme, safe_store, ui_level
 from modules.autochemy_viewer import AutoChemyViewer
 
 try:
@@ -303,6 +303,8 @@ class OutputViewerModule(BaseModule):
             self.notebook.add(frame, text=title)
             builder()
 
+        ui_level.advanced(self.charges_frame, self.uv_frame, self.diag_frame, self.batch_frame, self.raw_frame)
+
         self._toast_lbl = tk.Label(self.main_frame, text="", font=("Segoe UI", 10, "bold"),
                                    bg="#0f172a", fg="#ffffff", padx=14, pady=6)
         self._configure_tags(self._p())
@@ -312,13 +314,11 @@ class OutputViewerModule(BaseModule):
         header = ttk.Frame(self.main_frame)
         header.pack(fill=tk.X, pady=(0, 6))
 
-        ttk.Label(header, text="ORCA Output Analyzer", font=("Segoe UI", 16, "bold")).pack(side=tk.LEFT)
-
         btn_open_out = ttk.Button(header, text="Open .out", command=self.open_file)
-        btn_open_out.pack(side=tk.LEFT, padx=(15, 4))
+        btn_open_out.pack(side=tk.LEFT, padx=(0, 4))
         if ui_icons is not None:
             ui_icons.attach_icon(btn_open_out, "folder", 15)
-        self.recent_btn = ttk.Menubutton(header, text="Recent ▾")
+        self.recent_btn = ttk.Menubutton(header, text="Recent")
         self.recent_menu = tk.Menu(self.recent_btn, tearoff=0)
         self.recent_btn["menu"] = self.recent_menu
         self.recent_btn.pack(side=tk.LEFT, padx=4)
@@ -326,7 +326,7 @@ class OutputViewerModule(BaseModule):
         ttk.Button(header, text="⟳ Reload", command=self.reload_file).pack(side=tk.LEFT, padx=4)
         ttk.Button(header, text="Batch Process", command=self.open_batch_dialog).pack(side=tk.LEFT, padx=4)
 
-        export_btn = ttk.Menubutton(header, text="Export ▾")
+        export_btn = ttk.Menubutton(header, text="Export")
         export_menu = tk.Menu(export_btn, tearoff=0)
         export_menu.add_command(label="Summary report (.md / .txt)…", command=self.export_report)
         export_menu.add_command(label="Final geometry (.xyz)…", command=self.save_geometry_xyz)
@@ -340,11 +340,14 @@ class OutputViewerModule(BaseModule):
         export_btn["menu"] = export_menu
         export_btn.pack(side=tk.LEFT, padx=4)
 
+        ui_level.advanced_by_text(header, "Batch Process")
+
         right = ttk.Frame(header)
         right.pack(side=tk.RIGHT)
         self.watch_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(right, text="Live refresh (running job)", variable=self.watch_var,
                         command=self._toggle_watch).pack(side=tk.RIGHT, padx=6)
+        ui_level.advanced_by_text(right, "Live refresh (running job)")
         ttk.Label(right, text="Units:").pack(side=tk.LEFT, padx=(0, 4))
         self.unit_var = tk.StringVar(value="kcal/mol")
         unit_cb = ttk.Combobox(right, textvariable=self.unit_var, values=list(UNITS.keys()),
@@ -507,10 +510,15 @@ class OutputViewerModule(BaseModule):
         pane.add(left, weight=2)
         pane.add(right, weight=3)
 
+        btns = ttk.Frame(left)
+        btns.pack(side=tk.BOTTOM, fill=tk.X, pady=4)
+        ttk.Button(btns, text="Copy CSV", command=self.copy_frequencies_csv).pack(side=tk.LEFT, padx=2)
+        ttk.Button(btns, text="Save spectrum CSV", command=self.export_ir_spectrum_csv).pack(side=tk.LEFT, padx=2)
+
         tree_frame = ttk.Frame(left)
         tree_frame.pack(fill=tk.BOTH, expand=True)
         self.freq_tree = ttk.Treeview(tree_frame, columns=("Mode", "Frequency", "Intensity", "Note"),
-                                      show="headings", height=14)
+                                      show="headings", height=6)
         for c, t, w in (("Mode", "Mode", 60), ("Frequency", "Freq (cm⁻¹)", 110),
                         ("Intensity", "IR Int (km/mol)", 120), ("Note", "Note", 110)):
             self.freq_tree.heading(c, text=t)
@@ -530,14 +538,9 @@ class OutputViewerModule(BaseModule):
         self.anim_btn.pack(side=tk.LEFT, padx=4)
         ttk.Button(anim, text="Save mode .xyz", command=self.save_mode_xyz).pack(side=tk.LEFT, padx=4)
 
-        self.freq_view_host = self._reg(tk.Frame(left, height=260), "surface")
+        self.freq_view_host = self._reg(tk.Frame(left, height=200), "surface")
         self.freq_view_host.pack(fill=tk.BOTH, expand=True, pady=(6, 0))
         self._placeholder(self.freq_view_host, "Select a mode to animate")
-
-        btns = ttk.Frame(left)
-        btns.pack(fill=tk.X, pady=4)
-        ttk.Button(btns, text="Copy CSV", command=self.copy_frequencies_csv).pack(side=tk.LEFT, padx=2)
-        ttk.Button(btns, text="Save spectrum CSV", command=self.export_ir_spectrum_csv).pack(side=tk.LEFT, padx=2)
 
         ctrl = ttk.Frame(right)
         ctrl.pack(fill=tk.X, pady=(0, 4))
@@ -871,8 +874,7 @@ class OutputViewerModule(BaseModule):
     # ==================================================================
     def _load_recent(self):
         try:
-            with open(_user_data_path("output_viewer_recent.json"), "r", encoding="utf-8") as f:
-                data = json.load(f)
+            data = safe_store.read_json(_user_data_path("output_viewer_recent.json"), None)
             return [p for p in data if isinstance(p, str)][:12]
         except Exception:
             return []
@@ -880,8 +882,7 @@ class OutputViewerModule(BaseModule):
     def _save_recent(self):
         try:
             os.makedirs(os.path.dirname(_user_data_path("x")), exist_ok=True)
-            with open(_user_data_path("output_viewer_recent.json"), "w", encoding="utf-8") as f:
-                json.dump(self.recent_files[:12], f, indent=1)
+            safe_store.write_json(_user_data_path("output_viewer_recent.json"), self.recent_files[:12], indent=1)
         except Exception:
             pass
 

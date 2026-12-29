@@ -173,11 +173,13 @@ class DIAAnalysisModule(BaseModule):
         e = ttk.Frame(c, style="Kit.CardInner.TFrame")
         e.pack(fill=tk.X, pady=(10, 0))
         self.e1, self.e2 = tk.StringVar(), tk.StringVar()
-        for col, (lbl, var) in enumerate((("E(frag 1, optimized) / Eh", self.e1), ("E(frag 2, optimized) / Eh", self.e2))):
-            ttk.Label(e, text=lbl, style="Kit.Card.TLabel").grid(row=0, column=col * 3, sticky="w", padx=(0 if col == 0 else 20, 6))
-            ttk.Entry(e, textvariable=var, width=18).grid(row=0, column=col * 3 + 1)
-            ttk.Button(e, text="From .out…", style="Kit.Ghost.TButton",
-                       command=lambda v=var: self._energy_from_out(v)).grid(row=0, column=col * 3 + 2, padx=4)
+        for lbl, var in (("E(frag 1, optimized) / Eh", self.e1), ("E(frag 2, optimized) / Eh", self.e2)):
+            pair = ttk.Frame(e, style="Kit.CardInner.TFrame")
+            pair.pack(side=tk.LEFT, padx=(0, 20))
+            ttk.Label(pair, text=lbl, style="Kit.Card.TLabel").pack(side=tk.LEFT, padx=(0, 6))
+            ttk.Entry(pair, textvariable=var, width=18).pack(side=tk.LEFT)
+            ttk.Button(pair, text="From .out…", style="Kit.Ghost.TButton",
+                       command=lambda v=var: self._energy_from_out(v)).pack(side=tk.LEFT, padx=4)
 
         m = ttk.Frame(c, style="Kit.CardInner.TFrame")
         m.pack(fill=tk.X, pady=(10, 0))

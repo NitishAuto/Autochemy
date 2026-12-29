@@ -39,6 +39,8 @@ import subprocess
 import threading
 import time
 import uuid
+
+from modules import safe_store
 from dataclasses import asdict, dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -114,19 +116,11 @@ def fmt_time(ts: Optional[float]) -> str:
 
 
 def _atomic_write_json(path: str, data) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp-{os.getpid()}-{threading.get_ident()}"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=2, ensure_ascii=False)
-    os.replace(tmp, path)
+    safe_store.write_json(path, data)
 
 
 def _read_json(path: str, default):
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            return json.load(fh)
-    except (OSError, ValueError):
-        return default
+    return safe_store.read_json(path, default)
 
 
 def safe_name(text: str, fallback: str = "job") -> str:
@@ -1614,8 +1608,17 @@ class SSHConnection(Connection):
                     chan.settimeout(max(self.io_timeout, 30.0))
             except Exception:
                 chan = None
+            # A download that breaks off must not look like a finished file, or replace a complete one
+            part = local_path + ".part"
             try:
-                self._sftp.get(remote_path, local_path, callback=progress)
+                self._sftp.get(remote_path, part, callback=progress)
+                os.replace(part, local_path)
+            except BaseException:
+                try:
+                    os.remove(part)
+                except OSError:
+                    pass
+                raise
             finally:
                 if chan is not None:
                     try:

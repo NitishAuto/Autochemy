@@ -92,14 +92,14 @@ def unbind_mousewheel(widget, *, bind_all: bool = False) -> None:
 SEMANTIC = {
     "light": {
         "card": "#ffffff",
-        "card_border": "#dbe2ec",
-        "hero_bg": "#0b5cab",
+        "card_border": "#dfe5ee",
+        "hero_bg": "#1d4ed8",
         "hero_fg": "#ffffff",
         "hero_sub": "#cfe3fb",
         "ok": "#15803d",
         "warn": "#b45309",
         "bad": "#b91c1c",
-        "info": "#0b5cab",
+        "info": "#2563eb",
         "core": "#94a3b8",
         "doubly": "#2563eb",
         "singly": "#ea580c",
@@ -111,7 +111,7 @@ SEMANTIC = {
         "log_fg": "#e2e8f0",
     },
     "dark": {
-        "card": "#1c222c",
+        "card": "#1a212c",
         "card_border": "#2d3540",
         "hero_bg": "#1f3a5f",
         "hero_fg": "#f0f6ff",
@@ -168,7 +168,7 @@ def configure_kit_styles(style: ttk.Style, mode: str) -> Dict[str, str]:
                     font=base_font(-1))
     style.configure("Kit.CardTitle.TLabel", background=card, foreground=p["fg"],
                     font=base_font(2, "bold"))
-    style.configure("Kit.Step.TLabel", background=p["accent"], foreground="#ffffff",
+    style.configure("Kit.Step.TLabel", background=p["accent"], foreground=p["on_accent"],
                     font=base_font(0, "bold"), padding=(8, 2))
     style.configure("Kit.Card.TRadiobutton", background=card, foreground=p["fg"])
     style.configure("Kit.Card.TCheckbutton", background=card, foreground=p["fg"])
@@ -179,18 +179,20 @@ def configure_kit_styles(style: ttk.Style, mode: str) -> Dict[str, str]:
                     font=base_font(7, "bold"))
     style.configure("Kit.HeroSub.TLabel", background=s["hero_bg"], foreground=s["hero_sub"],
                     font=base_font(0))
-    style.configure("Kit.Accent.TButton", background=p["accent"], foreground="#ffffff",
-                    font=base_font(0, "bold"), padding=(14, 7), borderwidth=0)
-    style.map("Kit.Accent.TButton",
-              background=[("disabled", p["border"]), ("active", s["hero_bg"]), ("pressed", s["hero_bg"])],
+    # Both sit on cards; the rounded images are transparent at the corners.
+    accent_bg = card if getattr(style.master, "_ac_style_images", None) else p["accent"]
+    style.configure("Kit.Accent.TButton", background=accent_bg, foreground=p["on_accent"],
+                    font=base_font(0, "bold"), padding=(14, 6), borderwidth=0)
+    style.map("Kit.Accent.TButton", background=[("active", accent_bg)],
               foreground=[("disabled", p["fg_muted"])])
-    style.configure("Kit.Ghost.TButton", background=card, foreground=p["accent"], padding=(10, 6),
-                    bordercolor=s["card_border"])
-    style.map("Kit.Ghost.TButton", background=[("active", p["button_bg"])])
-    style.configure("Kit.Stat.TFrame", background=p["button_bg"])
-    style.configure("Kit.StatValue.TLabel", background=p["button_bg"], foreground=p["fg"],
+    style.configure("Kit.Ghost.TButton", background=card, foreground=p["accent"], padding=(10, 5))
+    style.map("Kit.Ghost.TButton", background=[("active", card)],
+              foreground=[("disabled", p["fg_muted"])])
+    stat = p["bg_sidebar_header"]
+    style.configure("Kit.Stat.TFrame", background=stat)
+    style.configure("Kit.StatValue.TLabel", background=stat, foreground=p["fg"],
                     font=base_font(8, "bold"))
-    style.configure("Kit.StatLabel.TLabel", background=p["button_bg"], foreground=p["fg_muted"],
+    style.configure("Kit.StatLabel.TLabel", background=stat, foreground=p["fg_muted"],
                     font=base_font(-1))
     for key in ("ok", "warn", "bad", "info"):
         style.configure(f"Kit.{key}.TLabel", background=card, foreground=s[key],
@@ -258,6 +260,25 @@ def card(parent, title: str, step: Optional[str] = None, subtitle: str = "",
     body = ttk.Frame(inner, style="Kit.CardInner.TFrame")
     body.pack(fill=tk.BOTH, expand=True)
     return body
+
+
+class ScrolledText(tk.Text):
+    """tkinter.scrolledtext.ScrolledText with the themed scrollbar."""
+
+    def __init__(self, master=None, **kw):
+        self.frame = ttk.Frame(master)
+        self.vbar = ttk.Scrollbar(self.frame, orient="vertical")
+        self.vbar.pack(side="right", fill="y")
+        super().__init__(self.frame, **{**kw, "yscrollcommand": self.vbar.set})
+        self.pack(side="left", fill="both", expand=True)
+        self.vbar["command"] = self.yview
+        # Geometry calls place the surrounding frame, not the text inside it.
+        for name in set(dir(tk.Pack)) | set(dir(tk.Grid)) | set(dir(tk.Place)):
+            if name.startswith(("pack", "grid", "place")) or name in ("forget", "info"):
+                setattr(self, name, getattr(self.frame, name))
+
+    def __str__(self):
+        return str(self.frame)
 
 
 class StatTile(ttk.Frame):
@@ -367,3 +388,50 @@ def compress_atom_list(atoms) -> str:
     if start is not None:
         out.append(f"{start}-{prev}" if prev > start else f"{start}")
     return ", ".join(out)
+
+
+class FlatButton(tk.Label):
+    """A coloured button with the options of ``tk.Button``.
+
+    macOS draws ``tk.Button`` itself and ignores its background, which leaves white text on a
+    white button. A label keeps its colours on every system.
+    """
+
+    def __init__(self, parent=None, command=None, **options):
+        self._command = command
+        self._pressed = False
+        super().__init__(parent, **options)
+        self.bind("<Enter>", lambda _e: self._highlight(True))
+        self.bind("<Leave>", lambda _e: self._highlight(False))
+        self.bind("<ButtonPress-1>", self._press)
+        self.bind("<ButtonRelease-1>", self._release)
+
+    def configure(self, cnf=None, **options):
+        options = {**(cnf or {}), **options} if not isinstance(cnf, str) else options
+        if "command" in options:
+            self._command = options.pop("command")
+            if not options:
+                return None
+        return super().configure(cnf if isinstance(cnf, str) else None, **options)
+
+    config = configure
+
+    def _enabled(self):
+        return str(self.cget("state")) != "disabled"
+
+    def _highlight(self, on):
+        super().configure(state="active" if on else "normal") if self._enabled() else None
+
+    def _press(self, _event):
+        self._pressed = self._enabled()
+
+    def _release(self, event):
+        inside = 0 <= event.x < self.winfo_width() and 0 <= event.y < self.winfo_height()
+        if self._pressed and inside:
+            self.invoke()
+        self._pressed = False
+
+    def invoke(self):
+        if self._enabled() and self._command:
+            return self._command()
+        return None

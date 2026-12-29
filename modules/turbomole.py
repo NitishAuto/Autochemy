@@ -763,7 +763,7 @@ class TurbomoleModule(BaseModule):
         v.hint=p['fg_muted']
         v.canvas.configure(bg=p['tree_bg'],highlightbackground=p['border'])
         v.btn_frame.configure(bg=p['tree_bg'])
-        for b in (v.btn_labels,v.btn_numbers):
+        for b in v.btn_frame.winfo_children():
             b.configure(bg=p['button_bg'],fg=p['button_fg'],activebackground=p['border'],
                         activeforeground=p['fg'],font=('TkDefaultFont',8))
         v.request_draw(force=True)

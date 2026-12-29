@@ -21,7 +21,7 @@ from tkinter import colorchooser, filedialog, messagebox, ttk
 from typing import Callable, Optional
 from PIL import Image, ImageTk
 
-from modules import app_theme
+from modules import app_theme, ui_level
 from modules.homo_lumo_engine import (
     CALC_TYPES,
     EXPORT_FORMATS,
@@ -261,12 +261,21 @@ class HomoLumoStudioPanel:
         ttk.Checkbutton(ci, text="Sync", variable=self.var_sync_cams).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Checkbutton(ci, text="Hide C–H", variable=self.var_hide_ch, command=self._on_controls_changed).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(ci, text="Demo", width=5, command=self.load_demo).pack(side=tk.LEFT)
+        basic = {str(ent_iso), str(cb_sch)}
+        for child in ci.winfo_children():
+            if str(child.cget("text") if child.winfo_class() in ("TLabel", "TButton") else "") in (
+                    "Isovalue ±", "Apply", "Colors", "Front", "Side", "Top", "Demo"):
+                basic.add(str(child))
+
+        ui_level.advanced_by_text(tb, "Critical Numbers", "Writing Help (AI)", "HD Preview")
+        # Beginners keep the isovalue, the colours and the camera presets.
+        ui_level.advanced(*(w for w in ci.winfo_children() if str(w) not in basic))
 
         # 3. Full-Width Visualizer (Left: Energy Diagram | Right: Side-by-Side TURBOMOLE Dual 3D Boxes)
         vis_paned = ttk.PanedWindow(self.parent, orient=tk.HORIZONTAL)
         vis_paned.pack(fill=tk.BOTH, expand=True)
 
-        diag_frame = ttk.LabelFrame(vis_paned, text="Frontier MO Energy Diagram (Click any level)", padding=4)
+        diag_frame = ttk.LabelFrame(vis_paned, text="MO energy diagram (click a level)", padding=4)
         vis_paned.add(diag_frame, weight=1)
         self.diag_canvas = tk.Canvas(diag_frame, bg="#ffffff", highlightthickness=0, cursor="hand2", width=310, height=520)
         self.diag_canvas.pack(fill=tk.BOTH, expand=True)
@@ -666,7 +675,7 @@ class HomoLumoStudioPanel:
 
         ttk.Label(
             body,
-            text="Ready-to-paste prompts embedding all calculation details, basis sets, orbitals, and critical numbers:",
+            text="Prompts with the settings and numbers read from your ORCA output. Check every sentence before you publish it:",
         ).pack(anchor="w", pady=(0, 6))
 
         top_copy = ttk.Frame(body)
@@ -889,6 +898,66 @@ class HomoLumoStudioPanel:
         self._redraw_all()
         self._set_status(f"Loaded {Path(out_path).name} ({len(levels)} MOs).")
 
+    def session_state(self) -> dict:
+        """What to open again after a crash: the paths of the files, the look and the views. The files stay where they are."""
+        place = lambda lv: self.levels.index(lv) if lv is not None and lv in self.levels else None
+        own = []  # cube files and pictures that somebody added to single orbitals
+        for k, lv in enumerate(self.levels):
+            if lv.cube_path or lv.custom_image_path:
+                own.append({"at": k, "index": lv.index, "label": lv.label, "occupation": lv.occupation,
+                            "cube": str(lv.cube_path or ""), "image": str(lv.custom_image_path or "")})
+        return {
+            "format": "orbitals",
+            "output": self.current_out_path,
+            "spin": self.var_spin_chan.get(),
+            "own": own,
+            "boxes": [place(lv) for lv in self.box_orb],
+            "style": dict(self.style.__dict__),
+            "cameras": [dict(self.cam_a.__dict__), dict(self.cam_b.__dict__)],
+        }
+
+    def restore_session(self, state: dict) -> None:
+        known = lambda cls, data: cls(**{k: v for k, v in (data or {}).items() if k in cls.__dataclass_fields__})
+        self.style = known(OrbitalRenderStyle, state.get("style"))
+        cameras = state.get("cameras") or [None, None]
+        self.cam_a, self.cam_b = known(BoxCamera, cameras[0]), known(BoxCamera, cameras[1])
+        self.var_render_engine.set(_ENGINE_KEY_TO_LABEL.get(self.style.render_engine, self.var_render_engine.get()))
+        self.var_iso_txt.set(f"{self.style.isovalue:.3f}")
+        self.var_opacity_pct.set(f"{int(round(self.style.opacity * 100))}")
+        self.var_scheme.set(self.style.color_scheme)
+        self.var_layout.set(_LAYOUT_KEY_TO_LABEL.get(self.style.layout, self.var_layout.get()))
+        self.var_hide_ch.set(self.style.hide_ch)
+        self.var_mol_size.set(next((k for k, v in _MOL_SIZE_MAP.items() if abs(v - self.style.atom_scale) < 1e-6), self.var_mol_size.get()))
+        self.var_spin_chan.set(state.get("spin") or self.var_spin_chan.get())
+        gone = []
+        output = state.get("output") or ""
+        if output and os.path.isfile(output):
+            self.load_orca_output_file(output)
+        elif output:
+            gone.append(output)
+        for own in state.get("own") or []:
+            level = self.levels[own["at"]] if own["at"] < len(self.levels) else None
+            if level is None or level.index != own["index"]:
+                level = OrbitalLevel(index=own["index"], label=own["label"], occupation=own["occupation"])
+                self.levels.append(level)
+            try:
+                if own["cube"] and level.grid is None:
+                    level.grid = parse_turbomole_plt(own["cube"], self.config.rows) if own["cube"].lower().endswith(".plt") else parse_gaussian_cube(own["cube"])
+                    level.cube_path = own["cube"]
+                if own["image"]:
+                    with Image.open(own["image"]) as im:
+                        level.custom_image, level.custom_image_path = im.convert("RGBA"), own["image"]
+            except Exception:
+                gone.append(own["cube"] or own["image"])
+        for k, at in enumerate(state.get("boxes") or []):
+            if at is not None and at < len(self.levels) and not gone:
+                self.box_orb[k] = self.levels[at]
+        self._refresh_orbital_dropdowns()
+        self._refresh_summary_strip()
+        self._redraw_all()
+        if gone:
+            self._set_status(f"{Path(gone[0]).name} was moved or deleted, so it could not be opened again.")
+
     def _load_cube_into_box(self, box_idx: int) -> None:
         path = filedialog.askopenfilename(
             parent=self.parent,
@@ -1076,7 +1145,7 @@ class HomoLumoStudioPanel:
         self._refresh_orbital_dropdowns()
         self._refresh_summary_strip()
         self._redraw_all()
-        self._set_status("Loaded interactive trans-1,3-Butadiene HOMO–LUMO demo.")
+        self._set_status("Example: trans-1,3-butadiene, calculated with GFN2-xTB. Drag to turn it, click a level to see another orbital.")
 
     # ------------------------------------------------------------------
     # Summary & Orbital Selectors
@@ -1330,7 +1399,7 @@ class HomoLumoStudioPanel:
                     self.box_combo_vars[box_idx].set(self._format_combo_label(lv))
                     self.box_energy_vars[box_idx].set(f"{lv.energy_ev:+.3f} eV")
                     self._redraw_all()
-                    self._set_status(f"Loaded {lv.label} ({lv.energy_ev:+.3f} eV) into Box {'A' if box_idx == 0 else 'B'}.")
+                    self._set_status(f"Loaded {lv.label} ({lv.energy_ev:+.3f} eV) into Box {'A' if box_idx == 0 else 'B'}." + (f"  {lv.note}." if lv.note else ""))
                 break
 
     def _on_box_combo_selected(self, box_idx: int) -> None:
@@ -1340,6 +1409,8 @@ class HomoLumoStudioPanel:
             self.box_orb[box_idx] = lv
             self.box_energy_vars[box_idx].set(f"{lv.energy_ev:+.3f} eV")
             self._redraw_all()
+            if lv.note:
+                self._set_status(f"{lv.label}: {lv.note}.")
 
     def _on_box_press(self, ev, box_idx: int, pan: bool = False) -> None:
         cam = self.cam_a if box_idx == 0 else self.cam_b

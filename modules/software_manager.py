@@ -7,6 +7,8 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 import webbrowser
 
+from modules import safe_store
+
 # Get the common app data directory used by AutoChemy
 APP_DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "AutoChemy_User_Data")
 if not os.path.exists(APP_DATA_DIR):
@@ -229,16 +231,14 @@ class SoftwareManager:
         if not os.path.exists(SOFTWARE_PATHS_FILE):
             return []
         try:
-            with open(SOFTWARE_PATHS_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
+            return safe_store.read_json(SOFTWARE_PATHS_FILE, [])
         except Exception:
             return []
 
     @staticmethod
     def save_software(software_list):
         try:
-            with open(SOFTWARE_PATHS_FILE, "w", encoding="utf-8") as f:
-                json.dump(software_list, f, indent=4)
+            safe_store.write_json(SOFTWARE_PATHS_FILE, software_list, indent=4)
         except Exception as e:
             print(f"Failed to save software paths: {e}")
 
@@ -583,6 +583,17 @@ def show_software_not_found_dialog(software_name, parent=None, callback_on_add_p
             open_xtb_installer_dialog(parent, on_installed=_on_done)
             return
         except Exception:
+            pass
+
+    # TURBOMOLE, ORCA and Gaussian have a window that finds them and explains the installation.
+    wanted = (software_name or "").strip().lower()
+    if parent is not None and wanted in ("turbomole", "orca", "gaussian"):
+        try:
+            from modules.qc_programs_dialog import open_programs
+            open_programs(parent, {"turbomole": "TURBOMOLE", "orca": "ORCA", "gaussian": "Gaussian"}[wanted],
+                          on_change=callback_on_add_path)
+            return
+        except ImportError:
             pass
 
     top = tk.Toplevel(parent)

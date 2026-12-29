@@ -61,7 +61,6 @@ class XTBModule(BaseModule):
 
         top = ttk.Frame(self.main_frame)
         top.pack(fill=tk.X, pady=(0, 8))
-        ttk.Label(top, text="xTB (GFN)").pack(side=tk.LEFT)
         ttk.Button(top, text="Cite xTB", command=self._show_citation).pack(side=tk.RIGHT, padx=(4, 0))
         ttk.Button(
             top,
@@ -186,18 +185,14 @@ class XTBModule(BaseModule):
             text="xTB is not installed yet on this computer.",
             bg="#eff6ff", fg="#1e3a8a", font=("Segoe UI", 9, "bold"),
         ).pack(side=tk.LEFT)
-        tk.Button(
-            self._xtb_install_banner,
-            text="Install xTB (1-Click)",
-            command=self._open_xtb_installer,
-            bg="#2563eb", fg="#ffffff", activebackground="#1d4ed8", activeforeground="#ffffff",
-            font=("Segoe UI", 9, "bold"), relief="flat", padx=10, pady=3, cursor="hand2",
+        ttk.Button(
+            self._xtb_install_banner, text="Install xTB", command=self._open_xtb_installer, style="Accent.TButton"
         ).pack(side=tk.RIGHT)
 
         runf = ttk.Frame(right)
         self._xtb_runf = runf
         runf.pack(fill=tk.X, pady=(0, 8))
-        self.btn_run = ttk.Button(runf, text="Run xTB", command=self._start_run)
+        self.btn_run = ttk.Button(runf, text="Run xTB", command=self._start_run, style="Accent.TButton")
         self.btn_run.pack(side=tk.LEFT, padx=(0, 6))
         self.btn_stop = ttk.Button(runf, text="Stop", command=self._stop_run, state=tk.DISABLED)
         self.btn_stop.pack(side=tk.LEFT, padx=(0, 12))

@@ -10,62 +10,25 @@ import json
 import os
 import sys
 import math
+import re
 import traceback
 
 # Add modules to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from modules import app_theme
+from modules import app_shell, app_theme, recovery, responsive, safe_store, ui_level
 from modules.base_module import BaseModule
 from modules.software_manager import SoftwarePathDialog
 
 
-class ModernSwitch(tk.Canvas):
-    def __init__(self, parent, width=44, height=24, bg_off="#cbd5e1", bg_on="#22c55e",
-                 fg="#ffffff", command=None, default_state=False, *args, **kwargs):
-        try:
-            bg_col = ttk.Style().lookup("TFrame", "background")
-            if not bg_col:
-                bg_col = "#f5f5f5"
-        except Exception:
-            bg_col = "#f5f5f5"
-        super().__init__(parent, width=width, height=height, highlightthickness=0, bg=bg_col, *args, **kwargs)
-        self.command = command
-        self.bg_off = bg_off
-        self.bg_on = bg_on
-        self.fg = fg
-        self.is_on = bool(default_state)
-        self.width = width
-        self.height = height
-        self.radius = height // 2
-        self._draw()
-        self.bind("<Button-1>", self.toggle)
+SECRET = re.compile(r"passw|passphrase|otp|secret|token|api_?key", re.I)  # never written to the session file
 
-    def _rounded(self, x1, y1, x2, y2, r):
-        return [
-            x1+r, y1, x1+r, y1, x2-r, y1, x2-r, y1, x2, y1, x2, y1+r, x2, y1+r,
-            x2, y2-r, x2, y2-r, x2, y2, x2-r, y2, x2-r, y2, x1+r, y2, x1+r, y2,
-            x1, y2, x1, y2-r, x1, y2-r, x1, y1+r, x1, y1+r, x1, y1
-        ]
 
-    def _draw(self):
-        self.delete("all")
-        bg = self.bg_on if self.is_on else self.bg_off
-        self.create_polygon(self._rounded(0, 0, self.width, self.height, self.radius), fill=bg, smooth=True, outline="")
-        x = self.width - self.height + 2 if self.is_on else 2
-        self.create_oval(x, 2, x + self.height - 4, self.height - 4, fill=self.fg, outline="")
-
-    def toggle(self, _event=None):
-        self.is_on = not self.is_on
-        self._draw()
-        if self.command:
-            self.command()
-
-    def set_state(self, state: bool):
-        s = bool(state)
-        if self.is_on != s:
-            self.is_on = s
-            self._draw()
+def _as_plain(value):
+    """NumPy numbers and arrays, sets and paths as JSON types."""
+    if hasattr(value, "tolist"):
+        return value.tolist()
+    return sorted(value, key=str) if isinstance(value, (set, frozenset)) else str(value)
 
 
 class PeriodicPlaceholderModule(BaseModule):
@@ -109,8 +72,24 @@ class ORCASoftwareSuite:
     """Main application shell for AutoChemy."""
 
     SESSION_VERSION = 1
-    SESSION_AUTOSAVE_MS = 15000
+    SESSION_AUTOSAVE_MS = 2000  # changes are looked for this often; only a change is written
     SESSION_FILENAME = os.path.join("AutoChemy_User_Data", ".orca_last_session.json")
+    MIN_WINDOW = (760, 480)
+    SIDEBAR_BREAKPOINT = 1180  # narrower windows start with the icon rail
+    # Smallest page each section still works in; below that the page scrolls.
+    PAGE_MINIMUM_DEFAULT = (640, 560)
+    PAGE_MINIMUM = {
+        "Input Creator": (800, 740),
+        "Molecule Editor": (700, 640),
+        "Output Viewer": (800, 700),
+        "PES Plot": (640, 680),
+        "ML": (800, 680),
+        "Orbital Creator": (800, 560),
+        "Periodic": (800, 560),
+        "Publication Studio": (700, 680),
+        "xtb & Conformational Analysis": (700, 800),
+        "Job Manager": (640, 740),
+    }
     MOLECULAR_MODULE_NAMES = (
         "Input Creator",
         "Molecule Editor",
@@ -129,13 +108,11 @@ class ORCASoftwareSuite:
         """Initialize the main application."""
         self.root = root
         root._orca_app = self
-        self.root.title("AutoChemy")
-        sw = max(900, self.root.winfo_screenwidth())
-        sh = max(500, self.root.winfo_screenheight())
-        w = min(1680, max(900, sw - 40))
-        h = min(960, max(500, sh - 80))
+        self.root.title("AutoChemy 2.0")
+        w = min(1680, max(self.MIN_WINDOW[0], self.root.winfo_screenwidth() - 40))
+        h = min(960, max(self.MIN_WINDOW[1], self.root.winfo_screenheight() - 80))
         self.root.geometry(f"{w}x{h}")
-        self.root.minsize(900, 500)
+        self.root.minsize(*self.MIN_WINDOW)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self.theme_mode = "light"
@@ -143,15 +120,15 @@ class ORCASoftwareSuite:
         self.beginner_mode = True
         app_theme.configure_default_fonts(self.root)
         self.style = ttk.Style()
-        self._dark_mode_var = None
         self._beginner_mode_var = None
         self._session_autosave_job = None
         self._is_closing = False
         self._save_session_enabled = True
         self._current_module_name = None
         self._pending_module_sessions = {}
-        self._sidebar_mode = "top"
-        self._last_molecular_module_name = None
+        self._sidebar_choice = None
+        self._window_width = 0
+        self._window_narrow = None
         self._session_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), self.SESSION_FILENAME)
 
         self._configure_style()
@@ -162,6 +139,9 @@ class ORCASoftwareSuite:
         self._create_ui()
         self._install_ssh_integration()
         self._load_modules()
+        self._recovery = recovery.Recovery(os.path.dirname(self._session_file))
+        self._recovery.open()
+        self._saved_text = ""
         startup_module = self._restore_app_session()
 
         if self.modules:
@@ -169,7 +149,10 @@ class ORCASoftwareSuite:
             target_module = startup_module if startup_module in self.modules else first_module
             self._switch_module(target_module)
         self._broadcast_theme()
+        if self._recovery.cut_off and startup_module:
+            self.root.after(1500, self._say_it_is_back)
         self._schedule_session_autosave()
+        self._look_for_programs()
 
     def _configure_style(self):
         p = app_theme.configure_ttk_style(self.style, self.theme_mode)
@@ -177,130 +160,98 @@ class ORCASoftwareSuite:
         self.root.configure(bg=p["bg_root"])
 
     def _create_ui(self):
-        top_bar = ttk.Frame(self.root)
-        top_bar.pack(fill=tk.X, padx=10, pady=(8, 4))
-        top_inner = ttk.Frame(top_bar)
-        top_inner.pack(fill=tk.X, expand=True)
-        self._ssh_btn = ttk.Button(
-            top_inner,
-            text="SSH / Remote",
-            command=self._open_ssh_settings,
+        self.sidebar = app_shell.Sidebar(
+            self.root,
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "modules", "data", "autochemy_logo.png"),
+            self._switch_module,
         )
-        self._ssh_btn.pack(side=tk.LEFT, padx=(0, 6))
-        self._remote_files_btn = ttk.Button(
-            top_inner,
-            text="Remote Files",
-            command=self._open_remote_file_browser,
-        )
-        self._remote_files_btn.pack(side=tk.LEFT, padx=(0, 8))
-        self._ssh_status_var = tk.StringVar(value="Passwordless SSH: Checking...")
-        self._ssh_status_lbl = tk.Label(
-            top_inner,
-            textvariable=self._ssh_status_var,
-            font=(app_theme.DEFAULT_FONT_FAMILY, 9),
-            bg=self._palette.get("bg_root", "#f5f5f5"),
-            fg="#64748b",
-        )
-        self._ssh_status_lbl.pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Frame(top_inner).pack(side=tk.LEFT, expand=True)
-        self._beginner_mode_var = tk.BooleanVar(value=self.beginner_mode)
-        ttk.Label(top_inner, text="Beginner").pack(side=tk.RIGHT, padx=(0, 4))
-        self._beginner_mode_switch = ModernSwitch(
-            top_inner,
-            bg_off="#0b5cab",
-            bg_on="#16a34a",
-            default_state=self.beginner_mode,
-            command=self._on_beginner_mode_toggle,
-        )
-        self._beginner_mode_switch.pack(side=tk.RIGHT, padx=(0, 12))
-        ttk.Label(top_inner, text="Experienced").pack(side=tk.RIGHT, padx=(4, 0))
-        self._dark_mode_var = tk.BooleanVar(value=(self.theme_mode == "dark"))
-        ttk.Label(top_inner, text="Dark").pack(side=tk.RIGHT, padx=(0, 4))
-        self._dark_mode_switch = ModernSwitch(
-            top_inner,
-            bg_off="#cbd5e1",
-            bg_on="#1f2937",
-            default_state=(self.theme_mode == "dark"),
-            command=self._on_dark_mode_toggle,
-        )
-        self._dark_mode_switch.pack(side=tk.RIGHT, padx=(0, 12))
-        ttk.Label(top_inner, text="Light").pack(side=tk.RIGHT, padx=(4, 0))
-        ttk.Separator(self.root, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=8, pady=(0, 4))
+        self.sidebar.pack(side=tk.LEFT, fill=tk.Y)
 
-        main_container = ttk.Frame(self.root)
-        main_container.pack(fill=tk.BOTH, expand=True)
+        workspace = ttk.Frame(self.root)
+        workspace.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self._create_top_bar(workspace)
+        self.page = responsive.PageViewport(workspace)
+        self.page.pack(fill=tk.BOTH, expand=True, padx=(12, 8), pady=(6, 8))
+        self.module_container = self.page.body
 
-        self.sidebar = ttk.Frame(main_container, width=220)
-        self.sidebar.pack(side=tk.LEFT, fill=tk.Y, padx=6, pady=6)
-        self.sidebar.pack_propagate(False)
-
-        # user_name = ""
-        # user_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "AutoChemy_User_Data", "user_name.txt")
-        # if os.path.exists(user_file):
-        #     try:
-        #         with open(user_file, "r") as f:
-        #             user_name = f.read().strip()
-        #     except Exception:
-        #         pass
-        # else:
-        #     from tkinter import simpledialog
-        #     # Only ask if we are actually rendering the main window to avoid breaking automated tests if any
-        #     name = simpledialog.askstring("Welcome to AutoChemy", "Please enter your name (optional):", parent=self.root)
-        #     if name:
-        #         user_name = name.strip()
-        #         try:
-        #             os.makedirs(os.path.dirname(user_file), exist_ok=True)
-        #             with open(user_file, "w") as f:
-        #                 f.write(user_name)
-        #         except Exception:
-        #             pass
-        # self.header_text_base = f"{user_name}'s Auto" if user_name else "Auto"
-        self.header_text_base = "Auto"
-        self._sidebar_logo_cache = None
-        self.sidebar_header = tk.Canvas(self.sidebar, height=118, highlightthickness=0, bd=0)
-        self.sidebar_header.pack(fill=tk.X, pady=(0, 8), padx=4)
-        self.sidebar_header.bind("<Configure>", lambda e: self._draw_sidebar_header())
-
-        self._sidebar_top_frame = ttk.Frame(self.sidebar)
-        self._sidebar_top_frame.pack(fill=tk.X, padx=4)
-
-        self._sidebar_group_frame = ttk.Frame(self.sidebar)
-        self._sidebar_group_header = ttk.Frame(self._sidebar_group_frame)
-        self._sidebar_group_header.pack(fill=tk.X, pady=(8, 4))
-        self._sidebar_back_button = ttk.Button(
-            self._sidebar_group_header,
-            text="Back",
-            command=self._show_top_sidebar,
-            style="Sidebar.TButton",
-            width=10,
-        )
-        self._sidebar_back_button.pack(side=tk.LEFT)
-        self._sidebar_group_title = ttk.Label(self._sidebar_group_header, text="")
-        self._sidebar_group_title.pack(side=tk.LEFT, padx=(8, 0))
-
-        self._sidebar_group_body = ttk.Frame(self._sidebar_group_frame)
-        self._sidebar_group_body.pack(fill=tk.BOTH, expand=True)
-        self._molecular_buttons_frame = ttk.Frame(self._sidebar_group_body)
-        self._molecular_buttons_frame.pack(fill=tk.BOTH, expand=True)
-        self._periodic_placeholder_frame = ttk.Frame(self._sidebar_group_body)
-        ttk.Label(
-            self._periodic_placeholder_frame,
-            text="Structure Generator\n\nOpen a structure to use the embedded ASE GUI.",
-            wraplength=180,
-            justify=tk.CENTER,
-        ).pack(expand=True, fill=tk.BOTH, padx=12, pady=12)
-
-        self.module_container = ttk.Frame(main_container)
-        self.module_container.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=6, pady=6)
-
+        self.root.bind("<Configure>", self._on_window_resize, add="+")
+        responsive.install(self.root)
         self._create_menu_bar()
 
+    def _create_top_bar(self, parent):
+        bar = ttk.Frame(parent)
+        bar._ac_fixed_layout = True  # one line at every size; see _fit_top_bar
+        bar.pack(fill=tk.X, padx=(8, 12), pady=(8, 4))
+        self._top_bar = bar
+        self._menu_button = app_shell.IconButton(
+            bar, "menu", self._toggle_sidebar,
+            lambda: "Show section names" if self.sidebar.compact else "Show icons only")
+        self._menu_button.pack(side=tk.LEFT, padx=(0, 8))
+        self._page_title = ttk.Label(bar, text="AutoChemy", font=(app_theme.DEFAULT_FONT_FAMILY, 14, "bold"))
+        self._page_title.pack(side=tk.LEFT)
+
+        self._theme_button = app_shell.IconButton(
+            bar, "moon", lambda: self._set_theme("light" if self.theme_mode == "dark" else "dark"),
+            lambda: "Light theme" if self.theme_mode == "dark" else "Dark theme")
+        self._theme_button.pack(side=tk.RIGHT, padx=(8, 0))
+        self._beginner_mode_var = tk.BooleanVar(value=self.beginner_mode)
+        modes = ttk.Frame(bar)
+        modes.pack(side=tk.RIGHT, padx=(8, 0))
+        for label, value, hint in (
+            ("Beginner", True, "Only the essential controls"),
+            ("Experienced", False, "Every feature"),
+        ):
+            button = ttk.Radiobutton(modes, text=label, value=value, variable=self._beginner_mode_var,
+                                     style="Tab.Toolbutton", command=self._on_beginner_mode_toggle)
+            button.pack(side=tk.LEFT)
+            app_shell.Tooltip(button, hint)
+        self._remote_files_btn = ttk.Button(bar, text="Remote Files", command=self._open_remote_file_browser)
+        self._remote_files_btn.pack(side=tk.RIGHT, padx=(6, 0))
+        self._programs_btn = ttk.Button(bar, text="Programs", command=self._open_programs)
+        self._programs_btn.pack(side=tk.RIGHT, padx=(6, 0))
+        app_shell.Tooltip(self._programs_btn, "Find, set up or install TURBOMOLE, ORCA and Gaussian")
+        self._ssh_btn = ttk.Button(bar, text="SSH", command=self._open_ssh_settings)
+        self._ssh_btn.pack(side=tk.RIGHT, padx=(6, 0))
+        self._ssh_status_var = tk.StringVar(value="Passwordless SSH: Checking...")
+        self._ssh_status_lbl = tk.Label(bar, textvariable=self._ssh_status_var,
+                                        font=(app_theme.DEFAULT_FONT_FAMILY, 9), bg=self._palette["bg_root"])
+        app_shell.Tooltip(self._ssh_btn, self._ssh_status_var.get)
+        bar.bind("<Configure>", self._fit_top_bar, add="+")
+
+    def _fit_top_bar(self, _event=None):
+        """The SSH status is also the SSH button's tooltip, so it gives way first."""
+        shown = bool(self._ssh_status_lbl.winfo_manager())
+        needed = sum(w.winfo_reqwidth() + 16 for w in self._top_bar.pack_slaves() if w is not self._ssh_status_lbl)
+        fits = self._top_bar.winfo_width() >= needed + self._ssh_status_lbl.winfo_reqwidth() + 16
+        if fits and not shown:
+            self._ssh_status_lbl.pack(side=tk.RIGHT, padx=(8, 2))
+        elif shown and not fits:
+            self._ssh_status_lbl.pack_forget()
+
+    def _on_window_resize(self, event):
+        if event.widget is self.root and event.width != self._window_width:
+            self._window_width = event.width
+            self._apply_sidebar_width()
+
+    def _apply_sidebar_width(self):
+        narrow = self._window_width < self.SIDEBAR_BREAKPOINT
+        if narrow != self._window_narrow:
+            # A manual choice holds until the window crosses the breakpoint.
+            self._window_narrow = narrow
+            self._sidebar_choice = None
+        self.sidebar.set_compact(narrow if self._sidebar_choice is None else self._sidebar_choice)
+
+    def _toggle_sidebar(self):
+        self._sidebar_choice = not self.sidebar.compact
+        self.sidebar.set_compact(self._sidebar_choice)
+
     def _create_menu_bar(self):
-        menubar = tk.Menu(self.root)
+        menubar = self._menubar = tk.Menu(self.root, relief="flat", borderwidth=0)
         self.root.config(menu=menubar)
 
         self._file_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="File", menu=self._file_menu)
+        self._file_menu.add_command(label="Earlier Versions...", command=self._open_earlier)
         self._file_menu.add_command(label="Forget Last Session", command=self._forget_last_session)
         self._file_menu.add_separator()
         self._file_menu.add_command(label="Exit", command=self._on_close)
@@ -314,6 +265,7 @@ class ORCASoftwareSuite:
 
         self._paths_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="Paths", menu=self._paths_menu)
+        self._paths_menu.add_command(label="TURBOMOLE, ORCA and Gaussian...", command=self._open_programs)
         self._paths_menu.add_command(label="Manage Software Paths...", command=self._manage_paths)
         self._paths_menu.add_command(label="Passwordless SSH & Remote Files...", command=self._open_ssh_settings)
 
@@ -324,148 +276,40 @@ class ORCASoftwareSuite:
         self._style_all_menus()
 
     def _style_all_menus(self):
-        menus = [self._file_menu, self._view_menu, self._modules_menu, self._paths_menu, self._help_menu]
-        p = self._palette
-        if self.theme_mode == "dark":
-            for m in menus:
-                app_theme.style_menubar_dark(m, p)
-        else:
-            for m in menus:
-                try:
-                    m.configure(
-                        bg="#f5f5f5",
-                        fg="#1a1a1a",
-                        activebackground="#0b5cab",
-                        activeforeground="#ffffff",
-                    )
-                except tk.TclError:
-                    pass
-
-    def _clear_frame_children(self, frame):
-        for child in frame.winfo_children():
-            child.destroy()
-
-    def _set_sidebar_mode(self, mode: str):
-        mode = mode if mode in {"top", "molecular", "periodic"} else "top"
-        self._sidebar_mode = mode
-
-        if mode == "top":
-            self._sidebar_group_frame.pack_forget()
-            return
-
-        self._sidebar_group_title.config(text="Molecular" if mode == "molecular" else "Periodic")
-        self._sidebar_group_frame.pack(fill=tk.BOTH, expand=True, padx=4, pady=(6, 0))
-
-        if mode == "molecular":
-            self._periodic_placeholder_frame.pack_forget()
-            if not self._molecular_buttons_frame.winfo_ismapped():
-                self._molecular_buttons_frame.pack(fill=tk.BOTH, expand=True)
-        elif mode == "periodic":
-            self._molecular_buttons_frame.pack_forget()
-            if not self._periodic_placeholder_frame.winfo_ismapped():
-                self._periodic_placeholder_frame.pack(fill=tk.BOTH, expand=True)
-
-    def _show_top_sidebar(self):
-        self._set_sidebar_mode("top")
-
-    def _show_molecular_sidebar(self):
-        self._set_sidebar_mode("molecular")
-        if self._last_molecular_module_name in self.modules:
-            if self._current_module_name != self._last_molecular_module_name:
-                self._switch_module(self._last_molecular_module_name)
-            return
-        if self._current_module_name not in self.MOLECULAR_MODULE_NAMES:
-            for module_name in self.MOLECULAR_MODULE_NAMES:
-                if module_name in self.modules:
-                    self._switch_module(module_name)
-                    return
-
-    def _show_periodic_sidebar(self):
-        self._set_sidebar_mode("periodic")
-        if "Periodic" in self.modules and self._current_module_name != "Periodic":
-            self._switch_module("Periodic")
+        for menu in (self._menubar, self._file_menu, self._view_menu, self._modules_menu,
+                     self._paths_menu, self._help_menu):
+            app_theme.style_menu(menu, self._palette)
 
     def _show_job_manager_sidebar(self):
-        self._set_sidebar_mode("top")
-        if "Job Manager" in self.modules and self._current_module_name != "Job Manager":
+        if self._current_module_name != "Job Manager":
             self._switch_module("Job Manager")
 
-    def _build_sidebar_navigation(self):
-        self._clear_frame_children(self._sidebar_top_frame)
-        self._clear_frame_children(self._molecular_buttons_frame)
-
-        molecular_btn = ttk.Button(
-            self._sidebar_top_frame,
-            text="Molecular",
-            command=self._show_molecular_sidebar,
-            style="Sidebar.TButton",
-        )
-        molecular_btn.pack(fill=tk.X, pady=(0, 3))
-
-        periodic_btn = ttk.Button(
-            self._sidebar_top_frame,
-            text="Periodic",
-            command=self._show_periodic_sidebar,
-            style="Sidebar.TButton",
-        )
-        periodic_btn.pack(fill=tk.X, pady=3)
-
-        job_manager_btn = ttk.Button(
-            self._sidebar_top_frame,
-            text="Job Manager",
-            command=self._show_job_manager_sidebar,
-            style="Sidebar.TButton",
-        )
-        job_manager_btn.pack(fill=tk.X, pady=3)
-
-        about_btn = ttk.Button(
-            self._sidebar_top_frame,
-            text="About us",
-            command=lambda: self._switch_module("About us"),
-            style="Sidebar.TButton",
-        )
-        about_btn.pack(fill=tk.X, pady=(3, 0))
-
-        for module_name in self.MOLECULAR_MODULE_NAMES:
-            module = self.modules.get(module_name)
-            if not module:
-                continue
-            btn = ttk.Button(
-                self._molecular_buttons_frame,
-                text=module_name,
-                command=lambda name=module_name: self._switch_module(name),
-                style="Sidebar.TButton",
-            )
-            btn.pack(fill=tk.X, pady=3)
-
-    def _on_dark_mode_toggle(self):
-        if hasattr(self, "_dark_mode_switch"):
-            self._dark_mode_var.set(bool(self._dark_mode_switch.is_on))
-        self._set_theme("dark" if self._dark_mode_var.get() else "light")
-
     def _on_beginner_mode_toggle(self):
-        if hasattr(self, "_beginner_mode_switch"):
-            self._beginner_mode_var.set(bool(self._beginner_mode_switch.is_on))
         self.beginner_mode = bool(self._beginner_mode_var.get())
         self._broadcast_theme()
-
-
-
-    def _sync_dark_mode_toggle(self):
-        if self._dark_mode_var is not None:
-            self._dark_mode_var.set(self.theme_mode == "dark")
-        if hasattr(self, "_dark_mode_switch"):
-            self._dark_mode_switch.set_state(self.theme_mode == "dark")
 
     def _set_theme(self, mode: str):
         self.theme_mode = mode if mode in app_theme.PALETTES else "light"
         self._configure_style()
         self._style_all_menus()
-        self._sync_dark_mode_toggle()
         self._broadcast_theme()
 
     def _manage_paths(self):
         SoftwarePathDialog(self.root)
+
+    def _open_programs(self, key=""):
+        from modules.qc_programs_dialog import open_programs
+        open_programs(self.root, key, on_change=self._programs_changed)
+
+    def _look_for_programs(self):
+        """Search once after the start, in the background."""
+        from modules.qc_programs_dialog import look_in_background
+        look_in_background(self.root, done=self._programs_changed)
+
+    def _programs_changed(self):
+        creator = self.modules.get("Input Creator")
+        if hasattr(creator, "_update_local_orca_status"):
+            creator._update_local_orca_status()
 
     def _install_ssh_integration(self):
         try:
@@ -572,10 +416,19 @@ class ORCASoftwareSuite:
             from tkinter import messagebox
             messagebox.showerror("Remote Files", f"Could not open remote file browser:\n{exc}", parent=self.root)
 
+    def _recolor_shell(self):
+        p = self._palette
+        self.sidebar.recolor(p)
+        self.page.set_bg(p["bg_main"])
+        self._menu_button.set(palette=p)
+        self._theme_button.set(icon="sun" if self.theme_mode == "dark" else "moon", palette=p)
+
     def _broadcast_theme(self):
         ctx = app_theme.build_context(self.theme_mode, self.editor_font_pt)
         ctx["beginner_mode"] = self.beginner_mode
-        self._draw_sidebar_header()
+        self._recolor_shell()
+        app_theme.recolor_classic_borders(self.root, self._palette)
+        ui_level.set_beginner(self.root, self.beginner_mode)
         self._refresh_ssh_topbar()
         for mod in self.modules.values():
             fn = getattr(mod, "apply_app_theme", None)
@@ -584,76 +437,6 @@ class ORCASoftwareSuite:
                     fn(ctx)
                 except Exception:
                     pass
-
-    def _draw_sidebar_header(self):
-        try:
-            self.sidebar_header.delete("all")
-            bg_col = self._palette.get("bg_sidebar", self._palette["bg_sidebar_header"])
-            self.sidebar_header.configure(bg=bg_col)
-            w = max(208, self.sidebar_header.winfo_width())
-
-            logo_path = os.path.join(
-                os.path.dirname(os.path.abspath(__file__)),
-                "modules",
-                "data",
-                "autochemy_logo.png",
-            )
-            if os.path.isfile(logo_path):
-                target_w = max(140, min(208, w - 6))
-                cached = getattr(self, "_sidebar_logo_cache", None)
-                photo = None
-                if cached and cached[0] == target_w:
-                    photo = cached[1]
-                else:
-                    try:
-                        from PIL import Image, ImageTk
-                        im = Image.open(logo_path).convert("RGBA")
-                        iw, ih = im.size
-                        target_h = max(48, int(round(ih * (target_w / float(iw)))))
-                        resample = Image.Resampling.LANCZOS if hasattr(Image, "Resampling") else Image.LANCZOS
-                        im = im.resize((target_w, target_h), resample)
-                        photo = ImageTk.PhotoImage(im, master=self.sidebar_header)
-                        self._sidebar_logo_cache = (target_w, photo, target_h)
-                    except Exception:
-                        try:
-                            raw = tk.PhotoImage(file=logo_path, master=self.sidebar_header)
-                            sub = max(1, raw.width() // target_w)
-                            photo = raw.subsample(sub, sub) if sub > 1 else raw
-                            self._sidebar_logo_cache = (target_w, photo, photo.height())
-                        except Exception:
-                            photo = None
-
-                if photo is not None:
-                    h = photo.height() + 4
-                    if int(self.sidebar_header.cget("height")) != h:
-                        self.sidebar_header.configure(height=h)
-                    self._sidebar_logo_img = photo
-                    self.sidebar_header.create_image(w / 2.0, h / 2.0, image=photo, anchor="center")
-                    return
-
-            # Text fallback if logo asset could not be loaded
-            if int(self.sidebar_header.cget("height")) != 40:
-                self.sidebar_header.configure(height=40)
-            self.sidebar_header.configure(bg=self._palette["bg_sidebar_header"])
-            fg_col = self._palette.get("fg_sidebar_header", "#1a1c23")
-            ui_font = app_theme.DEFAULT_FONT_FAMILY
-            title_font = (ui_font, 14, "bold")
-            base_id = self.sidebar_header.create_text(
-                0, 20, text=getattr(self, "header_text_base", "Auto"), font=title_font, fill=fg_col, anchor="w"
-            )
-            x_offset = self.sidebar_header.bbox(base_id)[2]
-            colors = ["#ef4444", "#f97316", "#eab308", "#22c55e", "#0b5cab"]
-            chars = ["C", "h", "e", "m", "y"]
-            ids = [base_id]
-            for ch, col in zip(chars, colors):
-                tid = self.sidebar_header.create_text(x_offset, 20, text=ch, font=title_font, fill=col, anchor="w")
-                x_offset = self.sidebar_header.bbox(tid)[2]
-                ids.append(tid)
-            shift = max(0.0, (w - x_offset) / 2.0)
-            for tid in ids:
-                self.sidebar_header.move(tid, shift, 0)
-        except Exception:
-            pass
 
     def _load_modules(self):
         module_classes = []
@@ -784,7 +567,7 @@ class ORCASoftwareSuite:
             self._modules_menu.add_command(
                 label="Excited State", command=lambda: self._switch_module("Excited State")
             )
-        self._build_sidebar_navigation()
+        self.sidebar.build(self.modules)
         self._skipped_modules = list(skipped_modules)
 
     def show_startup_warnings(self):
@@ -830,14 +613,6 @@ class ORCASoftwareSuite:
 
         new_module = self.modules[module_name]
 
-        if module_name == "Periodic":
-            self._set_sidebar_mode("periodic")
-        elif module_name in self.MOLECULAR_MODULE_NAMES:
-            self._last_molecular_module_name = module_name
-            self._set_sidebar_mode("molecular")
-        else:
-            self._set_sidebar_mode("top")
-        
         # Show loading cursor to prevent "freeze" feeling
         self.root.config(cursor="watch")
         self.root.update_idletasks()
@@ -853,7 +628,10 @@ class ORCASoftwareSuite:
             
         self.current_module = new_module
         self._current_module_name = module_name
-        self.root.title(f"AutoChemy — {module_name}")
+        self.sidebar.select(module_name)
+        self._page_title.configure(text=app_shell.DISPLAY_NAMES.get(module_name, module_name))
+        self.page.set_minimum(*self.PAGE_MINIMUM.get(module_name, self.PAGE_MINIMUM_DEFAULT))
+        self.root.title(f"AutoChemy 2.0 — {module_name}")
         
         self.root.config(cursor="")
         
@@ -881,8 +659,6 @@ class ORCASoftwareSuite:
             self.beginner_mode = beginner_mode
             if self._beginner_mode_var is not None:
                 self._beginner_mode_var.set(beginner_mode)
-            if hasattr(self, "_beginner_mode_switch"):
-                self._beginner_mode_switch.set_state(beginner_mode)
 
         self._set_theme(app_state.get("theme_mode", self.theme_mode))
 
@@ -926,8 +702,11 @@ class ORCASoftwareSuite:
         self._session_autosave_job = None
         if self._is_closing:
             return
-        self._save_session_file()
-        self._schedule_session_autosave()
+        try:
+            self._save_session_file()
+        finally:
+            # One failure must never end the saving
+            self._schedule_session_autosave()
 
     def _on_close(self):
         if self._is_closing:
@@ -939,7 +718,11 @@ class ORCASoftwareSuite:
             except tk.TclError:
                 pass
             self._session_autosave_job = None
-        self._save_session_file()
+        try:
+            self._save_session_file()
+        except Exception:
+            traceback.print_exc()
+        self._recovery.close()
         job_manager = self.modules.get("Job Manager") if hasattr(self, "modules") else None
         pool = getattr(job_manager, "pool", None)
         if pool is not None:
@@ -962,12 +745,8 @@ class ORCASoftwareSuite:
     def _forget_last_session(self):
         self._save_session_enabled = False
         self._pending_module_sessions = {}
-        try:
-            if os.path.isfile(self._session_file):
-                os.remove(self._session_file)
-        except OSError:
-            pass
-
+        safe_store.remove(self._session_file)
+        self._recovery.forget()
 
     def _load_session_file(self):
         # Cleanup old root level session file if it exists
@@ -978,16 +757,12 @@ class ORCASoftwareSuite:
             except OSError:
                 pass
 
-        if not os.path.isfile(self._session_file):
-
-            return {}
-        try:
-            with open(self._session_file, "r", encoding="utf-8") as handle:
-                data = json.load(handle)
-        except (OSError, json.JSONDecodeError):
-            return {}
+        data = safe_store.read_json(self._session_file, {})
         if not isinstance(data, dict) or data.get("version") != self.SESSION_VERSION:
             return {}
+        # What was open at the start stays available, whatever happens to it in this session
+        if self._recovery.owner:
+            self._recovery.keep(data, now=True)
         return data
 
     def _save_session_file(self):
@@ -996,21 +771,103 @@ class ORCASoftwareSuite:
         payload = self._build_session_payload()
         if not payload:
             return
-        tmp_path = f"{self._session_file}.tmp"
-        try:
-            with open(tmp_path, "w", encoding="utf-8") as handle:
-                json.dump(payload, handle, indent=2, ensure_ascii=False)
-            os.replace(tmp_path, self._session_file)
-        except OSError:
+        # A value that JSON does not know must not stop everything else from being saved
+        for name in list(payload["modules"]):
             try:
-                if os.path.isfile(tmp_path):
-                    os.remove(tmp_path)
-            except OSError:
-                pass
+                json.dumps(payload["modules"][name])
+            except (TypeError, ValueError):
+                payload["modules"][name] = json.loads(json.dumps(payload["modules"][name], default=_as_plain, skipkeys=True))
+        text = json.dumps(payload["modules"], sort_keys=True) + json.dumps(payload["app"], sort_keys=True)
+        if text == self._saved_text:
+            return
+        try:
+            # With two windows open, only the first one owns the session file. The other one is under Earlier Versions.
+            if self._recovery.owner:
+                safe_store.write_json(self._session_file, payload)
+                self._recovery.keep(payload)
+            else:
+                safe_store.write_json(self._recovery.own, payload, indent=None, backup=False)
+        except OSError as exc:
+            self._cannot_save(exc)
+            return
+        self._saved_text = text
+        self._save_problem_shown = False
+
+    _save_problem_shown = False
+
+    def _cannot_save(self, exc):
+        """Say once that saving does not work, for example because the disk is full."""
+        if self._save_problem_shown or self._is_closing:
+            return
+        self._save_problem_shown = True
+        from tkinter import messagebox
+        self.root.after_idle(lambda: messagebox.showwarning(
+            "Your work is not being saved",
+            f"AutoChemy could not save what you have open:\n{exc}\n\nFree some space on the disk, or save your work "
+            "somewhere else. AutoChemy keeps trying."))
+
+    def _say_it_is_back(self):
+        """One quiet line after a crash or an empty battery. It goes away by itself."""
+        note = ttk.Frame(self.root, padding=10, relief="solid", borderwidth=1)
+        ttk.Label(note, text="AutoChemy was closed unexpectedly. Your work is back as it was last saved.").pack(side=tk.LEFT)
+        ttk.Button(note, text="Earlier versions", command=lambda: (note.destroy(), self._open_earlier())).pack(side=tk.LEFT, padx=(12, 4))
+        ttk.Button(note, text="Close", command=note.destroy).pack(side=tk.LEFT)
+        note.place(relx=1.0, rely=1.0, x=-16, y=-16, anchor="se")
+        self.root.after(15000, lambda: note.winfo_exists() and note.destroy())
+
+    def _open_earlier(self):
+        """Earlier versions of everything that was open, newest first."""
+        win = tk.Toplevel(self.root)
+        win.title("Earlier versions")
+        win.transient(self.root)
+        win.geometry("640x420")
+        box = ttk.Frame(win, padding=12)
+        box.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(box, wraplength=600, justify=tk.LEFT, text=(
+            "AutoChemy saves your open work every two seconds and keeps an earlier version every ten minutes. "
+            "Choose one to bring it back. What is open now is kept as an earlier version first.")).pack(anchor="w", pady=(0, 8))
+        listing = ttk.Treeview(box, columns=("what",), show="tree headings", selectmode="browse")
+        listing.heading("#0", text="Saved")
+        listing.heading("what", text="Contains")
+        listing.column("#0", width=170, stretch=False)
+        listing.column("what", width=430)
+        listing.pack(fill=tk.BOTH, expand=True)
+        for path in self._recovery.list():
+            data = safe_store.read_json(path)
+            if isinstance(data, dict):
+                stamp = os.path.basename(path)[:-5]
+                listing.insert("", tk.END, iid=path, text=stamp[:10] + " " + stamp[11:].replace(".", ":"), values=(recovery.describe(data),))
+
+        def bring_back():
+            chosen = listing.selection()
+            data = safe_store.read_json(chosen[0]) if chosen else None
+            if isinstance(data, dict):
+                win.destroy()
+                self._bring_back(data)
+
+        row = ttk.Frame(box)
+        row.pack(fill=tk.X, pady=(10, 0))
+        ttk.Button(row, text="Bring back", command=bring_back).pack(side=tk.RIGHT)
+        ttk.Button(row, text="Cancel", command=win.destroy).pack(side=tk.RIGHT, padx=(0, 8))
+        listing.bind("<Double-1>", lambda _e: bring_back())
+
+    def _bring_back(self, data):
+        self._recovery.keep(self._build_session_payload(), now=True)
+        self._pending_module_sessions = dict(data.get("modules") or {})
+        self._save_session_enabled = True
+        if self.current_module is not None:
+            self._apply_pending_module_session(self._current_module_name, self.current_module)
+        wanted = (data.get("app") or {}).get("current_module")
+        if wanted in self.modules:
+            self._switch_module(wanted)
 
     def _build_session_payload(self):
         modules_state = {}
         for module_name, module in self.modules.items():
+            # A tool that was not opened yet in this session still has its work waiting. It must not be replaced by an empty one.
+            if module_name in self._pending_module_sessions:
+                modules_state[module_name] = self._pending_module_sessions[module_name]
+                continue
             try:
                 state = self._capture_module_session(module)
             except Exception:
@@ -1081,6 +938,8 @@ class ORCASoftwareSuite:
         raw_attrs = {}
 
         for name, value in vars(module).items():
+            if SECRET.search(name):
+                continue
             if isinstance(value, tk.Variable):
                 try:
                     variables[name] = value.get()
@@ -1303,7 +1162,7 @@ Modules:
 - xtb & Conformational Analysis: Combined workspace for xTB tools plus conformational sampling (GOAT/CREST)
 - About us: CCL IIT Roorkee — credits and group website
 
-Use the Dark mode switch (top-right) or View menu for theme; editor font: Ctrl+/Ctrl-.
+Use the sun/moon button (top-right) or View menu for theme; editor font: Ctrl+/Ctrl-.
 
 Version: 1.0.0
 """

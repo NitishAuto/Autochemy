@@ -84,7 +84,10 @@ class ORCAParser:
         try:
             with open(self.filepath, 'r', encoding='utf-8', errors='ignore') as f:
                 self.content = f.read()
-                self.lines = self.content.split('\n')
+            # A job that still runs, or a copy that broke off, can end in the middle of a number.
+            if not self.content.endswith('\n') and not self.get_normal_termination():
+                self.content = self.content[:self.content.rfind('\n') + 1]
+            self.lines = self.content.split('\n')
         except Exception as e:
             raise IOError(f"Error reading file: {e}")
 
@@ -423,7 +426,8 @@ class ORCAParser:
                     elif frame or line.strip():
                         break
                     j += 1
-                if frame:
+                # A block that runs to the end of an unfinished file has lost atoms.
+                if frame and (j < n - 1 or self.get_normal_termination()):
                     frames.append(frame)
                 i = j
             else:
@@ -435,6 +439,8 @@ class ORCAParser:
         frames = self.get_trajectory()
         if frames:
             return frames[-1]
+        if "CARTESIAN COORDINATES (ANGSTROEM)" in self.content:
+            return []
 
         geometry = []
         in_geometry = False

@@ -1,5 +1,5 @@
 // Orthographic C++17 CPU renderer for smooth 3D molecular orbital isosurfaces
-// (Surface Nets + Taubin non-shrinking smoothing + CYLview Pearl ball-and-stick).
+// (Surface Nets + Taubin non-shrinking smoothing + pearl ball-and-stick).
 // Compile on macOS arm64:
 //   clang++ -O3 -std=c++17 -fPIC -shared orbital_surface_engine.cpp -o orbital_surface_engine_darwin_arm64.dylib
 
@@ -67,7 +67,7 @@ static inline Vec3 clamp_rgb(Vec3 c) {
     };
 }
 
-// Soft key, cool bounce, rim darken & specular highlight matching CYLview Pearl style
+// Soft key, cool bounce, rim darken & specular highlight for the pearl style
 static Vec3 shade_molecule(Vec3 base_col, Vec3 n) {
     Vec3 key_dir = Vec3{-0.40f, 0.54f, 0.74f}.unit();
     Vec3 fill_dir = Vec3{0.72f, -0.32f, 0.52f}.unit();

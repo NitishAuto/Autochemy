@@ -167,7 +167,7 @@ class AboutUsModule(BaseModule):
             },
             {
                 "title": "Share",
-                "body": "AutoChemy is free and open-source. We would be thrilled to see it used in workshops to teach computational chemistry, or to help researchers save valuable time. Please share it with others so they can benefit from it too!",
+                "body": "AutoChemy is free for academic and non-profit use, and its source code is public. We would be thrilled to see it used in workshops to teach computational chemistry, or to help researchers save valuable time. Please share it with others so they can benefit from it too!",
             },
             {
                 "title": "Join Us",

@@ -11,6 +11,9 @@ import tkinter.font as tkfont
 from tkinter import ttk
 from typing import Any, Dict, Tuple
 
+from modules import modern_style
+from modules.modern_style import mix
+
 DEFAULT_FONT_FAMILY = "Noto Sans"
 DEFAULT_MONO_FAMILY = "DejaVu Sans Mono"
 DEFAULT_FONT_SIZE = 10
@@ -99,61 +102,63 @@ _MONO_REMAP_FAMILIES = {
 
 PALETTES: Dict[str, Dict[str, str]] = {
     "dark": {
-        "bg_root": "#12141a",
-        "bg_sidebar": "#0e1015",
-        "bg_sidebar_header": "#1c2230",
-        "fg_sidebar_header": "#e8edf5",
-        "bg_main": "#161b22",
-        "fg": "#e8edf5",
-        "fg_muted": "#9da7b8",
-        "accent": "#58a6ff",
-        "entry_bg": "#21262d",
+        "bg_root": "#0f1319",
+        "bg_sidebar": "#0b0e13",
+        "bg_sidebar_header": "#171d26",
+        "fg_sidebar_header": "#e6ebf2",
+        "bg_main": "#141922",
+        "fg": "#e6ebf2",
+        "fg_muted": "#97a3b6",
+        "accent": "#5b9dff",
+        "on_accent": "#08111f",
+        "entry_bg": "#1b222d",
         "entry_fg": "#f0f3f8",
-        "entry_insert": "#58a6ff",
+        "entry_insert": "#5b9dff",
         "editor_bg": "#0d1117",
         "editor_fg": "#e6edf3",
         "editor_insert": "#79c0ff",
         "editor_select_bg": "#264f78",
         "editor_select_fg": "#ffffff",
-        "border": "#30363d",
-        "tree_bg": "#161b22",
-        "tree_fg": "#e8edf5",
-        "tree_sel_bg": "#1f6feb",
+        "border": "#2c3543",
+        "tree_bg": "#181e28",
+        "tree_fg": "#e6ebf2",
+        "tree_sel_bg": "#24497f",
         "tree_sel_fg": "#ffffff",
-        "tab_selected": "#21262d",
-        "tab_unselected": "#161b22",
-        "button_bg": "#21262d",
-        "button_fg": "#e8edf5",
-        "trough": "#21262d",
+        "tab_selected": "#1e2632",
+        "tab_unselected": "#141922",
+        "button_bg": "#1e2632",
+        "button_fg": "#e6ebf2",
+        "trough": "#1b222d",
         "panel_embed": "#1a1f28",
     },
     "light": {
-        "bg_root": "#eef1f6",
-        "bg_sidebar": "#e2e7f0",
-        "bg_sidebar_header": "#d8dee9",
-        "fg_sidebar_header": "#1a1c23",
-        "bg_main": "#f7f9fc",
-        "fg": "#14161c",
-        "fg_muted": "#4a5568",
-        "accent": "#0b5cab",
+        "bg_root": "#f6f8fb",
+        "bg_sidebar": "#ffffff",
+        "bg_sidebar_header": "#eef2f8",
+        "fg_sidebar_header": "#0f172a",
+        "bg_main": "#f6f8fb",
+        "fg": "#0f172a",
+        "fg_muted": "#56637a",
+        "accent": "#2563eb",
+        "on_accent": "#ffffff",
         "entry_bg": "#ffffff",
-        "entry_fg": "#0d1117",
-        "entry_insert": "#0969da",
-        "editor_bg": "#eef2f7",
-        "editor_fg": "#070b12",
-        "editor_insert": "#0969da",
-        "editor_select_bg": "#b6d7ff",
-        "editor_select_fg": "#0d1117",
-        "border": "#c5cdd8",
+        "entry_fg": "#0f172a",
+        "entry_insert": "#2563eb",
+        "editor_bg": "#ffffff",
+        "editor_fg": "#0f172a",
+        "editor_insert": "#2563eb",
+        "editor_select_bg": "#bfdbfe",
+        "editor_select_fg": "#0f172a",
+        "border": "#d5dce7",
         "tree_bg": "#ffffff",
-        "tree_fg": "#0d1117",
-        "tree_sel_bg": "#0b5cab",
-        "tree_sel_fg": "#ffffff",
+        "tree_fg": "#0f172a",
+        "tree_sel_bg": "#dbe8ff",
+        "tree_sel_fg": "#12306b",
         "tab_selected": "#ffffff",
-        "tab_unselected": "#e8ecf2",
-        "button_bg": "#e8ecf2",
-        "button_fg": "#14161c",
-        "trough": "#dde3ec",
+        "tab_unselected": "#eef2f8",
+        "button_bg": "#ffffff",
+        "button_fg": "#1b2537",
+        "trough": "#e6ebf3",
         "panel_embed": "#2b2b2b",
     },
 }
@@ -531,78 +536,133 @@ def configure_ttk_style(style: ttk.Style, mode: str) -> Dict[str, str]:
         style.theme_use("clam")
     except tk.TclError:
         pass
+    rounded = modern_style.apply(style, p)
 
     bg = p["bg_main"]
     fg = p["fg"]
+    muted = p["fg_muted"]
+    line = p["border"]
     ui_font = _DETECTED_UI_FONT or DEFAULT_FONT_FAMILY
     base_pt = 10 if sys.platform.startswith("linux") else DEFAULT_FONT_SIZE
-    style.configure(".", background=bg, foreground=fg, fieldbackground=p["entry_bg"], font=(ui_font, base_pt))
+    # The rounded images are transparent at the corners, so the widget behind them has
+    # to stay in the page colour in every state.
+    button_bg = bg if rounded else p["button_bg"]
+    flat = {"bordercolor": bg, "lightcolor": bg, "darkcolor": bg}
+
+    style.configure(".", background=bg, foreground=fg, fieldbackground=p["entry_bg"],
+                    troughcolor=p["trough"], font=(ui_font, base_pt),
+                    selectbackground=p["editor_select_bg"], selectforeground=p["editor_select_fg"],
+                    insertcolor=p["entry_insert"], bordercolor=line, lightcolor=bg, darkcolor=bg,
+                    focuscolor=p["accent"])
+    style.map(".", foreground=[("disabled", muted)])
     style.configure("TFrame", background=bg)
     style.configure("TPanedwindow", background=bg)
+    style.configure("Sash", sashthickness=8, gripcount=0, **flat)
+    style.configure("TSeparator", background=line)
     style.configure("TLabel", background=bg, foreground=fg, font=(ui_font, base_pt))
-    style.configure("TButton", background=p["button_bg"], foreground=p["button_fg"], padding=(10, 6), font=(ui_font, base_pt))
-    style.map(
-        "TButton",
-        background=[("active", p["border"]), ("pressed", p["border"])],
-        foreground=[("disabled", p["fg_muted"])],
-    )
-    style.configure("TCheckbutton", background=bg, foreground=fg)
-    style.configure("TRadiobutton", background=bg, foreground=fg)
-    style.configure("TEntry", fieldbackground=p["entry_bg"], foreground=p["entry_fg"], insertcolor=p["entry_insert"], padding=4)
-    style.configure("TCombobox", fieldbackground=p["entry_bg"], foreground=p["entry_fg"], padding=4)
-    style.map("TCombobox",
-        fieldbackground=[("readonly", p["entry_bg"])],
-        foreground=[("readonly", p["entry_fg"]), ("!disabled", p["entry_fg"])],
-        selectbackground=[("readonly", p["entry_bg"]), ("focus", p["tree_sel_bg"])],
-        selectforeground=[("readonly", p["entry_fg"]), ("focus", p["tree_sel_fg"])]
-    )
-    style.configure("Horizontal.TScale", background=bg, troughcolor=p["trough"])
-    style.configure("Vertical.TScale", background=bg, troughcolor=p["trough"])
-    style.configure("Horizontal.TScrollbar", background=p["button_bg"], troughcolor=p["trough"], arrowcolor=fg)
-    style.configure("Vertical.TScrollbar", background=p["button_bg"], troughcolor=p["trough"], arrowcolor=fg)
+    style.map("TLabel", background=[("disabled", bg)], foreground=[("disabled", muted)])
 
-    style.configure("TNotebook", background=bg, borderwidth=0)
-    style.configure(
-        "TNotebook.Tab",
-        background=p["tab_unselected"],
-        foreground=fg,
-        padding=[14, 8],
-    )
-    style.map(
-        "TNotebook.Tab",
-        background=[("selected", p["tab_selected"])],
-        foreground=[("selected", fg)],
-        expand=[("selected", [1, 1, 1, 0])],
-    )
+    for name in ("TButton", "TMenubutton"):
+        style.configure(name, background=button_bg, foreground=p["button_fg"], padding=(10, 5),
+                        width="", anchor="center", font=(ui_font, base_pt),
+                        **({"borderwidth": 0} if rounded else {}))
+        style.map(name, background=[("active", button_bg if rounded else line)],
+                  foreground=[("disabled", mix(bg, muted, 0.65))])
+    style.configure("TMenubutton", padding=(10, 5, 2, 5))
+    style.configure("Accent.TButton", background=bg if rounded else p["accent"],
+                    foreground=p["on_accent"], padding=(14, 6), font=(ui_font, base_pt, "bold"))
+    style.map("Accent.TButton", background=[("active", bg if rounded else p["accent"])],
+              foreground=[("disabled", muted)])
+    for name in ("Toolbutton", "Tab.Toolbutton"):
+        style.configure(name, background=bg, foreground=muted, padding=(8, 5), anchor="center",
+                        font=(ui_font, base_pt), borderwidth=0)
+        style.map(name, background=[("active", bg)],
+                  foreground=[("selected", p["accent"]), ("disabled", mix(bg, muted, 0.5)), ("active", fg)])
+    style.configure("Tab.Toolbutton", padding=(11, 5))
 
-    style.configure("TLabelframe", background=bg, foreground=fg, bordercolor=p["border"])
-    style.configure("TLabelframe.Label", background=bg, foreground=p["accent"], font=(ui_font, base_pt, "bold"))
+    for name in ("TCheckbutton", "TRadiobutton"):
+        style.configure(name, background=bg, foreground=fg, padding=(2, 3))
+        style.map(name, background=[("active", bg)], foreground=[("disabled", muted)])
 
-    style.configure(
-        "Treeview",
-        background=p["tree_bg"],
-        foreground=p["tree_fg"],
-        fieldbackground=p["tree_bg"],
-        rowheight=max(26, int(base_pt * 2.5)),
-        font=(ui_font, base_pt),
-    )
-    style.configure("Treeview.Heading", background=p["tab_unselected"], foreground=fg, font=(ui_font, base_pt, "bold"))
-    style.map(
-        "Treeview",
-        background=[("selected", p["tree_sel_bg"])],
-        foreground=[("selected", p["tree_sel_fg"])],
-    )
+    field = p["entry_bg"]
+    for name in ("TEntry", "TCombobox", "TSpinbox"):
+        style.configure(name, fieldbackground=field, background=bg, foreground=p["entry_fg"],
+                        insertcolor=p["entry_insert"], padding=(7, 4), arrowcolor=muted,
+                        selectbackground=p["editor_select_bg"], selectforeground=p["editor_select_fg"])
+        style.map(name, foreground=[("disabled", muted)], fieldbackground=[("readonly", field)],
+                  bordercolor=[("focus", p["accent"])])
+    style.configure("TSpinbox", lightcolor=field, darkcolor=field, bordercolor=line, arrowsize=11)
+    style.map("TCombobox", background=[("active", bg)],
+              fieldbackground=[("readonly", field)],
+              foreground=[("disabled", muted), ("readonly", p["entry_fg"])],
+              selectbackground=[("readonly", field)],
+              selectforeground=[("readonly", p["entry_fg"])])
+    style.configure("Choice.TButton", foreground=p["accent"], font=(ui_font, base_pt + 3, "bold"), padding=(12, 7))
+    root = style.master
+    # Classic Tk widgets (editors, lists, plain dialogs) created from now on. Colours that a
+    # section sets itself still win.
+    for cls in ("Text", "Listbox"):
+        for option, value in (("relief", "flat"), ("borderWidth", 0), ("highlightThickness", 1),
+                              ("highlightBackground", line), ("highlightColor", p["accent"]),
+                              ("background", field), ("foreground", p["entry_fg"]),
+                              ("insertBackground", p["entry_insert"]),
+                              ("selectBackground", p["editor_select_bg"]),
+                              ("selectForeground", p["editor_select_fg"])):
+            root.option_add(f"*{cls}.{option}", value)
+    for cls in ("Toplevel", "Frame", "Panedwindow", "Label", "Canvas"):
+        root.option_add(f"*{cls}.background", bg)
+    root.option_add("*Label.foreground", fg)
+    for option, value in (("background", field), ("foreground", p["entry_fg"]),
+                          ("selectBackground", p["tree_sel_bg"]), ("selectForeground", p["tree_sel_fg"]),
+                          ("borderWidth", 0)):
+        root.option_add(f"*TCombobox*Listbox.{option}", value)
 
-    style.configure("TMenubutton", background=p["button_bg"], foreground=p["button_fg"], padding=(8, 4))
-    style.configure("Sidebar.TButton", padding=10, width=22, background=p["button_bg"], foreground=p["button_fg"])
-    style.map("Sidebar.TButton", background=[("active", p["border"])])
+    for orient in ("Horizontal", "Vertical"):
+        style.configure(f"{orient}.TScale", background=bg, troughcolor=p["trough"], **flat)
+        style.map(f"{orient}.TScale", background=[("active", bg)])
+        style.configure(f"{orient}.TScrollbar", background=bg if rounded else p["button_bg"],
+                        troughcolor=bg, arrowcolor=muted, **flat)
+        style.map(f"{orient}.TScrollbar", background=[("active", bg if rounded else line)])
+        style.configure(f"{orient}.TProgressbar", background=p["accent"], troughcolor=p["trough"],
+                        bordercolor=p["trough"], lightcolor=p["accent"], darkcolor=p["accent"],
+                        thickness=8)
 
-    style.configure("SidebarHeader.TLabel", background=p["bg_sidebar_header"], foreground=p["fg_sidebar_header"])
+    style.configure("TNotebook", background=bg, borderwidth=0, **flat)
+    style.configure("TNotebook.Tab", background=bg, foreground=muted, padding=[12, 6], **flat)
+    style.map("TNotebook.Tab", background=[("selected", p["tab_selected"])],
+              foreground=[("selected", p["accent"])])
+    # Notebooks that use responsive.TabStrip draw their own wrapping tab row.
+    style.layout("Strip.TNotebook", [("Notebook.client", {"sticky": "nsew"})])
+    style.layout("Strip.TNotebook.Tab", [])
+    style.configure("Strip.TNotebook", background=bg, borderwidth=0, tabmargins=0, **flat)
+
+    style.configure("TLabelframe", background=bg, foreground=fg, bordercolor=line, lightcolor=bg,
+                    darkcolor=bg)
+    style.configure("TLabelframe.Label", background=bg, foreground=fg, font=(ui_font, base_pt, "bold"))
+
+    style.configure("Treeview", background=p["tree_bg"], foreground=p["tree_fg"],
+                    fieldbackground=p["tree_bg"], rowheight=max(26, int(base_pt * 2.6)),
+                    font=(ui_font, base_pt), bordercolor=line, lightcolor=p["tree_bg"],
+                    darkcolor=p["tree_bg"], borderwidth=1)
+    style.configure("Treeview.Heading", background=p["bg_sidebar_header"], foreground=muted,
+                    font=(ui_font, base_pt, "bold"), relief="flat", padding=(6, 5),
+                    bordercolor=line, lightcolor=p["bg_sidebar_header"], darkcolor=p["bg_sidebar_header"])
+    style.map("Treeview.Heading", background=[("active", line)], foreground=[("active", fg)])
+    style.map("Treeview", background=[("selected", p["tree_sel_bg"])],
+              foreground=[("selected", p["tree_sel_fg"])])
     return p
 
 
-def style_menubar_dark(menu: tk.Menu, p: Dict[str, str]) -> None:
-    """Optional dark styling for tk.Menu (Windows)."""
+def recolor_classic_borders(widget: tk.Misc, p: Dict[str, str]) -> None:
+    """Follow a theme change on editors and lists that already exist."""
+    for child in widget.winfo_children():
+        if child.winfo_class() in ("Text", "Listbox"):
+            child.configure(highlightbackground=p["border"], highlightcolor=p["accent"])
+        recolor_classic_borders(child, p)
+
+
+def style_menu(menu: tk.Menu, p: Dict[str, str]) -> None:
+    """Colour a tk.Menu; macOS draws its own menu bar and ignores this."""
     try:
         bg = p["bg_sidebar_header"]
         fg = p["fg_sidebar_header"]

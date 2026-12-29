@@ -520,6 +520,28 @@ def build_xtb_argv(
     return xtb_args
 
 
+# CREST 3.1 starts no search unless the command names one. -v3 is the usual search (iMTD-GC) in 3.0 and 3.1.
+_CREST_RUN_TYPES = {"v1", "v2", "v2i", "v3", "v4", "imtdgc", "quick", "squick", "superquick", "mquick", "megaquick",
+                    "nci", "entropy", "mdopt", "purge", "screen", "cregen", "sort"}
+
+
+def crest_search_flag(extra_args: str = "") -> str:
+    """The flag of the normal conformer search, or '' if the extra arguments already name a job."""
+    named = {a.lstrip("-").lower() for a in (extra_args or "").split() if a.startswith("-")}
+    return "" if named & _CREST_RUN_TYPES else "-v3"
+
+
+def comment_energy(comment: str) -> float:
+    """Energy (Hartree) in an XYZ comment line: the first number, or energy=... of CREST 3.1. ValueError if none."""
+    m = re.search(r"(?<!\w)energy\s*=\s*\"?([-+]?\d[\d.]*(?:[eEdD][-+]?\d+)?)", comment)
+    if m:
+        return float(m.group(1).replace("D", "E").replace("d", "e"))
+    words = comment.split()
+    if not words:
+        raise ValueError("no energy")
+    return float(words[0])
+
+
 def build_crest_argv(
     mode: str,
     gfn: str,
@@ -551,6 +573,8 @@ def build_crest_argv(
         crest_args.append("-quick")
     elif mode_key == "entropy workflow":
         crest_args.append("-entropy")
+    elif crest_search_flag(extra_args):
+        crest_args.append(crest_search_flag(extra_args))
     solvent_clean = solvent.strip()
     solvent_model_l = (solvent_model or "alpb").strip().lower()
     if solvent_clean:
@@ -925,7 +949,7 @@ def parse_multi_xyz_comment_energies(path: str) -> list[float]:
                 if not comment:
                     break
                 try:
-                    energies.append(float(comment.strip().split()[0]))
+                    energies.append(comment_energy(comment))
                 except (ValueError, IndexError):
                     pass
                 for _ in range(n_atoms):
@@ -1167,8 +1191,8 @@ def dedupe_xyz_file_to_ensemble(
     energies: list[float] = []
     for comment, _ in frames:
         try:
-            energies.append(float(comment.strip().split()[0]))
-        except (ValueError, IndexError):
+            energies.append(comment_energy(comment))
+        except ValueError:
             energies.append(float("nan"))
 
     finite = [e for e in energies if e == e]

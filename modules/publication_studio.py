@@ -1,7 +1,7 @@
 """Publication Studio module for AutoChemy.
 
 Provides an extensible hub for publication-quality computational chemistry
-figures. Phase 2A delivers CYLview26-class native 3D visualization powered by a
+figures. Phase 2A delivers native 3D visualization, inspired by CYLview (C. Y. Legault), powered by a
 C++17 accelerated engine (with NumPy fallback): universal multi-step Undo/Redo
 for every setting and gesture, scrollable non-clipping toolbars and inspector
 panels, 3-light studio & soft cast shadows, depth fog & depth-of-field focal
@@ -21,7 +21,7 @@ import tkinter as tk
 from tkinter import colorchooser, filedialog, messagebox, ttk
 from PIL import Image, ImageDraw, ImageTk
 
-from modules import app_theme
+from modules import app_theme, ui_level
 from modules.base_module import BaseModule
 from modules import cylview_bridge
 from modules.chemdraw_2d_tab import ChemDraw2DTab
@@ -93,74 +93,15 @@ _BOND_COLOR_LABEL_TO_MODE = {v: k for k, v in _BOND_COLOR_TO_LABEL.items()}
 
 
 class _HScrollStrip(ttk.Frame):
-    """Single-strip horizontal container with an auto-hiding scrollbar."""
+    """Toolbar row. ``responsive`` wraps its children when the window is narrow."""
 
     def __init__(self, parent, bg="#f7f9fc"):
         super().__init__(parent)
-        self.canvas = tk.Canvas(self, highlightthickness=0, bd=0, height=34, bg=bg)
-        self.inner = ttk.Frame(self.canvas)
-        self._win_id = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
-        self.hbar = ttk.Scrollbar(self, orient=tk.HORIZONTAL, command=self.canvas.xview)
-        self.canvas.configure(xscrollcommand=self.hbar.set)
-
-        self.canvas.grid(row=0, column=0, sticky="ew")
-        self.grid_columnconfigure(0, weight=1)
-
-        self._sync_pending = False
-        self._hbar_shown = False
-        self._last_win_w = -1
-        self._last_h = 34
-
-        self.inner.bind("<Configure>", self._schedule_sync)
-        self.canvas.bind("<Configure>", self._schedule_sync)
-        self.canvas.bind("<Shift-MouseWheel>", self._on_shift_wheel)
-        self.inner.bind("<Shift-MouseWheel>", self._on_shift_wheel)
-
-    def _on_shift_wheel(self, ev):
-        delta = getattr(ev, "delta", 0) or 0
-        if delta:
-            step = -1 if delta > 0 else 1
-            self.canvas.xview_scroll(step * 2, "units")
-        return "break"
+        self.inner = ttk.Frame(self)
+        self.inner.pack(fill=tk.X, expand=True)
 
     def set_bg(self, bg: str) -> None:
-        try:
-            self.canvas.configure(bg=bg)
-        except tk.TclError:
-            pass
-
-    def _schedule_sync(self, _event=None) -> None:
-        if self._sync_pending:
-            return
-        self._sync_pending = True
-        self.after_idle(self._sync)
-
-    def _sync(self) -> None:
-        self._sync_pending = False
-        if not self.winfo_exists():
-            return
-        req_w = max(1, self.inner.winfo_reqwidth())
-        req_h = max(24, self.inner.winfo_reqheight())
-        avail_w = self.canvas.winfo_width()
-
-        if req_h != self._last_h:
-            self._last_h = req_h
-            self.canvas.configure(height=req_h)
-
-        target_w = max(req_w, avail_w) if avail_w > 4 else req_w
-        if target_w != self._last_win_w:
-            self._last_win_w = target_w
-            self.canvas.itemconfigure(self._win_id, width=target_w)
-
-        self.canvas.configure(scrollregion=(0, 0, target_w, req_h))
-
-        need_bar = avail_w > 12 and req_w > avail_w + 2
-        if need_bar and not self._hbar_shown:
-            self.hbar.grid(row=1, column=0, sticky="ew")
-            self._hbar_shown = True
-        elif not need_bar and self._hbar_shown:
-            self.hbar.grid_forget()
-            self._hbar_shown = False
+        """Kept for the theme code, which also recolours the scrolling containers."""
 
 
 class _ScrollableFrame(ttk.Frame):
@@ -239,6 +180,8 @@ class _ScrollableFrame(ttk.Frame):
         avail_w = self.canvas.winfo_width()
         avail_h = self.canvas.winfo_height()
 
+        # Rows inside wrap to the pane; only a very narrow pane still scrolls sideways.
+        req_w = min(req_w, 250)
         target_w = max(req_w, avail_w) if avail_w > 4 else req_w
         if target_w != self._last_win_w:
             self._last_win_w = target_w
@@ -427,6 +370,19 @@ class PublicationStudioModule(BaseModule):
             self._status_var.set(f"Redid: {label} ({len(self._redo_stack)} redo steps left)")
         return True
 
+    def get_session_state(self) -> dict:
+        state = {"format": "publication_studio", "scene": self.scene.to_dict(), "tab": self._active_hub_tab}
+        if hasattr(self, "chemdraw_tab"):
+            state["drawing"] = self.chemdraw_tab.session_state()
+        return state
+
+    def apply_session_state(self, state: dict) -> None:
+        if not isinstance(state, dict) or state.get("format") != "publication_studio":
+            return  # a session of an older version did not contain the figure
+        self._restore_scene_snapshot(state["scene"])
+        if state.get("drawing") and hasattr(self, "chemdraw_tab"):
+            self.chemdraw_tab.restore_session(state["drawing"])
+
     def _bind_shortcuts(self) -> None:
         if self.main_frame is None:
             return
@@ -586,6 +542,8 @@ class PublicationStudioModule(BaseModule):
                 self.main_frame.winfo_toplevel()
             ),
         ).pack(side=tk.LEFT)
+
+        ui_level.advanced_by_text(right_actions, "Export Oriented .xyz...", "Open in CYLview")
 
         # Hub Body
         self._hub_body = ttk.Frame(self.main_frame)
@@ -764,6 +722,11 @@ class PublicationStudioModule(BaseModule):
         self.btn_focus_atom = ttk.Button(row_b, text="Focus Here", command=self._focus_selected_atom)
         self.btn_focus_atom.pack(side=tk.LEFT)
 
+        ui_level.advanced_by_text(top_bar, "Pop-out HD View", "Save Scene (.json)", "Load Scene (.json)")
+        ui_level.advanced(self.btn_highlight_only, self.btn_invert_sel, self.btn_fade_sel, self.btn_unfog_all)
+        ui_level.advanced(*(w for w in row_b.winfo_children()
+                            if w not in (self.btn_add_ts, self.btn_add_dist, self.btn_add_ang)))
+
         # ---- RIGHT PANE: Scrollable Inspector Notebook (4 tabs) ----
         right_pane = ttk.Frame(paned, width=420)
         paned.add(right_pane, weight=1)
@@ -781,6 +744,8 @@ class PublicationStudioModule(BaseModule):
         notebook.add(tab_lights_sf, text="Lights & Focus")
         notebook.add(tab_cleanup_sf, text="Bonds & Labels")
         notebook.add(tab_export_sf, text="Batch & Export")
+
+        ui_level.advanced(tab_lights_sf, tab_cleanup_sf)
 
         self._build_style_tab(tab_style_sf.inner)
         self._build_lights_tab(tab_lights_sf.inner)
@@ -889,7 +854,7 @@ class PublicationStudioModule(BaseModule):
         self.var_show_numbers = tk.BooleanVar(value=False)
 
         ttk.Checkbutton(
-            toggles, text="Transparent Background (RGBA PNG / TIFF)",
+            toggles, text="Transparent background",
             variable=self.var_transparent_bg, command=self._on_style_var_changed,
         ).pack(anchor="w", pady=(4, 2))
 
@@ -1010,7 +975,7 @@ class PublicationStudioModule(BaseModule):
         hb_row = ttk.Frame(nci_box)
         hb_row.pack(fill=tk.X, pady=1)
         ttk.Checkbutton(
-            hb_row, text="Auto-Detect H-Bonds (D–H···A)",
+            hb_row, text="Detect H-bonds",
             variable=self.var_auto_hbonds, command=self._on_cleanup_changed,
         ).pack(side=tk.LEFT)
         ttk.Button(hb_row, text="Color...", command=self._choose_hbond_color).pack(side=tk.RIGHT)
@@ -1018,7 +983,7 @@ class PublicationStudioModule(BaseModule):
         nci_row = ttk.Frame(nci_box)
         nci_row.pack(fill=tk.X, pady=1)
         ttk.Checkbutton(
-            nci_row, text="Auto-Detect Short NCI Contacts",
+            nci_row, text="Detect NCI contacts",
             variable=self.var_auto_nci, command=self._on_cleanup_changed,
         ).pack(side=tk.LEFT)
         ttk.Button(nci_row, text="Color...", command=self._choose_nci_color).pack(side=tk.RIGHT)
@@ -1165,7 +1130,7 @@ class PublicationStudioModule(BaseModule):
 
         self.var_glb_apply_cam = tk.BooleanVar(value=True)
         ttk.Checkbutton(
-            glb_box, text="Match current camera view & Publication style",
+            glb_box, text="Match view and style",
             variable=self.var_glb_apply_cam,
         ).pack(anchor="w", pady=(2, 4))
 
@@ -1189,7 +1154,7 @@ class PublicationStudioModule(BaseModule):
 
         self.var_lock_batch_cam = tk.BooleanVar(value=True)
         ttk.Checkbutton(
-            batch_box, text="Lock current camera & style across all queued structures",
+            batch_box, text="Same view and style for all",
             variable=self.var_lock_batch_cam,
         ).pack(anchor="w", pady=(0, 4))
 
@@ -2365,7 +2330,7 @@ class PublicationStudioModule(BaseModule):
 
         mode_row = ttk.Frame(body)
         mode_row.pack(fill=tk.X, pady=4)
-        ttk.Label(mode_row, text="Sequence / Mode:", width=14).pack(side=tk.LEFT)
+        ttk.Label(mode_row, text="Sequence / Mode:").pack(side=tk.LEFT)
         var_seq_choice = tk.StringVar(value="")
         cb_seq = ttk.Combobox(mode_row, textvariable=var_seq_choice, state="readonly")
         cb_seq.pack(side=tk.LEFT, fill=tk.X, expand=True)

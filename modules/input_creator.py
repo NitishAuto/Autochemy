@@ -40,15 +40,27 @@ import queue
 import webbrowser
 import math
 
-from modules import xtb_support
+from modules import mol_editor_engine as geometry_text
+from modules import responsive, ui_level, xtb_support
 from modules.autochemy_viewer import AutoChemyViewer
 from modules.software_manager import SoftwareManager, SoftwarePathDialog, show_software_not_found_dialog
 from modules.bond_reference import show_bond_chart, show_bond_query
 from modules.embedded_terminal import EmbeddedTerminal
+from modules.hpc_backend import safe_name
+from modules import safe_store
 
 # ==========================================
 # HPC TEMPLATES (From iitj.py)
 # ==========================================
+def _script_time(time_text: str, template: str) -> str:
+    """SLURM reads days as 03-00:00:00. PBS does not, so a PBS script gets hours: 72:00:00."""
+    m = re.fullmatch(r"\s*(\d+)-(\d+)(?::(\d+))?(?::(\d+))?\s*", time_text or "")
+    if not m or "#PBS" not in (template or ""):
+        return time_text
+    days, hours, minutes, seconds = (int(g or 0) for g in m.groups())
+    return f"{days * 24 + hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
 PBS_TEMPLATE = """#!/bin/bash
 #PBS -N {job_name}
 #PBS -l nodes={nodes}:ppn={nprocs}
@@ -76,6 +88,11 @@ export RSH_COMMAND="/usr/bin/ssh -x"
 SCRATCH_BASE="{scratch_dir}/$USER/ORCA_JOBS"
 mkdir -p "$SCRATCH_BASE"
 tdir=$(mktemp -d "$SCRATCH_BASE/orcajob_{job_name}_XXXXXX")
+# Without a scratch folder, stop here. The later steps would otherwise work on the top of the disk.
+if [ -z "$tdir" ] || [ ! -d "$tdir" ]; then
+    echo "ERROR: could not create a scratch folder in $SCRATCH_BASE. The job was not started." >&2
+    exit 1
+fi
 echo "Temp Job Dir: $tdir"
 
 # 4. Copy Input Files to Scratch
@@ -87,7 +104,7 @@ cp "$SCRIPT_DIR"/*.gbw "$tdir/" 2>/dev/null || true
 # Create nodefile in SCRATCH for OpenMPI
 cat $PBS_NODEFILE > "$tdir/{job_name}.nodes"
 
-cd "$tdir"
+cd "$tdir" || exit 1
 
 # 5. Run ORCA
 echo "Executing ORCA..."
@@ -127,6 +144,11 @@ export RSH_COMMAND="/usr/bin/ssh -x"
 SCRATCH_BASE="{scratch_dir}/$USER/ORCA_JOBS"
 mkdir -p "$SCRATCH_BASE"
 tdir=$(mktemp -d "$SCRATCH_BASE/orcajob_{job_name}_XXXXXX")
+# Without a scratch folder, stop here. The later steps would otherwise work on the top of the disk.
+if [ -z "$tdir" ] || [ ! -d "$tdir" ]; then
+    echo "ERROR: could not create a scratch folder in $SCRATCH_BASE. The job was not started." >&2
+    exit 1
+fi
 echo "Temp Job Dir: $tdir"
 
 # 4. Copy Input Files to Scratch
@@ -135,7 +157,7 @@ cp "$SCRIPT_DIR"/*.xyz "$tdir/" 2>/dev/null || true
 cp "$SCRIPT_DIR"/*.hess "$tdir/" 2>/dev/null || true
 cp "$SCRIPT_DIR"/*.gbw "$tdir/" 2>/dev/null || true
 
-cd "$tdir"
+cd "$tdir" || exit 1
 
 # 5. Run ORCA
 echo "Executing ORCA..."
@@ -174,6 +196,11 @@ export RSH_COMMAND="/usr/bin/ssh -x"
 SCRATCH_BASE="{scratch_dir}/$USER/ORCA_JOBS"
 mkdir -p "$SCRATCH_BASE"
 tdir=$(mktemp -d "$SCRATCH_BASE/orcajob_{job_name}_XXXXXX")
+# Without a scratch folder, stop here. The later steps would otherwise work on the top of the disk.
+if [ -z "$tdir" ] || [ ! -d "$tdir" ]; then
+    echo "ERROR: could not create a scratch folder in $SCRATCH_BASE. The job was not started." >&2
+    exit 1
+fi
 echo "Temp Job Dir: $tdir"
 
 # 4. Copy Input Files to Scratch
@@ -182,7 +209,7 @@ cp "$SCRIPT_DIR"/*.xyz "$tdir/" 2>/dev/null || true
 cp "$SCRIPT_DIR"/*.hess "$tdir/" 2>/dev/null || true
 cp "$SCRIPT_DIR"/*.gbw "$tdir/" 2>/dev/null || true
 
-cd "$tdir"
+cd "$tdir" || exit 1
 
 # 5. Run ORCA
 echo "Executing ORCA..."
@@ -243,6 +270,11 @@ export RSH_COMMAND="/usr/bin/ssh -x"
 SCRATCH_BASE="{scratch_dir}/$USER/ORCA_JOBS"
 mkdir -p "$SCRATCH_BASE"
 tdir=$(mktemp -d "$SCRATCH_BASE/orcajob_{job_name}_XXXXXX")
+# Without a scratch folder, stop here. The later steps would otherwise work on the top of the disk.
+if [ -z "$tdir" ] || [ ! -d "$tdir" ]; then
+    echo "ERROR: could not create a scratch folder in $SCRATCH_BASE. The job was not started." >&2
+    exit 1
+fi
 echo "Temp Job Dir: $tdir"
 
 # 4. Copy Input Files to Scratch
@@ -251,7 +283,7 @@ cp "$SCRIPT_DIR"/*.xyz "$tdir/" 2>/dev/null || true
 cp "$SCRIPT_DIR"/*.hess "$tdir/" 2>/dev/null || true
 cp "$SCRIPT_DIR"/*.gbw "$tdir/" 2>/dev/null || true
 
-cd "$tdir"
+cd "$tdir" || exit 1
 
 # 5. Run ORCA
 echo "Executing ORCA..."
@@ -387,6 +419,9 @@ def _geom_lines_to_coord_rows(geom_text: str):
         return []
     if lines[0].isdigit() and len(lines) >= 2:
         lines = lines[2:]
+    elif (geometry_text.unreadable_geometry(geom_text) or geometry_text.looks_like_gaussian(geom_text)
+          or geometry_text.orca_units_bohr(geom_text) or _has_freeze_codes(geom_text)):
+        return _normalize_geometry_raw(geom_text)
     rows = []
     for ln in lines:
         parts = re.split(r"\s+", ln, maxsplit=4)
@@ -418,7 +453,12 @@ def _float_token(tok: str) -> float | None:
         return None
 
 
-def _parse_coord_line(line: str):
+def _has_freeze_codes(text: str) -> bool:
+    lines = [ln.split() for ln in (text or "").splitlines() if ln.strip()]
+    return bool(lines) and not (len(lines[0]) == 1 and lines[0][0].isdigit()) and any(geometry_text.bare_freeze_code(p) for p in lines)
+
+
+def _parse_coord_line(line: str, freeze_codes: bool = False):
     s = _sanitize_coord_source_text(line or "").strip().split("#", 1)[0].strip()
     s = re.sub(r",\s*", " ", s)
     parts = re.split(r"\s+", s)
@@ -426,6 +466,8 @@ def _parse_coord_line(line: str):
         parts = parts[1:]
     if len(parts) < 4:
         return None
+    if freeze_codes and geometry_text.bare_freeze_code(parts):
+        parts = parts[:1] + parts[2:]
     sym = _normalize_symbol_token(parts[0])
     if not sym:
         return None
@@ -497,7 +539,7 @@ def _extract_rows_from_xyz_like_text(text: str):
         start = 2
     rows = []
     for ln in lines[start:]:
-        row = _parse_coord_line(ln)
+        row = _parse_coord_line(ln, freeze_codes=start == 0)
         if row:
             rows.append(row)
     return rows
@@ -537,9 +579,18 @@ def _extract_rows_from_orca_cartesian_block(text: str):
 
 def _normalize_to_xyz_rows(text: str):
     text = _sanitize_coord_source_text(text or "")
+    if geometry_text.unreadable_geometry(text):
+        return []
     rows = _extract_rows_from_orca_xyz_block(text)
     if rows:
+        if geometry_text.orca_units_bohr(text):
+            rows = [(r[0], *(f"{float(v) * geometry_text.BOHR_TO_ANG:.8f}" for v in r[1:4])) for r in rows]
         return rows
+    if geometry_text.looks_like_gaussian(text):
+        try:
+            return [(r[0], *(f"{v:.8f}" for v in r[1:4])) for r in geometry_text.parse_gaussian_gjf(text)]
+        except ValueError:
+            return []
     rows = _extract_rows_from_gjf_text(text)
     if rows:
         return rows
@@ -588,6 +639,8 @@ def _normalize_geometry_raw(text: str):
     rows = _normalize_to_xyz_rows(t)
     if rows:
         return rows
+    if geometry_text.unreadable_geometry(t) or geometry_text.looks_like_gaussian(t):
+        return []  # a guess here would give wrong coordinates
     return _last_xyz_frame_rows(t) or []
 
 
@@ -1612,6 +1665,7 @@ class InputCreatorModule5:
 
     def __init__(self, parent):
         self.parent = parent
+        self._correct_orca = True
         try:
             self.parent.unbind_class("TCombobox", "<MouseWheel>")
         except Exception:
@@ -1667,8 +1721,7 @@ class InputCreatorModule5:
         if os.path.exists(path):
             try:
                 import json
-                with open(path, "r", encoding="utf-8") as f:
-                    self.custom_jobs = json.load(f)
+                self.custom_jobs = safe_store.read_json(path, {})
             except Exception:
                 pass
                 
@@ -1678,8 +1731,7 @@ class InputCreatorModule5:
         if os.path.exists(path):
             try:
                 import json
-                with open(path, "r", encoding="utf-8") as f:
-                    self.local_job_history = json.load(f)
+                self.local_job_history = safe_store.read_json(path, [])
             except Exception:
                 pass
 
@@ -1688,8 +1740,7 @@ class InputCreatorModule5:
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             import json
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(self.local_job_history, f, indent=4)
+            safe_store.write_json(path, self.local_job_history, indent=4)
         except Exception:
             pass
 
@@ -1703,8 +1754,7 @@ class InputCreatorModule5:
         if os.path.exists(path):
             try:
                 import json
-                with open(path, "r", encoding="utf-8") as f:
-                    self.xtb_job_history = json.load(f)
+                self.xtb_job_history = safe_store.read_json(path, [])
             except Exception:
                 pass
 
@@ -1713,8 +1763,7 @@ class InputCreatorModule5:
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             import json
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(self.xtb_job_history, f, indent=4)
+            safe_store.write_json(path, self.xtb_job_history, indent=4)
         except Exception:
             pass
 
@@ -1723,8 +1772,7 @@ class InputCreatorModule5:
         try:
             import json
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(self.custom_jobs, f, indent=2, ensure_ascii=False)
+            safe_store.write_json(path, self.custom_jobs)
         except Exception:
             pass
 
@@ -1740,15 +1788,14 @@ class InputCreatorModule5:
         path = self._custom_funcs_json_path()
         if os.path.exists(path):
             try:
-                with open(path, "r", encoding="utf-8") as f:
-                    c_funcs = json.load(f)
-                    for k, v in c_funcs.items():
-                        FUNCTIONAL_DATA[k] = v
-                        fam = v.get('family', 'GGA')
-                        if fam not in self.FUNCTIONALS:
-                            self.FUNCTIONALS[fam] = []
-                        if k not in self.FUNCTIONALS[fam]:
-                            self.FUNCTIONALS[fam].append(k)
+                c_funcs = safe_store.read_json(path, {})
+                for k, v in c_funcs.items():
+                    FUNCTIONAL_DATA[k] = v
+                    fam = v.get('family', 'GGA')
+                    if fam not in self.FUNCTIONALS:
+                        self.FUNCTIONALS[fam] = []
+                    if k not in self.FUNCTIONALS[fam]:
+                        self.FUNCTIONALS[fam].append(k)
             except Exception:
                 pass
                 
@@ -1757,8 +1804,7 @@ class InputCreatorModule5:
         path = self._custom_funcs_json_path()
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(c_funcs, f, indent=2, ensure_ascii=False)
+            safe_store.write_json(path, c_funcs)
         except Exception:
             pass
 
@@ -1770,12 +1816,11 @@ class InputCreatorModule5:
         path = self._custom_basis_json_path()
         if os.path.exists(path):
             try:
-                with open(path, "r", encoding="utf-8") as f:
-                    c_basis = json.load(f)
-                    for k, v in c_basis.items():
-                        BASIS_SET_DATA[k] = v
-                        if k not in self.BASIS_SETS:
-                            self.BASIS_SETS.append(k)
+                c_basis = safe_store.read_json(path, {})
+                for k, v in c_basis.items():
+                    BASIS_SET_DATA[k] = v
+                    if k not in self.BASIS_SETS:
+                        self.BASIS_SETS.append(k)
             except Exception:
                 pass
                 
@@ -1784,8 +1829,7 @@ class InputCreatorModule5:
         path = self._custom_basis_json_path()
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(c_basis, f, indent=2, ensure_ascii=False)
+            safe_store.write_json(path, c_basis)
         except Exception:
             pass
 
@@ -1797,12 +1841,11 @@ class InputCreatorModule5:
         path = self._custom_solvents_json_path()
         if os.path.exists(path):
             try:
-                with open(path, "r", encoding="utf-8") as f:
-                    c_solv = json.load(f)
-                    for k, v in c_solv.items():
-                        SOLVENT_DATA[k] = v
-                        if k not in self.SOLVENTS:
-                            self.SOLVENTS.append(k)
+                c_solv = safe_store.read_json(path, {})
+                for k, v in c_solv.items():
+                    SOLVENT_DATA[k] = v
+                    if k not in self.SOLVENTS:
+                        self.SOLVENTS.append(k)
             except Exception:
                 pass
                 
@@ -1811,8 +1854,7 @@ class InputCreatorModule5:
         path = self._custom_solvents_json_path()
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(c_solv, f, indent=2, ensure_ascii=False)
+            safe_store.write_json(path, c_solv)
         except Exception:
             pass
 
@@ -1820,8 +1862,7 @@ class InputCreatorModule5:
         path = self._saved_machines_json_path()
         if os.path.exists(path):
             try:
-                with open(path, "r", encoding="utf-8") as f:
-                    self.saved_machines = json.load(f)
+                self.saved_machines = safe_store.read_json(path, {})
             except Exception:
                 self.saved_machines = {}
         else:
@@ -1831,8 +1872,7 @@ class InputCreatorModule5:
         path = self._saved_machines_json_path()
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(self.saved_machines, f, indent=2, ensure_ascii=False)
+            safe_store.write_json(path, self.saved_machines)
         except Exception as e:
             messagebox.showerror("Error", f"Failed to save machines:\n{e}")
 
@@ -2349,10 +2389,7 @@ class InputCreatorModule5:
         header_frame = ttk.Frame(main)
         header_frame.pack(fill=tk.X, pady=(0, 10))
 
-        ttk.Label(header_frame, text="Input & Script Generator",
-                  font=("Segoe UI", 16, "bold")).pack(side=tk.LEFT)
-        
-        ttk.Button(header_frame, text="Batch Process", command=self._open_batch_processor).pack(side=tk.LEFT, padx=(15, 5))
+        ttk.Button(header_frame, text="Batch Process", command=self._open_batch_processor).pack(side=tk.LEFT, padx=(0, 5))
         tools_btn = ttk.Menubutton(header_frame, text="Data Tools")
         tools_menu = tk.Menu(tools_btn, tearoff=0)
         tools_menu.add_command(label="Query PubChem", command=lambda: show_bond_query(self.parent))
@@ -2368,6 +2405,10 @@ class InputCreatorModule5:
         btn_tut.pack(side=tk.RIGHT, padx=5)
         if ui_icons is not None:
             ui_icons.attach_icon(btn_tut, "tutorial", 15)
+
+        ui_level.advanced_by_text(pf, "Delete sub", "Delete project",
+                                  "Stores all tabs, geometry, previews, constraints, and file picker paths.")
+        ui_level.advanced_by_text(header_frame, "Batch Process", "Data Tools")
 
         container = ttk.PanedWindow(main, orient=tk.HORIZONTAL)
         container.pack(fill=tk.BOTH, expand=True)
@@ -2538,16 +2579,18 @@ class InputCreatorModule5:
             canvas_window = canvas.create_window((0, 0), window=inner, anchor="nw")
             
             def _on_canvas_configure(e):
-                if inner.winfo_reqwidth() < e.width:
-                    canvas.itemconfig(canvas_window, width=e.width)
+                # The rows inside wrap, so only a very narrow pane still scrolls sideways.
+                canvas.itemconfig(canvas_window, width=max(e.width, 300))
+                if e.width < 300:
+                    h_scroll.pack(side=tk.BOTTOM, fill=tk.X, before=canvas)
                 else:
-                    canvas.itemconfig(canvas_window, width=inner.winfo_reqwidth())
+                    h_scroll.pack_forget()
             canvas.bind("<Configure>", _on_canvas_configure)
                 
             canvas.configure(yscrollcommand=v_scroll.set, xscrollcommand=h_scroll.set)
             
             def _on_wheel(e):
-                if canvas.winfo_containing(e.x_root, e.y_root):
+                if str(e.widget).startswith(str(canvas)):
                     from modules import ui_kit
                     steps = ui_kit.wheel_steps(e)
                     if not steps:
@@ -2564,7 +2607,6 @@ class InputCreatorModule5:
                 pass
             
             v_scroll.pack(side=tk.RIGHT, fill=tk.Y)
-            h_scroll.pack(side=tk.BOTTOM, fill=tk.X)
             canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
             
             return outer, inner
@@ -2583,6 +2625,7 @@ class InputCreatorModule5:
         notebook.add(tab_hpc_outer, text="Script")
         notebook.add(tab_xtb_outer, text="xTB Pre-submit")
         self._main_notebook = notebook
+        ui_level.advanced(tab_params_outer)
         self._tab_xtb = tab_xtb_outer
         notebook.bind("<<NotebookTabChanged>>", self._on_main_tab_changed)
         
@@ -2781,12 +2824,10 @@ class InputCreatorModule5:
         ttk.Combobox(
             goat_row,
             textvariable=self.goat_mode,
-            values=["GOAT", "GOAT-EXPLORE", "GOAT-REACT", "GOAT-TS"],
+            values=["GOAT", "GOAT-ENTROPY", "GOAT-EXPLORE", "GOAT-REACT", "GOAT-DIVERSITY"],
             state="readonly",
             width=16,
         ).pack(side=tk.LEFT, padx=(4, 12))
-        ttk.Label(goat_row, text="NPROCS_GROUP:").pack(side=tk.LEFT)
-        ttk.Entry(goat_row, textvariable=self.goat_nprocs_group, width=6).pack(side=tk.LEFT, padx=(4, 0))
         ttk.Label(
             self.goat_frame,
             text="GOAT is supported in ORCA 6.0 and above.",
@@ -2837,9 +2878,9 @@ class InputCreatorModule5:
                 self.btn_select_solvent.config(text=f"{solv_str} ▾")
             SolventSelectorPopup(self.parent.winfo_toplevel(), _on_sel, app=self)
             
-        self.btn_select_solvent = tk.Button(
+        self.btn_select_solvent = ttk.Button(
             self.solvent_frame, text=f"{self.solvent.get()} ▾" if self.solvent.get() else "Select Solvent ▾",
-            command=_open_solvent_popup, bg="#f8fafc", relief=tk.GROOVE
+            command=_open_solvent_popup
         )
         self.btn_select_solvent.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
 
@@ -3194,10 +3235,8 @@ class InputCreatorModule5:
                     self.ri_approx.set("RI")
             FunctionalSelectorPopup(self.parent.winfo_toplevel(), _on_sel, app=self)
             
-        self.btn_select_functional = tk.Button(
-            self.dft_frame, text=f"{self.method.get()} ▾",
-            bg="#f8fafc", fg="#0284c7", activebackground="#f1f5f9", activeforeground="#0369a1",
-            font=("Segoe UI", 14, "bold"), relief=tk.GROOVE, bd=2, pady=6, cursor="hand2",
+        self.btn_select_functional = ttk.Button(
+            self.dft_frame, text=f"{self.method.get()} ▾", style="Choice.TButton", cursor="hand2",
             command=_open_functional_popup
         )
         self.btn_select_functional.pack(fill=tk.X, pady=(4, 12))
@@ -3330,10 +3369,8 @@ class InputCreatorModule5:
                 self.btn_select_basis.config(text=f"{basis_str} ▾")
             BasisSelectorPopup(self.parent.winfo_toplevel(), _on_sel, app=self)
             
-        self.btn_select_basis = tk.Button(
-            self.basis_frame, text=f"{self.basis.get()} ▾",
-            bg="#f8fafc", fg="#0284c7", activebackground="#f1f5f9", activeforeground="#0369a1",
-            font=("Segoe UI", 14, "bold"), relief=tk.GROOVE, bd=2, pady=6, cursor="hand2",
+        self.btn_select_basis = ttk.Button(
+            self.basis_frame, text=f"{self.basis.get()} ▾", style="Choice.TButton", cursor="hand2",
             command=_open_basis_popup
         )
         self.btn_select_basis.pack(fill=tk.X, pady=(4, 12))
@@ -3560,7 +3597,7 @@ class InputCreatorModule5:
         grid_deps.pack(fill=tk.X)
         
         ttk.Label(grid_deps, text="Read Orbitals (.gbw):").grid(row=0, column=0, sticky="w", pady=2)
-        ttk.Entry(grid_deps, textvariable=self.moinp_file, width=32).grid(row=0, column=1, padx=(5,2))
+        ttk.Entry(grid_deps, textvariable=self.moinp_file, width=12).grid(row=0, column=1, sticky="ew", padx=(5,2))
         ttk.Button(grid_deps, text="Browse", width=7, command=self._browse_moinp_file).grid(row=0, column=2)
         
         self.casscf_gbw_info = ttk.Label(grid_deps, text="(i)", font=("Segoe UI", 10, "bold"), foreground="#0284c7", cursor="hand2")
@@ -3569,12 +3606,15 @@ class InputCreatorModule5:
         self._refresh_task_ui()
         
         ttk.Label(grid_deps, text="Read Hessian (.hess):").grid(row=1, column=0, sticky="w", pady=2)
-        ttk.Entry(grid_deps, textvariable=self.hess_file, width=32).grid(row=1, column=1, padx=(5,2))
+        ttk.Entry(grid_deps, textvariable=self.hess_file, width=12).grid(row=1, column=1, sticky="ew", padx=(5,2))
         ttk.Button(grid_deps, text="Browse", width=7, command=self._browse_hess_file).grid(row=1, column=2)
         
         ttk.Label(grid_deps, text="Read Qro (.qro):").grid(row=2, column=0, sticky="w", pady=2)
-        ttk.Entry(grid_deps, textvariable=self.qro_file, width=32).grid(row=2, column=1, padx=(5,2))
+        ttk.Entry(grid_deps, textvariable=self.qro_file, width=12).grid(row=2, column=1, sticky="ew", padx=(5,2))
         ttk.Button(grid_deps, text="Browse", width=7, command=self._browse_qro_file).grid(row=2, column=2)
+
+        grid_deps.pack_configure(fill=tk.X)
+        grid_deps.columnconfigure(1, weight=1)
 
         # --- TAB 4: HPC & RESOURCES ---
         self.saved_machine_frame = ttk.Frame(tab_hpc)
@@ -3648,41 +3688,16 @@ class InputCreatorModule5:
         self.btn_orca_recheck = ttk.Button(
             status_row,
             text="Re-check",
-            command=lambda: self._update_local_orca_status(prompt=True),
+            command=self._recheck_orca,
         )
         self.btn_orca_recheck.pack(side=tk.RIGHT)
-        self.btn_orca_quick_search = ttk.Button(status_row, text="Edit paths.txt", command=self._open_master_paths_file)
-        self.btn_orca_quick_search.pack(side=tk.RIGHT, padx=(0, 6))
-        self.btn_orca_path_help = ttk.Button(status_row, text="Path setup help", command=self._show_orca_path_setup_help)
-        self.btn_orca_path_help.pack(side=tk.RIGHT, padx=(0, 6))
+        self.btn_orca_setup = ttk.Button(status_row, text="Set up ORCA", command=self._open_orca_setup)
+        self.btn_orca_setup.pack(side=tk.RIGHT, padx=(0, 6))
         self.local_orca_path_var = tk.StringVar(value="")
         self.local_orca_path_lbl = ttk.Label(
             self.local_orca_status_frame, textvariable=self.local_orca_path_var, font=("Consolas", 8), wraplength=760, justify="left"
         )
         self.local_orca_path_lbl.pack(anchor="w", pady=(4, 0))
-        self.local_orca_help_frame = ttk.Frame(self.local_orca_status_frame)
-        self.local_orca_help_frame.pack(fill=tk.X, pady=(6, 0))
-        ttk.Label(
-            self.local_orca_help_frame,
-            text="Install guide (if ORCA is missing):",
-            font=("Segoe UI", 9, "italic"),
-        ).pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Button(
-            self.local_orca_help_frame,
-            text="ORCA Official",
-            command=lambda: webbrowser.open("https://www.faccts.de/orca/"),
-        ).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(
-            self.local_orca_help_frame,
-            text="ORCA Forum",
-            command=lambda: webbrowser.open("https://orcaforum.kofo.mpg.de/"),
-        ).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(
-            self.local_orca_help_frame,
-            text="Windows Setup Video",
-            command=lambda: webbrowser.open("https://www.youtube.com/results?search_query=orca+quantum+chemistry+windows+installation"),
-        ).pack(side=tk.LEFT)
-
         # --- Workstation Configuration ---
         self.workstation_frame = ttk.Frame(tab_hpc)
         ttk.Label(self.workstation_frame, text="Operating System:").grid(row=0, column=0, sticky="w", pady=2)
@@ -3733,7 +3748,7 @@ class InputCreatorModule5:
         self.nodes_entry.grid(row=0, column=3, padx=5)
         
         self.local_hw_hint_var = tk.StringVar(value="")
-        self.local_hw_hint_lbl = ttk.Label(grid_res, textvariable=self.local_hw_hint_var, font=("Segoe UI", 8, "italic"))
+        self.local_hw_hint_lbl = ttk.Label(grid_res, textvariable=self.local_hw_hint_var, font=("Segoe UI", 8, "italic"), wraplength=300)
         self.local_hw_hint_lbl.grid(row=1, column=0, columnspan=4, sticky="w", pady=(4, 0))
         self.local_hw_auto_btn = ttk.Button(grid_res, text="Auto Recommend (Local)", command=self._auto_recommend_local_resources)
         self.local_hw_auto_btn.grid(row=2, column=0, columnspan=4, sticky="w", pady=(2, 0))
@@ -3981,7 +3996,7 @@ class InputCreatorModule5:
         right_ctrl.pack(side=tk.RIGHT, fill=tk.Y, padx=(10, 0))
 
         ttk.Button(right_ctrl, text="ℹ Cite xTB", command=self._show_xtb_citation).pack(side=tk.TOP, anchor="e", pady=(0, 4))
-        ttk.Button(right_ctrl, text="⚙ xTB Settings", command=self._open_xtb_settings).pack(side=tk.TOP, anchor="e", pady=(0, 4))
+        ttk.Button(right_ctrl, text="xTB Settings", command=self._open_xtb_settings).pack(side=tk.TOP, anchor="e", pady=(0, 4))
         ttk.Label(
             right_ctrl,
             text="xTB developed by Prof. Stefan Grimme and coworkers.",
@@ -4006,32 +4021,20 @@ class InputCreatorModule5:
             text="xTB / g-xTB is not installed yet on this computer.",
             bg="#eff6ff", fg="#1e3a8a", font=("Segoe UI", 9, "bold"),
         ).pack(side=tk.LEFT)
-        tk.Button(
-            self._xtb_install_banner,
-            text="Locate...",
-            command=self._locate_existing_xtb_quick,
-            bg="#dbeafe", fg="#1e3a8a", activebackground="#bfdbfe",
-            font=("Segoe UI", 8, "bold"), relief="flat", padx=8, pady=3, cursor="hand2",
+        ttk.Button(
+            self._xtb_install_banner, text="Locate...", command=self._locate_existing_xtb_quick
         ).pack(side=tk.RIGHT, padx=(6, 0))
-        tk.Button(
-            self._xtb_install_banner,
-            text="Install xTB (1-Click)",
+        ttk.Button(
+            self._xtb_install_banner, text="Install xTB", style="Accent.TButton",
             command=lambda: self._open_xtb_one_click_installer(ask_first=False),
-            bg="#2563eb", fg="#ffffff", activebackground="#1d4ed8", activeforeground="#ffffff",
-            font=("Segoe UI", 9, "bold"), relief="flat", padx=10, pady=3, cursor="hand2",
         ).pack(side=tk.RIGHT)
 
         run_btn_frame = ttk.Frame(left_ctrl)
         self._xtb_run_btn_frame = run_btn_frame
         run_btn_frame.pack(fill=tk.X, pady=(0, 5))
 
-        self.btn_run_xtb = tk.Button(
-            run_btn_frame, 
-            text="▶ Run xTB Preview", 
-            command=self._start_xtb_job,
-            bg="#0284c7", fg="#ffffff", font=("Segoe UI", 11, "bold"), 
-            activebackground="#0369a1", activeforeground="#ffffff",
-            relief="flat", padx=16, pady=4, cursor="hand2"
+        self.btn_run_xtb = ttk.Button(
+            run_btn_frame, text="▶ Run xTB Preview", command=self._start_xtb_job, style="Accent.TButton"
         )
         self.btn_run_xtb.pack(side=tk.LEFT, padx=(0, 12))
 
@@ -4389,7 +4392,7 @@ class InputCreatorModule5:
         preview_nb.pack(fill=tk.BOTH, expand=True)
         self._preview_notebook = preview_nb
 
-        detach_btn = ttk.Menubutton(preview_outer, text="Detach Previews \u25BC")
+        detach_btn = ttk.Menubutton(preview_outer, text="Detach")
         detach_menu = tk.Menu(detach_btn, tearoff=0)
         detach_menu.add_command(label="Detach .inp editor", command=self._open_detailed_orca_inp_dialog_from_preview)
         detach_menu.add_command(label="Detach job script", command=self._open_detailed_sh_dialog_from_preview)
@@ -4400,6 +4403,7 @@ class InputCreatorModule5:
         f_sh = ttk.Frame(preview_nb)
         preview_nb.add(f_inp, text="Input (.inp)")
         preview_nb.add(f_sh, text="Job Script (.sh)")
+        responsive.set_tab_trailing(preview_nb, detach_btn)
 
         self.txt_inp = tk.Text(f_inp, font=("Consolas", 12), wrap=tk.NONE)
         self.txt_inp.pack(fill=tk.BOTH, expand=True)
@@ -5066,8 +5070,7 @@ class InputCreatorModule5:
         if not os.path.isfile(path):
             return {"version": 2, "projects": {}, "order": [], "suborder": {}}
         try:
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
+            data = safe_store.read_json(path, None)
             if not isinstance(data, dict):
                 return {"version": 2, "projects": {}, "order": [], "suborder": {}}
             projects = data.get("projects")
@@ -5116,8 +5119,7 @@ class InputCreatorModule5:
     def _project_store_write(self, data):
         path = self._project_json_path()
         try:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
+            safe_store.write_json(path, data)
         except Exception as e:
             messagebox.showerror("Projects", f"Could not save project file:\n{e}")
 
@@ -6072,9 +6074,33 @@ class InputCreatorModule5:
         if messagebox.askyesno("Broken paths", f"{detail}\n\nWould you want to fix the paths now?"):
             self._open_master_paths_file()
 
-    def _detect_local_orca(self, quick_scan=False):
-        del quick_scan
+    def _known_orca(self):
+        """(program, chosen by the person, search finished) from Paths > TURBOMOLE, ORCA and Gaussian."""
+        try:
+            from modules import qc_programs
+        except ImportError:
+            return None, False, True
+        found = qc_programs.STATE.found["ORCA"]
+        return found, bool(found and found.source == qc_programs.SAVED), qc_programs.STATE.ready
 
+    def _detect_local_orca(self, quick_scan=False):
+        """The ORCA chosen in the Programs window, else ORCA_ROOT of paths.txt, else one found automatically."""
+        del quick_scan
+        found, chosen, ready = self._known_orca()
+        by_file = (False, "", "", "", []) if chosen else self._orca_from_paths_file()
+        if by_file[0]:
+            return by_file
+        if found:
+            version = found.version.replace("ORCA ", "") or "unknown"
+            return True, found.exe, version, "", [(found.exe, version)]
+        if not ready:
+            return False, "", "", "Looking for ORCA on this computer...", []
+        detail = "Press Set up ORCA to choose its folder, or to see how to download and install it."
+        if by_file[3].startswith("ORCA_ROOT"):
+            detail = by_file[3] + "\n" + detail
+        return False, "", "", detail, []
+
+    def _orca_from_paths_file(self):
         ok, detail = self._load_master_paths(prompt_if_broken=False)
         if not ok:
             return False, "", "", detail, []
@@ -6095,7 +6121,7 @@ class InputCreatorModule5:
             exe = orca_root
 
         if not os.path.exists(exe):
-            return False, "", "", f"ORCA_ROOT points to a missing path:\n{orca_root}", []
+            return False, "", "", f"ORCA_ROOT in paths.txt points to a missing path:\n{orca_root}", []
 
         version_patterns = [
             r"Program Version\s+([0-9][0-9A-Za-z.\-_]*)",
@@ -6109,43 +6135,16 @@ class InputCreatorModule5:
 
         return True, exe, "configured", "", [(exe, "configured")]
 
-    def _run_quick_orca_search(self):
-        self._open_master_paths_file()
+    def _open_orca_setup(self):
+        from modules.qc_programs_dialog import open_programs
+        app = getattr(self.parent.winfo_toplevel(), "_orca_app", None)
+        open_programs(self.parent, "ORCA",
+                      on_change=getattr(app, "_programs_changed", None) or self._update_local_orca_status)
 
-    def _show_orca_path_setup_help(self):
-        win = tk.Toplevel(self.parent)
-        win.title("Set up paths.txt")
-        win.transient(self.parent)
-        win.geometry("760x460")
-        body = ttk.Frame(win, padding=12)
-        body.pack(fill=tk.BOTH, expand=True)
-        ttk.Label(body, text="Master path file not configured?", font=("Segoe UI", 11, "bold")).pack(anchor="w")
-        msg = (
-            "Create or edit paths.txt in the installation folder or current working folder.\n\n"
-            "Recommended JSON structure:\n"
-            "{\n"
-            "  \"version\": 1,\n"
-            "  \"paths\": {\n"
-            "    \"ORCA_ROOT\": \"C:/path/to/orca\",\n"
-            "    \"ESPRESSO_ROOT\": \"C:/path/to/espresso\"\n"
-            "  },\n"
-            "  \"systems\": {\n"
-            "    \"cluster1\": {\n"
-            "      \"ip_address\": \"192.168.1.10\",\n"
-            "      \"username\": \"user\"\n"
-            "    }\n"
-            "  }\n"
-            "}\n\n"
-            "If paths are broken, click Edit paths.txt and fix them there."
-        )
-        txt = tk.Text(body, wrap=tk.WORD, font=("Consolas", 10), height=16)
-        txt.pack(fill=tk.BOTH, expand=True, pady=(8, 8))
-        txt.insert("1.0", msg)
-        txt.config(state=tk.DISABLED)
-        btn_row = ttk.Frame(body)
-        btn_row.pack(fill=tk.X)
-        ttk.Button(btn_row, text="Open paths.txt", command=self._open_master_paths_file).pack(side=tk.LEFT)
-        ttk.Button(btn_row, text="Close", command=win.destroy).pack(side=tk.RIGHT)
+    def _recheck_orca(self):
+        from modules.qc_programs_dialog import look_in_background
+        self.local_orca_status_var.set("Looking for ORCA on this computer...")
+        look_in_background(self.parent, done=self._update_local_orca_status)
 
     def _clear_local_job_log(self):
         w = getattr(self, "local_job_log_txt", None)
@@ -6177,8 +6176,8 @@ class InputCreatorModule5:
         ysb = ttk.Scrollbar(f, orient=tk.VERTICAL, command=tree.yview)
         tree.configure(yscroll=ysb.set)
         
-        tree.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         ysb.pack(side=tk.RIGHT, fill=tk.Y)
+        tree.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
 
         for job in self.local_job_history:
             tree.insert("", tk.END, values=(
@@ -6236,8 +6235,8 @@ class InputCreatorModule5:
         ysb = ttk.Scrollbar(f, orient=tk.VERTICAL, command=tree.yview)
         tree.configure(yscroll=ysb.set)
         
-        tree.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         ysb.pack(side=tk.RIGHT, fill=tk.Y)
+        tree.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
 
         for job in getattr(self, "xtb_job_history", []):
             tree.insert("", tk.END, values=(
@@ -6360,9 +6359,9 @@ class InputCreatorModule5:
                 self._set_orca_light("red")
             else:
                 self.local_orca_light_var.set("●")
-            self.local_orca_status_var.set("paths.txt is broken or ORCA_ROOT is missing.")
+            self.local_orca_status_var.set("ORCA was not found on this computer.")
             self.local_orca_path_var.set(detail)
-            self._prompt_fix_master_paths(detail)
+            self._open_orca_setup()
             return
         self._update_orca_combobox_ui(all_versions)
 
@@ -6615,13 +6614,12 @@ class InputCreatorModule5:
         def _show_orca_action_buttons():
             try:
                 self.btn_orca_recheck.pack(side=tk.RIGHT)
-                self.btn_orca_quick_search.pack(side=tk.RIGHT, padx=(0, 6))
-                self.btn_orca_path_help.pack(side=tk.RIGHT, padx=(0, 6))
+                self.btn_orca_setup.pack(side=tk.RIGHT, padx=(0, 6))
             except Exception:
                 pass
 
         def _hide_orca_action_buttons():
-            for btn_name in ("btn_orca_recheck", "btn_orca_quick_search", "btn_orca_path_help"):
+            for btn_name in ("btn_orca_recheck", "btn_orca_setup"):
                 try:
                     getattr(self, btn_name).pack_forget()
                 except Exception:
@@ -6636,10 +6634,6 @@ class InputCreatorModule5:
                 self.local_orca_light_var.set("○")
             self.local_orca_status_var.set("Local ORCA check is paused (switch Execution Environment to Local).")
             self.local_orca_path_var.set("")
-            try:
-                self.local_orca_help_frame.pack_forget()
-            except Exception:
-                pass
             try:
                 self.local_orca_status_frame.pack_forget()
             except Exception:
@@ -6674,10 +6668,6 @@ class InputCreatorModule5:
                 self.orca_path.set(os.path.dirname(exe))
             except Exception:
                 pass
-            try:
-                self.local_orca_help_frame.pack_forget()
-            except Exception:
-                pass
             return
 
         _show_orca_action_buttons()
@@ -6685,14 +6675,13 @@ class InputCreatorModule5:
             self._set_orca_light("red")
         else:
             self.local_orca_light_var.set("●")
-        self.local_orca_status_var.set("paths.txt is broken or ORCA_ROOT is missing.")
-        self.local_orca_path_var.set(detail)
-        if prompt:
-            self._prompt_fix_master_paths(detail)
-        try:
-            self.local_orca_help_frame.pack(fill=tk.X, pady=(6, 0))
-        except Exception:
-            pass
+        looking = not self._known_orca()[2]
+        if looking and hasattr(self, "_set_orca_light"):
+            self._set_orca_light("gray")
+        self.local_orca_status_var.set(detail if looking else "ORCA was not found on this computer.")
+        self.local_orca_path_var.set("" if looking else detail)
+        if prompt and not looking:
+            self._open_orca_setup()
 
     def _on_local_orca_version_selected(self, event=None):
         val = getattr(self, "local_orca_version_combo", None)
@@ -6711,10 +6700,6 @@ class InputCreatorModule5:
                     self._set_orca_light("green")
                 else:
                     self.local_orca_light_var.set("●")
-                try:
-                    self.local_orca_help_frame.pack_forget()
-                except Exception:
-                    pass
 
     def _update_orca_combobox_ui(self, all_versions):
         if not getattr(self, "local_orca_version_combo", None):
@@ -8559,6 +8544,8 @@ class InputCreatorModule5:
             self._orca_gxtb_warned = True
 
     def _generate_script_text(self):
+        # The name can come from a file of somebody else. In a script it must be a plain name, never a command.
+        job_file = safe_name(self.filename.get(), "orca_job")
         mode = self.exec_mode.get()
         custom_tmpl = None
         exact_match = False
@@ -8595,16 +8582,16 @@ class InputCreatorModule5:
                                 break
                                 
                 if custom_tmpl:
-                    custom_tmpl = custom_tmpl.replace("{{INPUT_NAME}}", self.filename.get())
+                    custom_tmpl = custom_tmpl.replace("{{INPUT_NAME}}", job_file)
                     custom_tmpl = custom_tmpl.replace("{{cores}}", self.nprocs.get())
                     custom_tmpl = custom_tmpl.replace("{{nodes}}", self.nodes.get())
-                    custom_tmpl = custom_tmpl.replace("{{time}}", self.time.get())
+                    custom_tmpl = custom_tmpl.replace("{{time}}", _script_time(self.time.get(), custom_tmpl))
             else:
                 if saved.get("custom_script", "").strip():
-                    custom_tmpl = saved["custom_script"].replace("{{INPUT_NAME}}", self.filename.get())
+                    custom_tmpl = saved["custom_script"].replace("{{INPUT_NAME}}", job_file)
                     custom_tmpl = custom_tmpl.replace("{{cores}}", self.nprocs.get())
                     custom_tmpl = custom_tmpl.replace("{{nodes}}", self.nodes.get())
-                    custom_tmpl = custom_tmpl.replace("{{time}}", self.time.get())
+                    custom_tmpl = custom_tmpl.replace("{{time}}", _script_time(self.time.get(), custom_tmpl))
                     if "partitions" in saved:
                         for p in saved["partitions"]:
                             if p["name"] == q:
@@ -8621,8 +8608,9 @@ class InputCreatorModule5:
         is_xtb_mode = False
             
         orca_p = self.orca_path.get().strip()
+        found_orca = '"$(command -v orca || echo orca)"'  # ORCA needs its full path to run in parallel
         if not orca_p or orca_p == "N/A":
-            orca_cmd = "orca"
+            orca_cmd = found_orca
             orca_cmd_win = "orca.exe"
         else:
             orca_cmd = f"{orca_p}/orca".replace("\\", "/")
@@ -8643,6 +8631,7 @@ class InputCreatorModule5:
                     if self.mpi_module.get().strip():
                         env_setup_lines.append(f"module load {self.mpi_module.get().strip()}")
                     if self.orca_module.get().strip():
+                        orca_cmd = found_orca  # the module knows where ORCA is
                         env_setup_lines.append(f"module load {self.orca_module.get().strip()}")
             else:
                 if is_xtb_mode:
@@ -8696,15 +8685,15 @@ class InputCreatorModule5:
                         if sv: flags.append(f"--gbe {sv}")
                         
                     flag_str = " ".join(flags)
-                    fname = self.filename.get()
+                    fname = job_file
                     
                     tmpl = re.sub(r'\{orca_cmd\}\s+"\{job_name\}\.inp"', '{orca_cmd}', tmpl)
                     orca_cmd = f'{xtb_exe} "{fname}.xyz" {flag_str}'
                     orca_cmd_win = orca_cmd
 
                 return tmpl.format(
-                    job_name=self.filename.get(), queue=self.queue.get(),
-                    nodes=self.nodes.get(), nprocs=self.nprocs.get(), time=self.time.get(),
+                    job_name=job_file, queue=self.queue.get(),
+                    nodes=self.nodes.get(), nprocs=self.nprocs.get(), time=_script_time(self.time.get(), tmpl),
                     scratch_dir=self.scratch_dir.get(),
                     env_setup=env_setup,
                     orca_cmd=orca_cmd,
@@ -8783,14 +8772,14 @@ class InputCreatorModule5:
                         if sv: flags.append(f"--gbe {sv}")
                         
                     flag_str = " ".join(flags)
-                    fname = self.filename.get()
+                    fname = job_file
                     
                     tmpl = re.sub(r'\{orca_cmd\}\s+"\{job_name\}\.inp"', '{orca_cmd}', tmpl)
                     orca_cmd = f'{xtb_exe} "{fname}.xyz" {flag_str}'
                     orca_cmd_win = orca_cmd
 
                 return tmpl.format(
-                    job_name=self.filename.get(),
+                    job_name=job_file,
                     scratch_dir=self.scratch_dir.get(),
                     env_setup=env_setup,
                     orca_cmd=orca_cmd,
@@ -8803,7 +8792,7 @@ class InputCreatorModule5:
             except Exception:
                 return tmpl
         else:
-            return f"# Local Execution selected.\n# Run via terminal: orca {self.filename.get()}.inp > {self.filename.get()}.out"
+            return f"# Local Execution selected.\n# Run via terminal: orca {job_file}.inp > {job_file}.out"
 
     def _update_task_cb_values(self):
         base_values = [
@@ -9135,14 +9124,25 @@ class InputCreatorModule5:
         
         success_count = 0
         err_msg = []
+        missing = self._missing_coordinates(any_molecule=True)
+        if missing:
+            messagebox.showwarning("Input is not complete", missing + "\n\nNo inputs were written.")
+            return
         
         ext = ".inp"
         
+        used_names = set()
         for item in batch_data:
             fp = item["path"]
             c = item["charge"]
             m = item["mult"]
-            fname = os.path.splitext(item["name"])[0]
+            # The script finds its input by this name. Two structures must not end up with the same one.
+            base_name = fname = safe_name(os.path.splitext(item["name"])[0], "structure")
+            n = 2
+            while (os.path.dirname(fp), fname.lower()) in used_names:
+                fname = f"{base_name}_{n}"
+                n += 1
+            used_names.add((os.path.dirname(fp), fname.lower()))
             
             # Setup save directory
             if mode == 1:
@@ -9172,6 +9172,10 @@ class InputCreatorModule5:
                     self.geom.delete("1.0", tk.END)
                     self.geom.insert("1.0", "\n".join(lines))
                     
+                    missing = self._missing_coordinates()
+                    if missing:
+                        err_msg.append(f"{fname}: {missing}")
+                        continue
                     # Generate silently
                     self.generate(open_detail_editor=False)
                     
@@ -9211,8 +9215,113 @@ class InputCreatorModule5:
         else:
             messagebox.showinfo("Batch Complete", msg)
 
+    def _corrected_orca_input(self, text):
+        """Corrects words that ORCA 7 refuses. The website does this in its own code, so it is off there."""
+        if not getattr(self, "_correct_orca", False):
+            return text
+        from modules.orca_corrections import correct
+        names = ("task", "subtask", "goat_mode", "method_type", "method_sub_type", "method", "semi_method", "basis",
+                 "ri_approx", "aux_basis", "grid_size", "use_solvent", "solvent", "moinp_file", "qro_file",
+                 "hess_file", "prop_nmr", "prop_polar")
+        settings = {n: getattr(self, n).get() for n in names}
+        text, notes = correct(
+            text, settings,
+            family=FUNCTIONAL_DATA.get(settings["method"], {}).get("family", ""),
+            custom_solvent=bool(SOLVENT_DATA.get(settings["solvent"], {}).get("custom_block")),
+        )
+        if notes and notes != getattr(self, "_orca_notes", None):
+            self._show_toast("\n".join(notes), 7000)
+        self._orca_notes = notes
+        return text
+
+    def _missing_coordinates(self, any_molecule: bool = False) -> str:
+        """What is still missing for a scan or a constrained optimization, or an empty text.
+
+        Without these values ORCA would run an ordinary optimization and nobody would notice.
+        ``any_molecule`` leaves out the check that the atoms exist in the structure on screen.
+        """
+        task, sub = self.task.get(), self.subtask.get()
+        rows = [ln for ln in self.geom.get("1.0", tk.END).split("\n") if len(ln.split()) >= 4]
+        need = {"B": 2, "A": 3, "D": 4}
+
+        def atoms_wrong(values, kind):
+            values = [str(v).strip() for v in values[:need[kind]]]
+            if not all(v.isdigit() for v in values):
+                return f"Give {need[kind]} atom numbers."
+            if len(set(values)) < len(values):
+                return "Each atom number can be used only once."
+            if rows and not any_molecule and max(int(v) for v in values) >= len(rows):
+                return f"Atom numbers start at 0, so the last atom is {len(rows) - 1}."
+            return ""
+
+        def number(text):
+            try:
+                return math.isfinite(float(text))
+            except ValueError:
+                return False
+
+        if task == "Scan":
+            kind = (self.scan_ctype.get() if sub == "Constrained Scan" else sub)[:1].upper()
+            kind = kind if kind in need else "B"
+            wrong = atoms_wrong([v.get() for v in (self.scan_a1, self.scan_a2, self.scan_a3, self.scan_a4)], kind)
+            if wrong:
+                return "Scan: " + wrong
+            for name, value in (("start", self.scan_start.get()), ("end", self.scan_end.get())):
+                if not number(value):
+                    return f"Scan: Give the {name} value as a number."
+            steps = self.scan_steps.get().strip()
+            if not steps.isdigit() or int(steps) < 2:
+                return "Scan: Give the number of steps, 2 or more."
+        if (task.startswith("Optimisation") and sub == "Constrained") or (task == "Scan" and sub == "Constrained Scan"):
+            complete = 0
+            for row in self.constraint_rows:
+                kind = row["type"].get()[:1].upper()
+                values = [row[k].get() for k in ("a1", "a2", "a3", "a4")][:need.get(kind, 2)]
+                if not any(str(v).strip() for v in values):
+                    continue
+                wrong = atoms_wrong(values, kind if kind in need else "B")
+                if wrong:
+                    return "Constraint: " + wrong
+                complete += 1
+            if not complete and task != "Scan":
+                return "Constraint: Give the atoms that stay fixed, or choose Unconstrained."
+        return ""
+
+    def _tidy_special_geometry(self) -> bool:
+        """The input takes the geometry box as it is, so forms that ORCA would misread are rewritten or refused first."""
+        if self.task.get() == "Custom":
+            job = getattr(self, "custom_jobs", {}).get(self.subtask.get(), {})
+            if job.get("gaussian_format", False) or not job.get("dynamic_xyz", True):
+                return True
+        text = _sanitize_coord_source_text(self.geom.get("1.0", tk.END))
+        why = geometry_text.unreadable_geometry(text)
+        frozen = _has_freeze_codes(text)
+        special = frozen or geometry_text.looks_like_gaussian(text) or geometry_text.orca_units_bohr(text)
+        if not why and not special:
+            return True
+        rows = [] if why else _normalize_geometry_raw(text)
+        if not rows:
+            self.txt_inp.delete("1.0", tk.END)
+            self.txt_sh.delete("1.0", tk.END)
+            messagebox.showwarning("Geometry", (why or "The geometry could not be read.") + "\n\nNo input was written.")
+            return False
+        self.geom.delete("1.0", tk.END)
+        self.geom.insert("1.0", "\n".join(f"{r[0]:<4s} {float(r[1]):>12.6f} {float(r[2]):>12.6f} {float(r[3]):>12.6f}" for r in rows))
+        if frozen:
+            messagebox.showinfo("Geometry", "The Gaussian freeze codes (0 or -1) were removed from the coordinates. "
+                                "If atoms must stay fixed, set them as constraints.")
+        return True
+
     def generate(self, open_detail_editor: bool = False):
         try:
+            if not self._tidy_special_geometry():
+                return
+            missing = self._missing_coordinates()
+            if missing:
+                self.txt_inp.delete("1.0", tk.END)
+                self.txt_sh.delete("1.0", tk.END)
+                messagebox.showwarning("Input is not complete", missing + "\n\nNo input was written.")
+                return
             # --- 1. BUILD INPUT FILE ---
             t = self.task.get()
             st = self.subtask.get()
@@ -9221,7 +9330,6 @@ class InputCreatorModule5:
                 job_name = st
                 job_data = getattr(self, "custom_jobs", {}).get(job_name, {})
                 if not job_data:
-                    from tkinter import messagebox
                     messagebox.showerror("Error", f"Custom job '{job_name}' not found.")
                     return
                 
@@ -9231,7 +9339,6 @@ class InputCreatorModule5:
                 do_replacements = job_data.get("gaussian_replacements", False)
                 
                 if do_replacements and is_gaussian:
-                    import re
                     try: mem_mb = int((self.memory.get() or "4000").strip())
                     except ValueError: mem_mb = 4000
                     mem_str = f"{mem_mb//1024}GB" if mem_mb >= 1024 else f"{mem_mb}MB"
@@ -9342,6 +9449,7 @@ class InputCreatorModule5:
                     f"end\n\n"
                     f"{xyz}"
                 )
+                full_inp = self._corrected_orca_input(full_inp)
                 self.txt_inp.delete("1.0", tk.END)
                 self.txt_inp.insert("1.0", full_inp)
 
@@ -9370,6 +9478,9 @@ class InputCreatorModule5:
                 solvent_model = (self.crest_solvent_model.get() or "ALPB").strip().lower()
                 solvent = (self.crest_solvent.get() or "").strip()
                 extra = (self.crest_extra_args.get() or "").strip()
+                if mode == "Conformer search":
+                    from modules.xtb_support import crest_search_flag
+                    mode_flag = crest_search_flag(extra)
                 chrg = (self.charge.get() or "0").strip()
                 try:
                     uhf = str(max(0, int((self.mult.get() or "1").strip()) - 1))
@@ -9653,7 +9764,6 @@ class InputCreatorModule5:
                         indices = []
                         elements = []
                         
-                        import re
                         match_individual = re.match(r'^[A-Za-z]+\s*\((\d+)\)$', t_str)
                         if match_individual:
                             indices.append(int(match_individual.group(1)))
@@ -9678,7 +9788,6 @@ class InputCreatorModule5:
             
             xyz = f"* xyz {self.charge.get()} {self.mult.get()}\n"
             
-            import re
             geom_lines = self.geom.get("1.0", tk.END).strip().split('\n')
             if len(geom_lines) > 2 and geom_lines[0].strip().isdigit():
                 geom_lines = geom_lines[2:]
@@ -9708,6 +9817,7 @@ class InputCreatorModule5:
             xyz += "\n*"
 
             full_inp = header + "\n\n" + "\n\n".join(blocks) + "\n\n" + xyz
+            full_inp = self._corrected_orca_input(full_inp)
             self.txt_inp.delete("1.0", tk.END)
             self.txt_inp.insert("1.0", full_inp)
 
@@ -9775,8 +9885,9 @@ class InputCreatorModule5:
                 messagebox.showwarning("Warning", "Select at least one file to save.", parent=top)
                 return
             
-            i_name = inp_name.get().strip()
-            s_name = script_name.get().strip()
+            # The script looks for the input under this name, so both use the same plain form
+            i_name = inp_name.get().strip() and safe_name(inp_name.get(), "orca_job")
+            s_name = script_name.get().strip() and safe_name(script_name.get(), "orca_job")
             
             if save_inp.get() and not i_name:
                 messagebox.showwarning("Warning", "Input name cannot be empty.", parent=top)
@@ -10017,6 +10128,11 @@ class InputCreatorModule5:
                             f"{int(cv['a3'].get())+1}, {int(cv['a4'].get())+1}, auto")
                 except Exception:
                     pass
+
+        missing = self._missing_coordinates()
+        if missing:
+            messagebox.showwarning("Calculation is not complete", missing + "\n\nNothing was started.")
+            return
 
         if xtb_task_cfg["task"] == "Scan":
             try:
@@ -10818,7 +10934,7 @@ class InputCreatorModule5:
 
         refs = [
             ("GFN2-xTB", "C. Bannwarth, S. Ehlert, S. Grimme, J. Chem. Theory Comput. 2019, 15, 1652-1671"),
-            ("WIREs",     "C. Bannwarth et al., WIREs Comput. Mol. Sci. 2020, 11, e01493"),
+            ("WIREs overview",     "C. Bannwarth et al., WIREs Comput. Mol. Sci. 2020, 11, e01493"),
             ("GFN1-xTB", "S. Grimme, C. Bannwarth, P. Shushkov, J. Chem. Theory Comput. 2017, 13, 1989-2009"),
         ]
         for key, text in refs:

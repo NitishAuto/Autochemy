@@ -4,6 +4,8 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 import webbrowser
 
+from modules import safe_store
+
 DB_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "AutoChemy_User_Data", "bond_lengths.json")
 
 DEFAULT_DATA = [
@@ -56,8 +58,7 @@ class BondLengthDatabase:
     def load(self):
         if os.path.exists(DB_FILE):
             try:
-                with open(DB_FILE, "r") as f:
-                    self.data = json.load(f)
+                self.data = safe_store.read_json(DB_FILE) or DEFAULT_DATA.copy()
             except Exception:
                 self.data = DEFAULT_DATA.copy()
         else:
@@ -67,8 +68,7 @@ class BondLengthDatabase:
     def save(self):
         os.makedirs(os.path.dirname(DB_FILE), exist_ok=True)
         try:
-            with open(DB_FILE, "w") as f:
-                json.dump(self.data, f, indent=4)
+            safe_store.write_json(DB_FILE, self.data, indent=4)
         except Exception:
             pass
 

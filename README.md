@@ -7,17 +7,18 @@
 <p>
   <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-0f172a?style=for-the-badge" alt="Platforms: Windows, macOS, Linux" />
   <img src="https://img.shields.io/badge/Python-3.10%2B-2563eb?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT%20(Academic%20%2F%20Non--Commercial)-16a34a?style=for-the-badge" alt="License: MIT (Academic / Non-Commercial)" /></a>
+  <img src="https://img.shields.io/badge/Version-2.0-7c3aed?style=for-the-badge" alt="Version 2.0" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Free%20for%20academic%20%26%20non--profit%20use-16a34a?style=for-the-badge" alt="License: free for academic and non-profit use" /></a>
 </p>
 
 <p>
   <a href="https://www.youtube.com/watch?v=PWoCmkNO5gs"><img src="https://img.shields.io/badge/YouTube-Installation%20Guide-ef4444?style=flat-square&logo=youtube&logoColor=white" alt="YouTube Installation Guide" /></a>
-  <a href="AutoChemy_Feature_Overview.pdf"><img src="https://img.shields.io/badge/Docs-Feature%20Overview%20PDF-f97316?style=flat-square&logo=adobeacrobatreader&logoColor=white" alt="Feature Overview PDF" /></a>
   <a href="mailto:autochemy.xyz@gmail.com"><img src="https://img.shields.io/badge/Contact-autochemy.xyz%40gmail.com-0ea5e9?style=flat-square&logo=gmail&logoColor=white" alt="Contact autochemy.xyz@gmail.com" /></a>
 </p>
 
 <p>
   <a href="#why-autochemy">Highlights</a> •
+  <a href="#choose-your-version">Versions</a> •
   <a href="#modules">Modules</a> •
   <a href="#quick-start">Quick Start</a> •
   <a href="#the-autochemy-team">The Team</a> •
@@ -59,6 +60,20 @@ AutoChemy brings everyday quantum chemistry, electronic structure analysis, mach
 
 ---
 
+## Choose your version
+
+| | **AutoChemy 2.0** (recommended) | **AutoChemy 1.0** (older) |
+| :--- | :--- | :--- |
+| **Get it** | [Download ZIP](https://github.com/NitishAuto/Autochemy/archive/refs/tags/v2.0.zip) | [Download ZIP](https://github.com/NitishAuto/Autochemy/archive/refs/tags/v1.0.zip) |
+| **With git** | `git clone https://github.com/NitishAuto/Autochemy.git` | `git clone --branch v1.0 https://github.com/NitishAuto/Autochemy.git` |
+| **What it is** | The current version, with a new look, the molecule library, the Programs window for TURBOMOLE, ORCA and Gaussian, and recovery of unsaved work | The version that was here until December 2026, with the program unchanged |
+| **Known problems** | Please [report what you find](https://github.com/NitishAuto/Autochemy/issues) | **Some can move your files or give wrong results.** Read the [list](https://github.com/NitishAuto/Autochemy/blob/v1.0/KNOWN_ISSUES.md) first |
+| **License** | [Free for academic and non-profit use](LICENSE) | [Its own license file](https://github.com/NitishAuto/Autochemy/blob/v1.0/LICENSE) |
+
+Keep the two versions in separate folders. Problems are fixed in 2.0 only.
+
+---
+
 ## Modules
 
 ### Molecular Workspace
@@ -75,6 +90,7 @@ AutoChemy brings everyday quantum chemistry, electronic structure analysis, mach
 | **8** | **Orbital Creator** | Localized orbital & QRO workflows (`orca_loc` / `orca_plot`) for generating Gaussian `.cube` and `.plt` files. |
 | **9** | **ML** | Chemistry descriptor regression workbench: CSV loader, feature selection (SIS, distance correlation, mutual information), model training, and evaluation. |
 | **10** | **xTB & Conformational Analysis** | Standalone GFN-xTB / g-xTB workflow hub and CREST/GOAT conformational sampling, powered by a built-in **One-Click xTB / g-xTB Installer** for macOS, Windows, and Linux. |
+| **11** | **Molecule Editor & Library** | 3D editor with 2D sketching and ChemDraw import. Click 2, 3 or 4 atoms to see and change a bond length, angle or dihedral, build with the mouse, and show symmetry elements. A searchable library of about 850 ready-made structures (simple molecules, ions, organic families, rings, ligands, transition metal complexes and isomers, organometallics, biomolecules, medicines and lattices) covers Class 10 to MSc. Sources and checks: [`tools/molecule_library`](tools/molecule_library/README.md). |
 
 ### Periodic Workspace & HPC Job Management
 
@@ -107,9 +123,16 @@ cd Autochemy
 > [!NOTE]
 > **Windows Users:** When you first run `Start AutoChemy.bat`, Windows may show a *"Publisher could not be verified"* security prompt because the script was downloaded from the internet. Uncheck **"Always ask before opening this file"** and click **Run** to proceed.
 
+### 4. Connect TURBOMOLE, ORCA and Gaussian
+
+AutoChemy writes inputs and reads results. The calculations need one of these programs, which you install yourself.
+Press **Programs** in the top bar: AutoChemy looks for all three, lets you choose a folder if one is not found, runs a small
+water calculation to check it, and shows how to get and install a missing program. Maintainers copy the guides from the
+website with `node tools/export_program_guides.mjs <website folder>`.
+
 > [!TIP]
 > - Need **xTB / g-xTB**? Use the built-in **One-Click xTB / g-xTB Installer** directly inside AutoChemy (automatically verified via SHA-256).
-> - Prefer a visual walkthrough? Watch the **[Installation Guide Video](https://www.youtube.com/watch?v=PWoCmkNO5gs)** or browse the **[AutoChemy Feature Overview PDF](AutoChemy_Feature_Overview.pdf)**.
+> - Prefer a visual walkthrough? Watch the **[Installation Guide Video](https://www.youtube.com/watch?v=PWoCmkNO5gs)**.
 
 ---
 
@@ -157,7 +180,7 @@ cd Autochemy
     </td>
     <td width="50%" valign="top">
       <h3>Share</h3>
-      <p>AutoChemy is free and open-source. We would be thrilled to see it used in workshops to teach computational chemistry, or to help researchers save valuable time. Please share it with fellow students, educators, and computational chemists!</p>
+      <p>AutoChemy is free for academic and non-profit use, and its source code is public. We would be thrilled to see it used in workshops to teach computational chemistry, or to help researchers save valuable time. Please share it with fellow students, educators, and computational chemists!</p>
     </td>
   </tr>
   <tr>
@@ -191,7 +214,7 @@ If AutoChemy helps your research or teaching, please consider citing it in your 
 
 > **Scientific Verification Disclaimer:** AutoChemy is developed as an academic and educational project. While every effort is made to ensure scientific accuracy, users should independently verify computational results before using them in research publications.
 
-AutoChemy is distributed under the **MIT License (with Commercial Use Exception)** — see [`LICENSE`](LICENSE) for full terms:
-- **Permitted without separate commercial permission:** personal projects, academic and non-commercial research, teaching, training, workshops, educational demonstrations, and open-source distribution with attribution.
+AutoChemy is **free for academic and non-profit use** under its own license. See [`LICENSE`](LICENSE) for the full terms:
+- **Permitted without separate commercial permission:** personal projects, academic and other non-profit research, teaching, training, workshops, educational demonstrations, and sharing copies free of charge under the same license.
 - **Commercial use:** requires prior written permission from the copyright holders (**Nitish Kumar Singh** and **Saurabh Negi**) via [`autochemy.xyz@gmail.com`](mailto:autochemy.xyz@gmail.com).
 - **Third-party components:** external tools and upstream packages (such as CREST, xTB/g-xTB, and ASE) remain governed by their own respective licenses.

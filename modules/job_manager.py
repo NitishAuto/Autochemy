@@ -21,6 +21,7 @@ from typing import Callable, Dict, List, Optional, Sequence
 
 from modules.base_module import BaseModule
 from modules import hpc_backend as hb
+from modules import ui_level
 
 STATE_COLORS = {
     hb.QUEUED: "#b7791f",
@@ -84,12 +85,11 @@ class JobManagerModule(BaseModule):
 
         head = ttk.Frame(root)
         head.pack(fill=tk.X)
-        ttk.Label(head, text="HPC Job Manager", font=("Segoe UI", 14, "bold")).pack(side=tk.LEFT)
         ttk.Label(
             head,
             text="Add your cluster once, or run directly on a SLURM cluster with no SSH required.",
             font=("Segoe UI", 9, "italic"),
-        ).pack(side=tk.LEFT, padx=(12, 0))
+        ).pack(side=tk.LEFT)
 
         if self._local_cluster.is_cluster:
             cinfo = self._local_cluster
@@ -136,6 +136,11 @@ class JobManagerModule(BaseModule):
         ttk.Label(cl, text="s").pack(side=tk.LEFT, padx=(2, 8))
         self.conn_status = tk.StringVar(value="Not connected.")
         ttk.Label(cl, textvariable=self.conn_status, font=("Segoe UI", 9, "italic")).pack(side=tk.LEFT, padx=(4, 0))
+
+        cluster_controls = cl.winfo_children()
+        auto_start = next(i for i, w in enumerate(cluster_controls) if w.winfo_class() == "TCheckbutton")
+        # The rule before the check box, the box, its seconds field and the unit.
+        ui_level.advanced(*cluster_controls[auto_start - 1:auto_start + 3])
 
         panes = ttk.PanedWindow(root, orient=tk.VERTICAL)
         panes.pack(fill=tk.BOTH, expand=True)
@@ -211,6 +216,9 @@ class JobManagerModule(BaseModule):
                           ("Resubmit", self._resubmit_selected_job),
                           ("Remove from list", self._remove_selected_job)):
             ttk.Button(bar2, text=text, command=cmd).pack(side=tk.LEFT, padx=(0, 6))
+
+        ui_level.advanced_by_text(qbar, "Browse folder", "Job details", "Partitions (sinfo)")
+        ui_level.advanced_by_text(bar2, "Resubmit", "Remove from list")
 
         cols = ("name", "cluster", "jobid", "state", "detail", "submitted", "updated", "folder")
         heads = ("Name", "Cluster", "Job ID", "State", "Scheduler says", "Submitted", "Last checked", "Remote folder")

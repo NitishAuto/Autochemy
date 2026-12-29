@@ -90,6 +90,7 @@ class SketchNode:
     x: float
     y: float
     label: str = "C"
+    hydrogens: Optional[int] = None  # as written in a SMILES bracket; None: from the usual valence
 
     @property
     def is_carbon_plain(self) -> bool:
@@ -108,6 +109,8 @@ class Sketch2D:
     nodes: List[SketchNode] = field(default_factory=list)
     bonds: List[SketchBond] = field(default_factory=list)
     title: str = ""
+    note: str = ""  # what the person must know about the 3D shape built from this drawing
+    stereo_lost: bool = False  # the SMILES names an isomer, which the builder does not follow
 
     def next_id(self) -> int:
         return (max((n.id for n in self.nodes), default=0)) + 1
@@ -120,9 +123,10 @@ class Sketch2D:
 
     def copy(self) -> "Sketch2D":
         return Sketch2D(
-            nodes=[SketchNode(n.id, n.x, n.y, n.label) for n in self.nodes],
+            nodes=[SketchNode(n.id, n.x, n.y, n.label, n.hydrogens) for n in self.nodes],
             bonds=[SketchBond(b.a, b.b, b.order) for b in self.bonds],
             title=self.title,
+            stereo_lost=self.stereo_lost,
         )
 
     def add_node(self, x: float, y: float, label: str = "C") -> SketchNode:
@@ -255,6 +259,8 @@ def resolve_group_label(text: str) -> Tuple[str, str]:
     if not cleaned:
         raise ValueError("Enter an element or group label (e.g. CH3, OMe, NO2, N, Cl).")
     low = cleaned.lower()
+    if text.strip() in eng.FRAGMENTS:  # the full name of a group
+        return ("fragment", text.strip())
 
     # Exact single element in periodic table takes priority when unambiguous
     # (except H/F/Cl/Br/I which also act cleanly as elements).
@@ -570,7 +576,7 @@ def parse_smiles_to_2d(smiles: str) -> Sketch2D:
     if not s:
         raise ValueError("Empty SMILES string.")
 
-    sketch = Sketch2D(title=s)
+    sketch = Sketch2D(title=s, stereo_lost=bool(re.search(r"[@/\\]", s)))
     stack: List[int] = []
     ring_open: Dict[str, Tuple[int, int]] = {}
     prev_id: Optional[int] = None
@@ -578,6 +584,7 @@ def parse_smiles_to_2d(smiles: str) -> Sketch2D:
     i = 0
     n = len(s)
     aromatic_ids: Set[int] = set()
+    cations: Set[int] = set()
 
     while i < n:
         ch = s[i]
@@ -622,17 +629,20 @@ def parse_smiles_to_2d(smiles: str) -> Sketch2D:
 
         # Atom token
         aromatic = False
+        hydrogens: Optional[int] = None
         if ch == "[":
             end = s.find("]", i + 1)
             if end < 0:
                 raise ValueError(f"Unclosed bracket in SMILES: {s}")
             inner = s[i + 1:end]
-            m = re.match(r"^\d*([A-Za-z]{1,2})", inner)
+            # "nH" is nitrogen with a hydrogen, not an element with two letters
+            m = re.match(r"^\d*([A-Z][a-z]?|se|as|[bcnops])(?:@{0,2})(H\d*)?", inner)
             if not m:
                 raise ValueError(f"Bad bracket atom '[{inner}]' in SMILES.")
             raw_sym = m.group(1)
             aromatic = raw_sym[0].islower()
             label = eng.cap_elem(raw_sym)
+            hydrogens = int(m.group(2)[1:] or 1) if m.group(2) else 0
             i = end + 1
         elif ch in "BCNOPSFI" or (ch == "C" and i + 1 < n and s[i + 1] == "l") or (ch == "B" and i + 1 < n and s[i + 1] == "r"):
             if s[i:i + 2] in ("Cl", "Br"):
@@ -649,8 +659,11 @@ def parse_smiles_to_2d(smiles: str) -> Sketch2D:
             raise ValueError(f"Unsupported SMILES character '{ch}' in '{s}'.")
 
         node = sketch.add_node(0.0, 0.0, label=label)
+        node.hydrogens = hydrogens
         if aromatic:
             aromatic_ids.add(node.id)
+            if ch == "[" and "+" in inner:
+                cations.add(node.id)
         if prev_id is not None:
             ord_val = pending_order if pending_order is not None else 1
             if ord_val > 0:
@@ -662,14 +675,14 @@ def parse_smiles_to_2d(smiles: str) -> Sketch2D:
         raise ValueError("No atoms parsed from SMILES.")
 
     if aromatic_ids:
-        _kekulize_sketch(sketch, aromatic_ids)
+        _kekulize_sketch(sketch, aromatic_ids, cations)
 
     # 2D layout: place cycles as regular polygons + Kamada/spring relaxation
     _layout_sketch_2d(sketch, bond_len=STANDARD_BOND_LEN)
     return sketch
 
 
-def _kekulize_sketch(sketch: Sketch2D, aromatic_ids: Set[int]) -> None:
+def _kekulize_sketch(sketch: Sketch2D, aromatic_ids: Set[int], cations: Set[int] = frozenset()) -> None:
     """Assign an exact maximum Kekulé matching of double bonds on aromatic atoms."""
     aro_edges = [
         b for b in sketch.bonds
@@ -684,10 +697,13 @@ def _kekulize_sketch(sketch: Sketch2D, aromatic_ids: Set[int]) -> None:
         deg[b.a] = deg.get(b.a, 0) + b.order
         deg[b.b] = deg.get(b.b, 0) + b.order
 
-    target_atoms = set(aromatic_ids)
+    # A ring atom that already has a double bond, such as the C=O of quinacridone, takes no second one
+    target_atoms = aromatic_ids - {i for b in sketch.bonds if b.order >= 2 for i in (b.a, b.b)}
     for nd in sketch.nodes:
-        if nd.id in target_atoms and nd.label in ("O", "S") and deg.get(nd.id, 0) >= 2:
+        if nd.id in target_atoms and nd.id not in cations and nd.label in ("O", "S", "Se") and deg.get(nd.id, 0) >= 2:
             target_atoms.discard(nd.id)
+        elif nd.id in target_atoms and nd.label in ("N", "P") and (nd.hydrogens or (deg.get(nd.id, 0) >= 3 and nd.id not in cations)):
+            target_atoms.discard(nd.id)  # its lone pair belongs to the ring, as in pyrrole
 
     adj: Dict[int, List[int]] = {aid: [] for aid in target_atoms}
     for b in aro_edges:
@@ -742,52 +758,114 @@ def _kekulize_sketch(sketch: Sketch2D, aromatic_ids: Set[int]) -> None:
 
 
 def _layout_sketch_2d(sketch: Sketch2D, bond_len: float = STANDARD_BOND_LEN) -> None:
-    """Deterministic clean 2D layout using initial radial/ring-aware seed + spring relaxation."""
+    """Clean 2D layout: rings as regular polygons, everything else as far apart as the bonds between them allow.
+
+    Every pair of atoms gets a target distance (stress majorization). The best of several starts is taken,
+    because one start can fold two parts of a molecule over each other.
+    """
     n = len(sketch.nodes)
     if n <= 1:
         return
     id_to_i = {nd.id: idx for idx, nd in enumerate(sketch.nodes)}
-    pos = np.zeros((n, 2), dtype=float)
-    # Initial circular seed (golden-angle jitter prevents collinear deadlocks)
-    rng = np.random.default_rng(7)
-    rad = bond_len * max(1.0, n / (2.0 * math.pi))
-    for i in range(n):
-        ang = 2.0 * math.pi * i / n
-        pos[i, 0] = rad * math.cos(ang) + rng.uniform(-0.08, 0.08)
-        pos[i, 1] = rad * math.sin(ang) + rng.uniform(-0.08, 0.08)
-
     edges = [(id_to_i[b.a], id_to_i[b.b]) for b in sketch.bonds if b.a in id_to_i and b.b in id_to_i]
-    edge_set = {(min(a, b), max(a, b)) for a, b in edges}
-    for _step in range(180):
-        grad = np.zeros_like(pos)
-        # Spring attraction along bonds
-        for a, b in edges:
-            d = pos[b] - pos[a]
-            r = max(1e-5, float(np.linalg.norm(d)))
-            f = 0.25 * (r - bond_len) * (d / r)
-            grad[a] += f
-            grad[b] -= f
-        # Non-bonded repulsion
-        for i in range(n):
-            for j in range(i + 1, n):
-                if (i, j) in edge_set:
-                    continue
-                d = pos[j] - pos[i]
-                r2 = float(d[0] * d[0] + d[1] * d[1]) + 1e-4
-                r = math.sqrt(r2)
-                if r < bond_len * 3.0:
-                    rep = 0.55 * (bond_len * bond_len) / (r2 + 0.25)
-                    u = d / r
-                    grad[i] -= rep * u
-                    grad[j] += rep * u
-        step_norm = np.linalg.norm(grad, axis=1, keepdims=True)
-        grad = np.where(step_norm > 0.35, grad * (0.35 / np.maximum(step_norm, 1e-6)), grad)
-        pos += grad * 0.45
+    adj = eng.build_adjacency(n, edges)
+
+    # Target distances in bond lengths: number of bonds, shortened for the usual zigzag
+    steps = np.full((n, n), np.inf)
+    for start in range(n):
+        steps[start, start] = 0
+        queue = [start]
+        for i in queue:
+            for j in adj[i]:
+                if steps[start, j] == np.inf:
+                    steps[start, j] = steps[start, i] + 1
+                    queue.append(j)
+    parts: List[List[int]] = []
+    for i in range(n):
+        if not any(i in part for part in parts):
+            parts.append([j for j in range(n) if steps[i, j] < np.inf])
+    zigzag = math.sqrt(3.0) / 2.0
+    target = np.where(steps <= 1, steps, steps * zigzag + (steps % 2) * 0.1)
+    weight = np.where(steps > 0, 1.0 / np.maximum(steps, 1) ** 2, 0.0)
+    weight[steps == 1] = 4.0
+    for ring in sorted(eng.small_rings(adj, largest=8), key=len, reverse=True):
+        size = len(ring)
+        for a in range(size):
+            for b in range(a + 1, size):
+                chord = math.sin(math.pi * (b - a) / size) / math.sin(math.pi / size)
+                i, j = ring[a], ring[b]
+                target[i, j] = target[j, i] = chord
+                weight[i, j] = weight[j, i] = 4.0
+
+    pos = np.zeros((n, 2))
+    offset = 0.0
+    for part in parts:
+        xy = _stress_layout(target[np.ix_(part, part)], weight[np.ix_(part, part)], steps[np.ix_(part, part)])
+        xy[:, 0] += offset - xy[:, 0].min()
+        offset = xy[:, 0].max() + 2.0
+        pos[part] = xy
 
     for idx, nd in enumerate(sketch.nodes):
-        nd.x = float(pos[idx, 0])
-        nd.y = float(pos[idx, 1])
+        nd.x = float(pos[idx, 0] * bond_len)
+        nd.y = float(pos[idx, 1] * bond_len)
     sketch.normalize_bond_length(bond_len)
+
+
+def _majorize(xy: np.ndarray, target: np.ndarray, w: np.ndarray, turns: int) -> np.ndarray:
+    """Move points, in the plane or in space, until their distances fit the targets."""
+    inverse = np.linalg.pinv(np.diag(w.sum(axis=1)) - w)
+    for _ in range(turns):
+        now = np.sqrt(((xy[:, None] - xy[None]) ** 2).sum(axis=2)) + 1e-6
+        pull = -w * target / now
+        np.fill_diagonal(pull, 0.0)
+        np.fill_diagonal(pull, -pull.sum(axis=1))
+        new = inverse @ (pull @ xy)
+        done = np.abs(new - xy).max() < 1e-4
+        xy = new
+        if done:
+            break
+    return xy
+
+
+def _stress_layout(target: np.ndarray, weight: np.ndarray, steps: np.ndarray) -> np.ndarray:
+    """Positions of one connected molecule in units of a bond length."""
+    n = len(target)
+    if n == 1:
+        return np.zeros((1, 2))
+    centre = np.eye(n) - 1.0 / n
+    values, vectors = np.linalg.eigh(-0.5 * centre @ target ** 2 @ centre)
+    flat = vectors[:, -2:] * np.sqrt(np.maximum(values[-2:], 0.01))
+    rng = np.random.default_rng(7)
+    pairs = [(i, j) for i in range(n) for j in range(i + 1, n) if steps[i, j] == 1]
+    ends = np.array(pairs, dtype=int)
+    apart = np.triu(steps > 1, 1)
+
+    def faults(xy: np.ndarray) -> float:
+        """Crossing bonds and atoms that lie on each other count most, then the remaining stress."""
+        now = np.sqrt(((xy[:, None] - xy[None]) ** 2).sum(axis=2))
+        close = np.maximum(0.0, 0.75 - now)[apart].sum()
+        p, q = xy[ends[:, 0]], xy[ends[:, 1]]
+
+        def side(a, b, c):
+            return (b[..., 0] - a[..., 0]) * (c[..., 1] - a[..., 1]) - (b[..., 1] - a[..., 1]) * (c[..., 0] - a[..., 0])
+
+        s1, s2 = side(p[:, None], q[:, None], p[None]), side(p[:, None], q[:, None], q[None])
+        cross = (s1 * s2 < -1e-9) & (s1.T * s2.T < -1e-9)
+        shared = (ends[:, None, :, None] == ends[None, :, None, :]).any(axis=(2, 3))
+        return 20.0 * np.count_nonzero(np.triu(cross & ~shared, 1)) + 40.0 * close + float((weight * (now - target) ** 2).sum())
+
+    # Loose weights find the right arrangement, the real ones make the rings regular
+    loose = np.where(steps > 0, 1.0 / np.maximum(steps, 1) ** 2, 0.0)
+    best, best_score = flat, math.inf
+    for attempt in range(12):
+        start = flat + rng.normal(0.0, 0.05 + 0.25 * attempt, flat.shape)
+        xy = _majorize(_majorize(start, target, loose, 60), target, weight, 200)
+        score = faults(xy)
+        if score < best_score - 1e-6:
+            best, best_score = xy, score
+        if best_score < 20.0 and attempt >= 2:
+            break
+    return best
 
 
 def read_chemdraw_clipboard(tk_root=None) -> Tuple[Optional[Sketch2D], str]:
@@ -1220,16 +1298,149 @@ def project_3d_to_sketch2d(
     return sketch
 
 
-def sketch2d_to_3d(
+def sketch2d_to_3d(sketch: Sketch2D, *, add_h: bool = True, relax: bool = True, max_iter: int = 90) -> List[eng.AtomRow]:
+    """Convert a 2D Sketch2D (including shorthand labels like CH3/OMe/NO2/Ph) into clean 3D."""
+    return sketch2d_to_structure(sketch, add_h=add_h, relax=relax, max_iter=max_iter)[0]
+
+
+def shape_faults(atoms: List[eng.AtomRow], bonds: List[eng.BondEdge], order: Dict[eng.BondEdge, int]) -> float:
+    """0 for a sensible 3D shape. 1 or more: atoms on top of each other, impossible angles or bent aromatic rings."""
+    n = len(atoms)
+    if n < 2:
+        return 0.0
+    xyz = eng.coords_array(atoms)
+    radii = np.array([eng.cov_radius(a[0]) for a in atoms])
+    metal = [eng._is_metal(eng.cap_elem(a[0])) for a in atoms]
+    adj = eng.build_adjacency(n, bonds)
+    dist = np.sqrt(((xyz[:, None] - xyz[None]) ** 2).sum(axis=2))
+    ratio = dist / (radii[:, None] + radii[None])
+    linked = np.zeros((n, n), dtype=bool)
+    found = 0.0
+    for i, j in bonds:
+        linked[i, j] = linked[j, i] = True
+        if not (metal[i] or metal[j]):
+            found += max(0.0, abs(ratio[i, j] - 0.93) - 0.17) * 10.0
+    free = np.triu(~linked, 1)
+    hydrogen = np.array([a[0].upper() == "H" for a in atoms], dtype=int)
+    nearest = np.array([2.0, 1.75, 1.5])[hydrogen[:, None] + hydrogen[None]]
+    free[metal, :] = free[:, metal] = False
+    found += float(np.maximum(0.0, nearest - dist)[free].sum()) * 10.0
+    strained = {i for ring in eng.small_rings(adj, largest=4) for i in ring}
+    for j in range(n):
+        if metal[j] or j in strained or len(adj[j]) not in (3, 4):
+            continue
+        usual = 109.5 if len(adj[j]) == 4 else 120.0
+        for a, u in enumerate(adj[j]):
+            for v in adj[j][a + 1:]:
+                if not (metal[u] or metal[v]):
+                    found += max(0.0, abs(eng.measure_angle(atoms, u, j, v) - usual) - 28.0) / 10.0
+    flat = [list(ring) for ring in eng.aromatic_rings(atoms, adj, order)]
+    for i, j in bonds:  # a double bond with its neighbours is flat too
+        if order.get((min(i, j), max(i, j)), 1) == 2 and len(adj[i]) == 3 and len(adj[j]) == 3 and not (metal[i] or metal[j]):
+            flat.append(sorted({i, j, *adj[i], *adj[j]}))
+    for group in flat:
+        part = xyz[group] - xyz[group].mean(axis=0)
+        off = np.abs(part @ np.linalg.svd(part)[2][2]).max()
+        found += max(0.0, float(off) - 0.25) * 10.0
+    return found
+
+
+def _build_in_space(atoms: List[eng.AtomRow], bonds: List[eng.BondEdge], order: Dict[eng.BondEdge, int]) -> List[eng.AtomRow]:
+    """Cages and spiro centers cannot start from a flat drawing. Try starts in space and keep the best shape."""
+    n = len(atoms)
+    names = [a[0] for a in atoms]
+    adj = eng.build_adjacency(n, bonds)
+    steps = np.full((n, n), 12.0)
+    for start in range(n):
+        steps[start, start] = 0
+        queue = [start]
+        for i in queue:
+            for j in adj[i]:
+                if j != start and steps[start, j] == 12.0:
+                    steps[start, j] = steps[start, i] + 1
+                    queue.append(j)
+    radii = np.array([eng.cov_radius(a) for a in names])
+    target = np.where(steps == 1, radii[:, None] + radii[None], 1.3 * steps ** 0.9)
+    np.fill_diagonal(target, 0.0)
+    weight = np.where(steps > 0, 1.0 / np.maximum(steps, 1) ** 2, 0.0)
+    rng = np.random.default_rng(7)
+    flat = eng.coords_array(atoms)
+    best, best_faults = atoms, shape_faults(atoms, bonds, order)
+    for attempt in range(24):
+        if attempt % 3 == 0:  # the drawing, lifted off the paper
+            start = flat + rng.normal(0.0, 0.4 + 0.15 * attempt, flat.shape) * (0.4, 0.4, 1.0)
+        elif attempt % 3 == 1:
+            start = rng.normal(0.0, 2.0, flat.shape)
+        else:  # wound like a screw, for rings that would meet in the plane
+            middle = flat - flat.mean(axis=0)
+            start = flat + 0.0
+            start[:, 2] += 0.6 * np.arctan2(middle[:, 1], middle[:, 0]) + rng.normal(0.0, 0.1, n)
+        xyz = start if attempt % 3 == 2 else _majorize(start, target, weight, 60)
+        new = eng.atoms_from_array(names, xyz)
+        for _ in range(3):  # each round holds on to its own start less and less
+            new, _moved = eng.quick_forcefield_cleanup(new, bonds, order, max_iter=150, new_structure=True)
+        now = shape_faults(new, bonds, order)
+        if now < best_faults:
+            best, best_faults = new, now
+        if best_faults < 0.1:
+            break
+    return best
+
+
+_SQUARE_PLANAR = {"PD", "PT", "AU"}
+
+
+def _ligand_directions(count: int, square: bool) -> List[Tuple[float, float, float]]:
+    """Usual places of 2 to 6 ligands around a metal."""
+    h = math.sqrt(3.0) / 2.0
+    if count == 4 and square:
+        return [(1, 0, 0), (0, 1, 0), (-1, 0, 0), (0, -1, 0)]
+    return {
+        2: [(1, 0, 0), (-1, 0, 0)],
+        3: [(1, 0, 0), (-0.5, h, 0), (-0.5, -h, 0)],
+        4: [(1, 1, 1), (1, -1, -1), (-1, 1, -1), (-1, -1, 1)],
+        5: [(1, 0, 0), (-0.5, h, 0), (-0.5, -h, 0), (0, 0, 1), (0, 0, -1)],
+        6: [(1, 0, 0), (0, 1, 0), (-1, 0, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)],
+    }[count]
+
+
+def _spread_ligands(atoms: List[eng.AtomRow], bonds: List[eng.BondEdge]) -> List[eng.AtomRow]:
+    """A drawing is flat. Give each metal the usual shape for its number of ligands, moving every ligand as a whole."""
+    n = len(atoms)
+    adj = eng.build_adjacency(n, bonds)
+    xyz = eng.coords_array(atoms)
+    for m in range(n):
+        if not eng._is_metal(eng.cap_elem(atoms[m][0])) or not 2 <= len(adj[m]) <= 6:
+            continue
+        ligands = [(j, *eng.downstream_fragment(n, bonds, m, j)) for j in adj[m]]
+        if any(ring for _j, _part, ring in ligands):
+            continue  # a chelate or a bound ring cannot move as a whole
+        ways = _ligand_directions(len(ligands), eng.cap_elem(atoms[m][0]).upper() in _SQUARE_PLANAR)
+        ligands.sort(key=lambda x: math.atan2(xyz[x[0]][1] - xyz[m][1], xyz[x[0]][0] - xyz[m][0]))
+        for (j, part, _ring), way in zip(ligands, ways):
+            idx = sorted(part)
+            old = eng._orthonormal_frame(xyz[j] - xyz[m])
+            new = eng._orthonormal_frame(np.array(way, dtype=float))
+            turn = np.vstack(old).T @ np.vstack(new)
+            length = eng.cov_radius(atoms[m][0]) + eng.cov_radius(atoms[j][0])
+            near = [k for k in adj[j] if k != m]
+            if eng.cap_elem(atoms[j][0]) == "C" and len(near) == 1 and eng.cap_elem(atoms[near[0]][0]) in ("O", "N", "S"):
+                length -= 0.26  # carbonyl or cyanide
+            place = xyz[m] + new[0] * length
+            xyz[idx] = (xyz[idx] - xyz[j]) @ turn + place
+    return eng.atoms_from_array([a[0] for a in atoms], xyz)
+
+
+def sketch2d_to_structure(
     sketch: Sketch2D,
     *,
     add_h: bool = True,
     relax: bool = True,
     max_iter: int = 90,
-) -> List[eng.AtomRow]:
-    """Convert a 2D Sketch2D (including shorthand labels like CH3/OMe/NO2/Ph) into clean 3D."""
+) -> Tuple[List[eng.AtomRow], List[eng.BondEdge], Dict[eng.BondEdge, int]]:
+    """Like sketch2d_to_3d, together with the bonds of the drawing."""
     if not sketch.nodes:
-        return []
+        return [], [], {}
 
     id_to_i = {nd.id: idx for idx, nd in enumerate(sketch.nodes)}
     n = len(sketch.nodes)
@@ -1248,6 +1459,13 @@ def sketch2d_to_3d(
     pending_frags: List[Tuple[int, str]] = []
     core_atoms: List[eng.AtomRow] = []
 
+    # Saturated rings start puckered, because a perfectly flat ring would stay flat
+    pucker: Dict[int, float] = {}
+    for ring in eng.small_rings(adj):
+        for k, idx in enumerate(ring):
+            if len(ring) >= 5 and idx not in pucker:
+                pucker[idx] = 0.25 if k % 2 == 0 else -0.25
+
     for idx, nd in enumerate(sketch.nodes):
         raw_lbl = (nd.label or "C").strip()
         try:
@@ -1258,7 +1476,9 @@ def sketch2d_to_3d(
         # Gentle out-of-plane seed only on sp3 saturated atoms so rings/chains relax cleanly into 3D
         has_unsat = any(core_bo.get((min(idx, nb), max(idx, nb)), 1) >= 2 for nb in adj[idx])
         z = 0.0
-        if (not has_unsat) and len(adj[idx]) >= 3:
+        if (not has_unsat) and idx in pucker:
+            z = pucker[idx]
+        elif (not has_unsat) and len(adj[idx]) >= 3:
             z = 0.16 if (idx % 2 == 0) else -0.16
 
         if kind == "fragment":
@@ -1273,40 +1493,51 @@ def sketch2d_to_3d(
         else:
             core_atoms.append((val, nd.x, nd.y, z))
 
+    known: Dict[eng.BondEdge, int] = dict(core_bo)
     # Add implicit hydrogens on non-placeholder atoms FIRST (respecting SketchBond orders)
     if add_h:
         placeholder_set = {idx for idx, _f in pending_frags}
-        h_targets = [i for i in range(len(core_atoms)) if i not in placeholder_set]
-        core_atoms = eng.add_hydrogens(core_atoms, core_bonds, core_bo, target_indices=h_targets)
-
-    # Substitute each placeholder H with its exact 3D fragment (tracking explicit bonds
-    # so long 2D C-X bond lengths like 1.45 A never lose connectivity with a placeholder H).
-    if pending_frags:
-        tags: List[Optional[int]] = [i if i < n else None for i in range(len(core_atoms))]
-        cur_atoms = list(core_atoms)
-        for orig_idx, frag_name in pending_frags:
-            if orig_idx not in tags:
+        total = [sum(core_bo.get((min(i, nb), max(i, nb)), 1) for nb in adj[i]) for i in range(n)]
+        h_targets = []
+        for i, nd in enumerate(sketch.nodes):
+            if i in placeholder_set or nd.hydrogens == 0:
                 continue
-            cur_i = tags.index(orig_idx)
-            # Determine parent from explicit core_bonds
-            parent_orig_nbs = adj[orig_idx]
-            cur_b, _ = eng.infer_bonds(cur_atoms)
-            if len(parent_orig_nbs) == 1 and parent_orig_nbs[0] in tags:
-                p_cur = tags.index(parent_orig_nbs[0])
-                edge = (min(p_cur, cur_i), max(p_cur, cur_i))
-                if edge not in cur_b:
-                    cur_b.append(edge)
-            # Ensure placeholder atom isn't also bonded to anything else by distance
-            was_replaced = (len(eng.build_adjacency(len(cur_atoms), cur_b)[cur_i]) == 1)
-            cur_atoms = eng.attach_fragment(cur_atoms, cur_b, cur_i, frag_name, replace_terminal=True)
-            if was_replaced:
-                tags.pop(cur_i)
-            while len(tags) < len(cur_atoms):
-                tags.append(None)
-        core_atoms = cur_atoms
+            # The negative end of a nitro group or an N-oxide takes no hydrogen
+            if core_atoms[i][0] in ("O", "S") and len(adj[i]) == 1 and total[i] == 1 \
+                    and core_atoms[adj[i][0]][0] == "N" and total[adj[i][0]] > 3:
+                continue
+            h_targets.append(i)
+        if h_targets:
+            counts = {i: nd.hydrogens for i, nd in enumerate(sketch.nodes) if nd.hydrogens}
+            core_atoms, _b, known = eng.add_hydrogens_with_bonds(core_atoms, core_bonds, core_bo, h_targets, counts)
 
+    # Substitute each placeholder H with its 3D fragment, keeping the bonds of the drawing
+    for k, (orig_idx, frag_name) in enumerate(pending_frags):
+        cur = orig_idx - sum(1 for done, _f in pending_frags[:k] if done < orig_idx and adj[done])
+        frag = eng.FRAGMENTS[frag_name]
+        links, link_order = eng.infer_bonds(frag)
+        parents = [a if b == cur else b for a, b in known if cur in (a, b)]
+        size = len(core_atoms)
+        core_atoms = eng.attach_fragment(core_atoms, list(known), cur, frag_name, replace_terminal=True)
+        if parents:  # the group took the place of its label
+            known = {(a - (a > cur), b - (b > cur)): o for (a, b), o in known.items() if cur not in (a, b)}
+            parent, size = parents[0] - (parents[0] > cur), size - 1
+        else:  # a group alone keeps the hydrogen that stood for it
+            parent = cur
+        known[(parent, size)] = 1
+        known.update({(a + size, b + size): link_order.get((a, b), 1) for a, b in links})
+
+    bonds = list(known)
+    core_atoms = _spread_ligands(core_atoms, bonds)
+    notes = []
     if relax and len(core_atoms) >= 2:
-        rb, rbo = eng.infer_bonds(core_atoms)
-        core_atoms, _ = eng.quick_forcefield_cleanup(core_atoms, rb, rbo, max_iter=max_iter)
-
-    return eng.center_molecule(core_atoms)
+        core_atoms, _ = eng.quick_forcefield_cleanup(core_atoms, bonds, known, max_iter=max_iter, new_structure=True)
+        if len(core_atoms) <= 150 and shape_faults(core_atoms, bonds, known) >= 1.0 \
+                and not any(eng._is_metal(eng.cap_elem(a[0])) for a in core_atoms):
+            core_atoms = _build_in_space(core_atoms, bonds, known)
+        if shape_faults(core_atoms, bonds, known) >= 1.0:
+            notes.append("This 3D shape may be wrong. Check it and optimize it before you use it.")
+    if sketch.stereo_lost:
+        notes.append("The SMILES names a stereoisomer. The 3D shape does not follow this, so check each stereocenter and double bond.")
+    sketch.note = " ".join(notes)
+    return eng.center_molecule(core_atoms), bonds, known

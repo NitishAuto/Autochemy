@@ -1,4 +1,4 @@
-"""CYLview26-class publication molecular renderer (C++17 accelerated + NumPy fallback).
+"""Publication molecular renderer, inspired by CYLview (C. Y. Legault) (C++17 accelerated + NumPy fallback).
 
 Produces publication-grade 3D molecular figures with:
 - 3-light studio shading & analytic soft cast shadows
@@ -121,7 +121,7 @@ BOND_KIND_LABELS: dict[str, str] = {
 
 STYLE_PRESETS: dict[str, dict] = {
     "journal_pearl": {
-        "label": "Journal Publication (CYLview Pearl)",
+        "label": "Journal Publication (Pearl)",
         "ambient": 0.60,
         "key": 0.46,
         "fill": 0.22,
@@ -145,7 +145,7 @@ STYLE_PRESETS: dict[str, dict] = {
         "label_style": "journal_arrow",
     },
     "cylview_classic": {
-        "label": "Publication Classic (CYLview-inspired)",
+        "label": "Publication Classic",
         "ambient": 0.56,
         "key": 0.50,
         "fill": 0.18,
@@ -166,7 +166,7 @@ STYLE_PRESETS: dict[str, dict] = {
         "saturation": 0.94,
     },
     "houk_matte": {
-        "label": "Houk-Style Matte",
+        "label": "Soft Matte",
         "ambient": 0.64,
         "key": 0.42,
         "fill": 0.22,
@@ -208,7 +208,7 @@ STYLE_PRESETS: dict[str, dict] = {
         "saturation": 0.95,
     },
     "cylview_matte": {
-        "label": "CYLview Matte",
+        "label": "Bright Matte",
         "ambient": 0.62,
         "key": 0.44,
         "fill": 0.20,
