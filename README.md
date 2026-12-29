@@ -12,12 +12,14 @@
 </p>
 
 <p>
+  <a href="https://autochemy.xyz"><img src="https://img.shields.io/badge/Website-autochemy.xyz-0f766e?style=flat-square" alt="Website autochemy.xyz" /></a>
   <a href="https://www.youtube.com/watch?v=PWoCmkNO5gs"><img src="https://img.shields.io/badge/YouTube-Installation%20Guide-ef4444?style=flat-square&logo=youtube&logoColor=white" alt="YouTube Installation Guide" /></a>
   <a href="mailto:autochemy.xyz@gmail.com"><img src="https://img.shields.io/badge/Contact-autochemy.xyz%40gmail.com-0ea5e9?style=flat-square&logo=gmail&logoColor=white" alt="Contact autochemy.xyz@gmail.com" /></a>
 </p>
 
 <p>
   <a href="#why-autochemy">Highlights</a> •
+  <a href="#whats-new-in-20">What's New in 2.0</a> •
   <a href="#choose-your-version">Versions</a> •
   <a href="#modules">Modules</a> •
   <a href="#quick-start">Quick Start</a> •
@@ -58,6 +60,30 @@ AutoChemy brings everyday quantum chemistry, electronic structure analysis, mach
   </tr>
 </table>
 
+> **No installation?** Many of the tools also run in your browser at **[autochemy.xyz](https://autochemy.xyz)**. The desktop app on this page has all modules.
+
+---
+
+## What's New in 2.0
+
+**New**
+- **A new look** for the whole app, in light and dark.
+- **Molecule library:** about 850 ready-made structures that you can search and open in the Molecule Editor.
+- **More editing in the Molecule Editor:** change bond lengths, angles and dihedrals by clicking atoms, and show symmetry elements.
+- **Programs window:** finds TURBOMOLE, ORCA and Gaussian, checks them, and explains how to install a missing one.
+- **Recovery of unsaved work:** AutoChemy saves your open work as you go and keeps earlier versions. Find them under **File > Earlier Versions**.
+
+**Fixed since 1.0**
+- Scratch job scripts stop if the scratch folder cannot be created. In 1.0 they could move files that are not part of the job.
+- The Methods text states only what the ORCA output says and marks what is missing.
+- Gaussian geometries with freeze codes or bohr units are read correctly.
+- File names can no longer put commands into job scripts.
+
+> [!IMPORTANT]
+> **Coming from 1.0?** Put 2.0 in a new folder, so that your saved projects in `AutoChemy_User_Data` stay untouched, and make your old scratch job scripts again.
+
+The full notes are on the [2.0 release page](https://github.com/NitishAuto/Autochemy/releases/tag/v2.0).
+
 ---
 
 ## Choose your version
@@ -70,7 +96,7 @@ AutoChemy brings everyday quantum chemistry, electronic structure analysis, mach
 | **Known problems** | Please [report what you find](https://github.com/NitishAuto/Autochemy/issues) | **Some can move your files or give wrong results.** Read the [list](https://github.com/NitishAuto/Autochemy/blob/v1.0/KNOWN_ISSUES.md) first |
 | **License** | [Free for academic and non-profit use](LICENSE) | [Its own license file](https://github.com/NitishAuto/Autochemy/blob/v1.0/LICENSE) |
 
-Keep the two versions in separate folders. Problems are fixed in 2.0 only.
+Keep the two versions in separate folders. Problems are fixed in 2.0 only. Both are also on the [Releases page](https://github.com/NitishAuto/Autochemy/releases).
 
 ---
 
@@ -90,7 +116,7 @@ Keep the two versions in separate folders. Problems are fixed in 2.0 only.
 | **8** | **Orbital Creator** | Localized orbital & QRO workflows (`orca_loc` / `orca_plot`) for generating Gaussian `.cube` and `.plt` files. |
 | **9** | **ML** | Chemistry descriptor regression workbench: CSV loader, feature selection (SIS, distance correlation, mutual information), model training, and evaluation. |
 | **10** | **xTB & Conformational Analysis** | Standalone GFN-xTB / g-xTB workflow hub and CREST/GOAT conformational sampling, powered by a built-in **One-Click xTB / g-xTB Installer** for macOS, Windows, and Linux. |
-| **11** | **Molecule Editor & Library** | 3D editor with 2D sketching and ChemDraw import. Click 2, 3 or 4 atoms to see and change a bond length, angle or dihedral, build with the mouse, and show symmetry elements. A searchable library of about 850 ready-made structures (simple molecules, ions, organic families, rings, ligands, transition metal complexes and isomers, organometallics, biomolecules, medicines and lattices) covers Class 10 to MSc. Sources and checks: [`tools/molecule_library`](tools/molecule_library/README.md). |
+| **11** | **Molecule Editor & Library** *(library new in 2.0)* | 3D editor with 2D sketching and ChemDraw import. Click 2, 3 or 4 atoms to see and change a bond length, angle or dihedral, build with the mouse, and show symmetry elements. A searchable library of about 850 ready-made structures (simple molecules, ions, organic families, rings, ligands, transition metal complexes and isomers, organometallics, biomolecules, medicines and lattices) covers Class 10 to MSc. Sources and checks: [`tools/molecule_library`](tools/molecule_library/README.md). |
 
 ### Periodic Workspace & HPC Job Management
 
@@ -106,7 +132,8 @@ Keep the two versions in separate folders. Problems are fixed in 2.0 only.
 ### 1. Prerequisites
 - **Python 3.10+** (on launch, AutoChemy's unified launcher automatically discovers Python, Conda/Miniforge/Anaconda, or `.venv` and installs dependencies from [`requirements.txt`](requirements.txt)).
 
-### 2. Clone the Repository
+### 2. Get AutoChemy 2.0
+[Download the ZIP](https://github.com/NitishAuto/Autochemy/archive/refs/tags/v2.0.zip) and unpack it, or use git:
 ```bash
 git clone https://github.com/NitishAuto/Autochemy.git
 cd Autochemy
@@ -123,6 +150,9 @@ cd Autochemy
 > [!NOTE]
 > **Windows Users:** When you first run `Start AutoChemy.bat`, Windows may show a *"Publisher could not be verified"* security prompt because the script was downloaded from the internet. Uncheck **"Always ask before opening this file"** and click **Run** to proceed.
 
+> [!NOTE]
+> The automatic tests of 2.0 pass on macOS. Windows and Linux were not tested for this release, so please [tell us](https://github.com/NitishAuto/Autochemy/issues) if something does not work there.
+
 ### 4. Connect TURBOMOLE, ORCA and Gaussian
 
 AutoChemy writes inputs and reads results. The calculations need one of these programs, which you install yourself.
@@ -132,7 +162,7 @@ website with `node tools/export_program_guides.mjs <website folder>`.
 
 > [!TIP]
 > - Need **xTB / g-xTB**? Use the built-in **One-Click xTB / g-xTB Installer** directly inside AutoChemy (automatically verified via SHA-256).
-> - Prefer a visual walkthrough? Watch the **[Installation Guide Video](https://www.youtube.com/watch?v=PWoCmkNO5gs)**.
+> - Prefer a visual walkthrough? Watch the **[Installation Guide Video](https://www.youtube.com/watch?v=PWoCmkNO5gs)**. It was made before 2.0, so the app looks different there.
 
 ---
 
@@ -203,8 +233,10 @@ If AutoChemy helps your research or teaching, please consider citing it in your 
 
 ```bibtex
 @software{autochemy,
-  title = {{AutoChemy: Computational Chemistry Suite}},
-  url   = {https://github.com/NitishAuto/Autochemy}
+  author = {Singh, Nitish Kumar and Negi, Saurabh and Thomas, Anson},
+  title  = {{AutoChemy: Computational Chemistry Suite}},
+  year   = {2026},
+  url    = {https://github.com/NitishAuto/Autochemy}
 }
 ```
 
