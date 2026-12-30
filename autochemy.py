@@ -16,7 +16,7 @@ import traceback
 # Add modules to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from modules import app_shell, app_theme, recovery, responsive, safe_store, ui_level
+from modules import app_shell, app_theme, credits, recovery, responsive, safe_store, ui_level
 from modules.base_module import BaseModule
 from modules.software_manager import SoftwarePathDialog
 
@@ -189,6 +189,8 @@ class ORCASoftwareSuite:
         self._menu_button.pack(side=tk.LEFT, padx=(0, 8))
         self._page_title = ttk.Label(bar, text="AutoChemy", font=(app_theme.DEFAULT_FONT_FAMILY, 14, "bold"))
         self._page_title.pack(side=tk.LEFT)
+        self._credits_btn = ttk.Button(bar, text="Developers & citations", command=self._show_credits)
+        app_shell.Tooltip(self._credits_btn, "Who makes the programs behind this page, and what to cite")
 
         self._theme_button = app_shell.IconButton(
             bar, "moon", lambda: self._set_theme("light" if self.theme_mode == "dark" else "dark"),
@@ -217,6 +219,9 @@ class ORCASoftwareSuite:
                                         font=(app_theme.DEFAULT_FONT_FAMILY, 9), bg=self._palette["bg_root"])
         app_shell.Tooltip(self._ssh_btn, self._ssh_status_var.get)
         bar.bind("<Configure>", self._fit_top_bar, add="+")
+
+    def _show_credits(self):
+        credits.show(self.root, *credits.keys_for(self._current_module_name))
 
     def _fit_top_bar(self, _event=None):
         """The SSH status is also the SSH button's tooltip, so it gives way first."""
@@ -272,6 +277,7 @@ class ORCASoftwareSuite:
         self._help_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="Help", menu=self._help_menu)
         self._help_menu.add_command(label="About", command=self._show_about)
+        self._help_menu.add_command(label="Developers and Citations", command=lambda: credits.show(self.root))
 
         self._style_all_menus()
 
@@ -630,6 +636,10 @@ class ORCASoftwareSuite:
         self._current_module_name = module_name
         self.sidebar.select(module_name)
         self._page_title.configure(text=app_shell.DISPLAY_NAMES.get(module_name, module_name))
+        if module_name in credits.MODULES:
+            self._credits_btn.pack(side=tk.LEFT, padx=(10, 0), after=self._page_title)
+        else:
+            self._credits_btn.pack_forget()
         self.page.set_minimum(*self.PAGE_MINIMUM.get(module_name, self.PAGE_MINIMUM_DEFAULT))
         self.root.title(f"AutoChemy 2.0 — {module_name}")
         

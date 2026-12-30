@@ -16,7 +16,7 @@ import sys
 import tempfile
 import time
 
-XTB_G_2026_LABEL = "g-xtb (2026)"
+XTB_G_2026_LABEL = "Installed xTB"
 XTB_2024_LABEL = "xtb (2024)"
 XTB_VERSION_LABELS = (XTB_G_2026_LABEL,)
 DEFAULT_XTB_VERSION_LABEL = XTB_G_2026_LABEL
@@ -486,6 +486,108 @@ def format_xcontrol_content(xtb_task_cfg: dict) -> tuple[str, bool]:
     return xcontrol_content, is_scan
 
 
+XTB_OPT_LEVELS = ("normal", "tight", "vtight", "extreme", "loose", "lax", "sloppy", "crude")
+
+# Solvents with parameters in xTB: first name in the solvent list -> name that xTB understands
+XTB_SOLVENTS = {
+    "acetone": "acetone", "acetonitrile": "acetonitrile", "aniline": "aniline", "benzaldehyde": "benzaldehyde",
+    "benzene": "benzene", "dichloromethane": "ch2cl2", "chloroform": "chcl3", "carbon disulfide": "cs2",
+    "1,4-dioxane": "dioxane", "n,n-dimethylformamide": "dmf", "dimethylsulfoxide": "dmso", "diethyl ether": "ether",
+    "ethanol": "ethanol", "ethyl acetate": "ethylacetate", "furan": "furane", "n-hexadecane": "hexadecane",
+    "n-hexane": "hexane", "methanol": "methanol", "nitromethane": "nitromethane", "1-octanol": "octanol",
+    "octanol(wet)": "woctanol", "phenol": "phenol", "tetrahydrofuran": "thf", "toluene": "toluene", "water": "water",
+}
+_XTB_SOLVENT_ALIASES = {"h2o": "water", "dichlormethane": "ch2cl2", "furan": "furane", "diethylether": "ether"}
+
+
+def xtb_solvent_name(solvent: str) -> str:
+    """The xTB name of a solvent, or '' if xTB has no parameters for it. Accepts 'water / h2o' too."""
+    for name in (part.strip().lower() for part in (solvent or "").split("/")):
+        if name in XTB_SOLVENTS:
+            return XTB_SOLVENTS[name]
+        if name in XTB_SOLVENTS.values():
+            return name
+        if name in _XTB_SOLVENT_ALIASES:
+            return _XTB_SOLVENT_ALIASES[name]
+    return ""
+
+
+def xtb_solvent_models(xtb_method: str) -> tuple[str, ...]:
+    """Solvent models that really act on this method. xTB silently ignores --gbe with GFN0, GFN1 and GFN2."""
+    return ("gbe", "cosmo") if (xtb_method or "").strip().lower() == "gxtb" else ("alpb", "cosmo")
+
+
+def xtb_solvent_args(xtb_method: str, model: str, solvent: str) -> list[str]:
+    """Command-line words for the solvent. ValueError with a message for the person if xTB cannot do it."""
+    model = (model or "").strip().lower()
+    allowed = xtb_solvent_models(xtb_method)
+    label = "g-xTB" if (xtb_method or "").strip().lower() == "gxtb" else "GFN-xTB"
+    if model not in allowed:
+        raise ValueError(f"The solvent model '{model}' does not work with {label}. "
+                         f"Choose {' or '.join(allowed)} in the xTB settings.")
+    if not (solvent or "").strip():
+        raise ValueError("Choose a solvent, or set Include Solvation to No.")
+    name = xtb_solvent_name(solvent)
+    if not name:
+        raise ValueError(f"xTB has no parameters for the solvent '{solvent.split('/')[0].strip()}'. "
+                         "Choose another solvent, or set Include Solvation to No.")
+    return [f"--{model}", name]
+
+
+GXTB_MISSING = ("This xTB program does not contain g-xTB. It would silently calculate GFN2-xTB instead, so nothing was "
+                "started. Install g-xTB with the xTB installer of AutoChemy or choose gfn2.")
+_gxtb_support: dict[tuple, bool] = {}
+
+
+def output_is_gxtb(text: str) -> bool:
+    """False if an xTB output shows that --gxtb was not understood."""
+    return not re.search(r"Unknown option '--?gxtb'|Hamiltonian\s+GFN\d-xTB", text)
+
+
+def xtb_supports_gxtb(xtb_exe: str) -> bool:
+    """Asks the program itself, with a hydrogen molecule. The answer is kept until the file changes."""
+    try:
+        key = (xtb_exe, os.path.getmtime(xtb_exe))
+    except OSError:
+        key = (xtb_exe, 0)
+    if key in _gxtb_support:
+        return _gxtb_support[key]
+    try:
+        from modules.xtb_installer import build_xtb_subprocess_env
+        env = build_xtb_subprocess_env(xtb_exe)
+    except Exception:
+        env = dict(os.environ)
+    kw: dict = {}
+    if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+        kw["creationflags"] = subprocess.CREATE_NO_WINDOW
+    with tempfile.TemporaryDirectory(prefix="gxtb_check_") as d:
+        with open(os.path.join(d, "h2.xyz"), "w", encoding="utf-8") as f:
+            f.write("2\n\nH 0 0 0\nH 0 0 0.74\n")
+        try:
+            r = subprocess.run([xtb_exe, "h2.xyz", "--gxtb"], cwd=d, env=env, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", timeout=60, **kw)
+        except (OSError, subprocess.SubprocessError):
+            return False
+    _gxtb_support[key] = r.returncode == 0 and output_is_gxtb(r.stdout)
+    return _gxtb_support[key]
+
+
+def parse_xtb_frequencies(text: str) -> list[float]:
+    """Frequencies in cm^-1 from the last 'eigval :' table of an xTB output, without the zero rows of
+    translation and rotation. Imaginary frequencies are negative."""
+    blocks: list[list[float]] = []
+    inside = False
+    for line in text.splitlines():
+        if line.strip().startswith("eigval :"):
+            if not inside:
+                blocks.append([])
+            blocks[-1] += [float(v) for v in re.findall(r"-?\d+\.\d+", line)]
+            inside = True
+        else:
+            inside = False
+    return [v for v in blocks[-1] if abs(v) > 0.01] if blocks else []
+
+
 def build_xtb_argv(
     job: str,
     opt_level: str,
@@ -497,6 +599,8 @@ def build_xtb_argv(
     xtb_task_cfg: dict = None,
 ) -> list[str]:
     xtb_args: list[str] = []
+    if opt_level not in XTB_OPT_LEVELS:
+        opt_level = "normal"  # what xTB itself does with a word that it does not know
     if job == "hess":
         xtb_args.append("--hess")
     elif job == "ohess":
@@ -512,17 +616,36 @@ def build_xtb_argv(
         xtb_args.extend(["--input", "xcontrol.inp"])
     
     if xtb_task_cfg and xtb_task_cfg.get("include_solvation") == "Yes":
-        solv_model = xtb_task_cfg.get("solvation_model", "gbe")
-        solvent = xtb_task_cfg.get("solvent", "")
-        if solvent:
-            xtb_args.extend([f"--{solv_model}", solvent])
-            
+        xtb_args.extend(xtb_solvent_args(xtb_method, xtb_task_cfg.get("solvation_model", ""),
+                                         xtb_task_cfg.get("solvent", "")))
+
     return xtb_args
 
 
 # CREST 3.1 starts no search unless the command names one. -v3 is the usual search (iMTD-GC) in 3.0 and 3.1.
 _CREST_RUN_TYPES = {"v1", "v2", "v2i", "v3", "v4", "imtdgc", "quick", "squick", "superquick", "mquick", "megaquick",
-                    "nci", "entropy", "mdopt", "purge", "screen", "cregen", "sort"}
+                    "nci", "entropy", "mdopt", "purge", "screen", "cregen", "sort",
+                    "protonate", "deprotonate", "tautomerize", "reactor"}
+
+CREST_MODES = ("Conformer search", "Quick search", "Entropy workflow", "Protonation screening",
+               "Deprotonation screening", "Tautomer screening", "NCI complexes", "Nanoreactor setup")
+_CREST_MODE_FLAGS = {"Protonation screening": "--protonate", "Deprotonation screening": "--deprotonate",
+                     "Tautomer screening": "--tautomerize", "NCI complexes": "--nci"}
+# What each job writes, best file first
+CREST_RESULT_FILES = {"Protonation screening": ("protonated.xyz",), "Deprotonation screening": ("deprotonated.xyz",),
+                      "Tautomer screening": ("tautomers.xyz",)}
+CREST_CONFORMER_FILES = ("crest_best.xyz", "crest_conformers.xyz", "crest_rotamers.xyz")
+
+
+def crest_mode_args(mode: str, density: str = "1.0", length: str = "5.0") -> str:
+    """Extra arguments of a CREST mode. The reactor takes a density in g/cm3 and a length in ps."""
+    if mode == "Nanoreactor setup":
+        return f"--reactor --genpot {float(density):g} --genmtd {float(length):g}"
+    return _CREST_MODE_FLAGS.get(mode, "")
+
+
+def crest_result_files(mode: str) -> tuple[str, ...]:
+    return CREST_RESULT_FILES.get(mode, CREST_CONFORMER_FILES)
 
 
 def crest_search_flag(extra_args: str = "") -> str:
@@ -576,6 +699,7 @@ def build_crest_argv(
     elif crest_search_flag(extra_args):
         crest_args.append(crest_search_flag(extra_args))
     solvent_clean = solvent.strip()
+    solvent_clean = xtb_solvent_name(solvent_clean) or solvent_clean
     solvent_model_l = (solvent_model or "alpb").strip().lower()
     if solvent_clean:
         if solvent_model_l == "gbsa":
@@ -613,6 +737,18 @@ def xtb_thread_worker(
         xtb_queue.put(("done", {"folder": None, "is_scan": False, "job": xtb_task_cfg.get("job", "")}))
         return
 
+    refused = ""
+    try:
+        build_xtb_argv(xtb_task_cfg["job"], opt_level, gfn, chrg, uhf, False, xtb_method, xtb_task_cfg)
+        if (xtb_method or "").strip().lower() == "gxtb" and not xtb_supports_gxtb(xtb_exe):
+            refused = GXTB_MISSING
+    except ValueError as e:
+        refused = str(e)
+    if refused:
+        xtb_queue.put(("error", refused))
+        xtb_queue.put(("done", {"folder": None, "is_scan": False, "job": xtb_task_cfg.get("job", ""), "ok": False}))
+        return
+
     parent_dir = (work_parent_dir or "").strip() or default_xtb_work_parent()
     os.makedirs(parent_dir, exist_ok=True)
     temp_dir = tempfile.mkdtemp(prefix="xtb_run_", dir=parent_dir)
@@ -637,6 +773,7 @@ def xtb_thread_worker(
     xtb_queue.put(("log", f"Working dir: {temp_dir}\n$ {cmd_display}  (stdout → res.out)\n\n"))
 
     res_fh = open(res_out_path, "w", encoding="utf-8", errors="replace")
+    returncode = None
     try:
         try:
             from modules.xtb_installer import build_xtb_subprocess_env
@@ -671,6 +808,7 @@ def xtb_thread_worker(
             except Exception:
                 pass
 
+        returncode = proc.returncode
         time.sleep(0.2)
         if tail_fh is None and os.path.isfile(res_out_path):
             tail_fh = open(res_out_path, "r", encoding="utf-8", errors="replace")
@@ -706,12 +844,18 @@ def xtb_thread_worker(
     except Exception:
         pass
 
+    ok = returncode == 0
+    if not ok:
+        xtb_queue.put(("error", "xTB did not finish normally, so there is no valid result. See the log above."))
     result_xyz = None
     for candidate in ("xtbopt.xyz", "xtblast.xyz"):
         p = os.path.join(temp_dir, candidate)
         if os.path.isfile(p):
             with open(p, encoding="utf-8", errors="replace") as f:
                 result_xyz = f.read()
+            if candidate == "xtblast.xyz":
+                ok = False
+                xtb_queue.put(("error", "The optimization did not converge. The geometry shown is only the last step."))
             break
 
     if result_xyz:
@@ -719,7 +863,7 @@ def xtb_thread_worker(
     elif job in ("opt", "ohess", "scan"):
         xtb_queue.put(("error", "Optimized geometry file was not produced — check the log above."))
 
-    xtb_queue.put(("done", {"folder": temp_dir, "is_scan": is_scan, "job": job}))
+    xtb_queue.put(("done", {"folder": temp_dir, "is_scan": is_scan, "job": job, "ok": ok}))
 
 
 def crest_thread_worker(
@@ -905,7 +1049,7 @@ def crest_thread_worker(
         process_holder[0] = None
 
     result_xyz = None
-    for candidate in ("crest_best.xyz", "crest_conformers.xyz", "crest_rotamers.xyz"):
+    for candidate in crest_result_files(mode):
         p = os.path.join(temp_dir, candidate)
         if os.path.isfile(p):
             with open(p, encoding="utf-8", errors="replace") as f:
@@ -913,8 +1057,11 @@ def crest_thread_worker(
             break
     if result_xyz:
         crest_queue.put(("result", result_xyz))
+    elif mode == "Nanoreactor setup" and os.path.isfile(os.path.join(temp_dir, "rcontrol")):
+        crest_queue.put(("log", "\nCREST wrote rcontrol, the settings for the reactor run with xTB "
+                                "(xtb <structure> --md --input rcontrol).\n"))
     else:
-        crest_queue.put(("error", "CREST did not produce a conformer ensemble file. Check crest.out."))
+        crest_queue.put(("error", f"CREST did not write {' or '.join(crest_result_files(mode))}. Check crest.out."))
 
     try:
         all_files = os.listdir(temp_dir)
@@ -1262,11 +1409,11 @@ def _crest_boltzmann_pcts(rel_kcal_sorted: list[float], temperature_k: float = 2
     return [100.0 * x / z for x in w]
 
 
-def embed_crest_energy_bar_chart(master, energies: list[float]) -> str:
+def embed_crest_energy_bar_chart(master, energies: list[float], temperature_k: float = 298.15) -> str:
     """
     Clear ``master`` and draw an informative CREST energy summary:
     horizontal bars sorted by energy (most stable at top), ΔE labels, E_min in Eh,
-    Boltzmann populations at 298.15 K, and a small lookup table (Rank vs CREST file order).
+    Boltzmann populations at ``temperature_k``, and a small lookup table (Rank vs CREST file order).
 
     Uses matplotlib when available; otherwise a Tk.Canvas approximation.
     Returns "" on success, or a short error / skip reason.
@@ -1292,7 +1439,7 @@ def embed_crest_energy_bar_chart(master, energies: list[float]) -> str:
     # (CREST 1-based index as in XYZ order, ΔE kcal/mol), sorted most stable first
     pairs: list[tuple[int, float]] = sorted(enumerate(rel_kcal, start=1), key=lambda t: t[1])
     dE_sorted = [p[1] for p in pairs]
-    pcts = _crest_boltzmann_pcts(dE_sorted)
+    pcts = _crest_boltzmann_pcts(dE_sorted, temperature_k)
 
     try:
         import matplotlib
@@ -1341,7 +1488,7 @@ def embed_crest_energy_bar_chart(master, energies: list[float]) -> str:
             rows.append([str(i + 1), str(p[0]), f"{p[1]:.3f}", f"{pcts[i]:.2f}"])
         tbl = ax_tbl.table(
             cellText=rows,
-            colLabels=["Rank", "CREST#", "ΔE", "%298K"],
+            colLabels=["Rank", "CREST#", "ΔE", "%"],
             loc="upper center",
             cellLoc="center",
             colLoc="center",
@@ -1350,7 +1497,7 @@ def embed_crest_energy_bar_chart(master, energies: list[float]) -> str:
         tbl.set_fontsize(8)
         tbl.scale(1.05, 1.35)
         ax_tbl.set_title(
-            "Boltzmann % @ 298.15 K\n(ideal gas, ΔE only)",
+            f"Boltzmann % at {temperature_k:g} K\n(from ΔE only, no degeneracy or entropy)",
             fontsize=9,
             pad=6,
         )
@@ -1409,7 +1556,7 @@ def embed_crest_energy_bar_chart(master, energies: list[float]) -> str:
             cv.create_text(pad_l + bw + 6, y0 + row_h // 2, text=f"{de:.2f}", anchor="w",  fill="#0f172a")
         cv.create_text(pad_l + plot_w // 2, h - 22, text="ΔE (kcal/mol) vs lowest",  fill="#475569")
         top3 = ", ".join(f"#{pairs[j][0]}:{pcts[j]:.1f}%" for j in range(min(3, n)))
-        cv.create_text(pad_l, h - 6, text=f"Boltzmann @298K (top 3): {top3}", anchor="w",  fill="#475569")
+        cv.create_text(pad_l, h - 6, text=f"Boltzmann at {temperature_k:g} K (top 3): {top3}", anchor="w",  fill="#475569")
         master.update_idletasks()
         return ""
     except Exception as exc:

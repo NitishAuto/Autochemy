@@ -13,15 +13,17 @@ the AutoChemy project, excluding third-party components.
 This license does NOT apply to external modules or third-party software
 bundled with or used by AutoChemy, including but not limited to:
 
-- Contents of the external_modules/ directory (e.g. CREST, xTB/g-xTB, ASE,
-  and other upstream packages)
-- Third-party executables, libraries, parameter files, or data shipped
-  alongside AutoChemy (e.g. crest.exe, xtb.exe, and related binaries)
+- Contents of the external_modules/ directory (for example the source code of
+  CREST)
+- Third-party executables, libraries, parameter files, or data that AutoChemy
+  downloads on request or that you install yourself (for example xTB, g-xTB
+  and ASE)
 - Any other software whose license appears in its own directory or from
   its original authors
 
 Those components remain under their respective licenses (for example
-LGPL-3.0 for CREST and GPL-3.0 for xTB/g-xTB as provided in their folders).
+LGPL-3.0-or-later for xTB and CREST, GPL-3.0 for g-xTB, and LGPL-2.1-or-later
+for ASE; the license files of each project are decisive).
 You must comply with each third-party license when using, copying, or
 distributing those components. AutoChemy Code and external modules are
 distributed together for convenience only; combining them does not place

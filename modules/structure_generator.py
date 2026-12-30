@@ -35,7 +35,60 @@ SOLVENT_MOLAR_MASSES = {
     "n-octane / octane": 114.23,
     "tetrahydrofuran / thf": 72.11,
     "toluene": 92.14,
+    "water / h2o": 18.015,
 }
+
+MIN_VACUUM = 6.0  # Å without atoms along a cell vector; wider than the layers of common crystals
+SLAB_MARGIN = 2.0  # Å between the outermost atoms of the structure and the atoms of the solvent
+SIDE_MARGIN = 1.0  # Å to a side of the cell, so molecules stay 2 Å away from their periodic images
+
+
+def vacuum_gaps(atoms):
+    """The widest empty layer along each cell vector: (axis, start, width, height).
+
+    Start and width are fractions of the cell vector, and the layer may pass through the end of the cell.
+    The height in Å is measured at a right angle to the layer, so it is right for tilted cells too.
+    """
+    import numpy as np
+
+    cell = np.asarray(atoms.get_cell(), dtype=float)
+    volume = abs(float(np.linalg.det(cell)))
+    if volume <= 1.0e-8 or not len(atoms):
+        return []
+    fractions = np.asarray(atoms.get_positions(), dtype=float) @ np.linalg.inv(cell)
+    out = []
+    for axis in range(3):
+        values = np.sort(fractions[:, axis] % 1.0)
+        gaps = np.append(values[1:], values[0] + 1.0) - values
+        widest = int(gaps.argmax())
+        area = float(np.linalg.norm(np.cross(cell[axis - 2], cell[axis - 1])))
+        out.append((axis, float(values[widest]), float(gaps[widest]), float(gaps[widest]) * volume / area))
+    return out
+
+
+def solvent_region(atoms):
+    """Packmol lines for the widest empty layer, and its volume in Å³. ([], 0.0) without room for solvent."""
+    import numpy as np
+
+    gaps = vacuum_gaps(atoms)
+    if not gaps:
+        return [], 0.0
+    axis, start, width, height = max(gaps, key=lambda gap: gap[3])
+    if height < MIN_VACUUM:
+        return [], 0.0
+    cell = np.asarray(atoms.get_cell(), dtype=float)
+    lines = []
+    for i in range(3):
+        normal = np.cross(cell[i - 2], cell[i - 1])
+        normal = normal / np.linalg.norm(normal) * np.sign(np.linalg.det(cell))
+        thickness = float(normal @ cell[i])
+        low, high, margin = (start, start + width, SLAB_MARGIN) if i == axis else (0.0, 1.0, SIDE_MARGIN)
+        plane = " ".join(f"{value:.6f}" for value in normal)
+        lines.append(f"over plane {plane} {low * thickness + margin:.6f}")
+        lines.append(f"below plane {plane} {high * thickness - margin:.6f}")
+    # A molecule reaches about 1 Å beyond its atoms, so that much of the margin at the structure is filled too
+    area = float(np.linalg.norm(np.cross(cell[axis - 2], cell[axis - 1])))
+    return lines, area * (height - 2.0 * (SLAB_MARGIN - 1.0))
 
 
 class EmbeddedASEGUIWindow:
@@ -354,18 +407,7 @@ class StructureGeneratorModule(BaseModule):
         self._reset_images_to_current_frame()
 
         atoms = self._ase_guis[0].atoms if self._ase_guis else self._images[0]
-        import numpy as np
-
-        positions = np.asarray(atoms.get_positions(), dtype=float)
-        cell = np.asarray(atoms.get_cell(), dtype=float)
-        vacuum_axes = []
-        for axis, name in enumerate(("x", "y", "z")):
-            cell_length = float(np.linalg.norm(cell[axis]))
-            if cell_length <= 1.0e-8 or positions.size == 0:
-                continue
-            coordinate_span = float(positions[:, axis].max() - positions[:, axis].min())
-            if coordinate_span < 0.7 * cell_length:
-                vacuum_axes.append(name)
+        vacuum_axes = ["xyz"[axis] for axis, _start, _width, height in vacuum_gaps(atoms) if height >= MIN_VACUUM]
 
         if not vacuum_axes:
             messagebox.showinfo(
@@ -391,18 +433,7 @@ class StructureGeneratorModule(BaseModule):
         self._reset_images_to_current_frame()
 
         atoms = self._ase_guis[0].atoms if self._ase_guis else self._images[0]
-        import numpy as np
-
-        positions = np.asarray(atoms.get_positions(), dtype=float)
-        cell = np.asarray(atoms.get_cell(), dtype=float)
-        vacuum_axes = []
-        for axis, name in enumerate(("x", "y", "z")):
-            cell_length = float(np.linalg.norm(cell[axis]))
-            if cell_length <= 1.0e-8 or positions.size == 0:
-                continue
-            coordinate_span = float(positions[:, axis].max() - positions[:, axis].min())
-            if coordinate_span < 0.7 * cell_length:
-                vacuum_axes.append(name)
+        vacuum_axes = ["xyz"[axis] for axis, _start, _width, height in vacuum_gaps(atoms) if height >= MIN_VACUUM]
 
         if vacuum_axes:
             proceed = messagebox.askyesno(
@@ -590,17 +621,7 @@ class StructureGeneratorModule(BaseModule):
         self._reset_images_to_current_frame()
 
         atoms = self._ase_guis[0].atoms if self._ase_guis else self._images[0]
-        import numpy as np
-
-        positions = np.asarray(atoms.get_positions(), dtype=float)
-        cell = np.asarray(atoms.get_cell(), dtype=float)
-        cell_volume = abs(float(np.linalg.det(cell)))
-        if cell_volume <= 1.0e-8 or positions.size == 0:
-            return 0.0
-        cell_lengths = np.linalg.norm(cell, axis=1)
-        occupied_lengths = positions.max(axis=0) - positions.min(axis=0)
-        occupied_volume = float(np.prod(np.minimum(occupied_lengths, cell_lengths)))
-        return max(0.0, cell_volume - occupied_volume)
+        return solvent_region(atoms)[1]
 
     def _find_packmol(self):
         executable = shutil.which("packmol")
@@ -642,26 +663,6 @@ class StructureGeneratorModule(BaseModule):
                 continue
         return None
 
-    def _packmol_box(self, atoms, vacuum_axes):
-        import numpy as np
-
-        positions = np.asarray(atoms.get_positions(), dtype=float)
-        cell = np.asarray(atoms.get_cell(), dtype=float)
-        lengths = np.linalg.norm(cell, axis=1)
-        lower = np.zeros(3, dtype=float)
-        upper = lengths.copy()
-        spans = positions.max(axis=0) - positions.min(axis=0)
-        gaps = lengths - spans
-        axis = max(vacuum_axes, key=lambda name: gaps["xyz".index(name)])
-        index = "xyz".index(axis)
-        left_gap = positions[:, index].min()
-        right_gap = lengths[index] - positions[:, index].max()
-        if right_gap >= left_gap:
-            lower[index] = positions[:, index].max()
-        else:
-            upper[index] = positions[:, index].min()
-        return lower, upper
-
     def _run_packmol(self, setup, executable):
         try:
             import io
@@ -681,8 +682,9 @@ class StructureGeneratorModule(BaseModule):
             cation_atoms = Atoms([Atom(cation, position=(0.0, 0.0, 0.0))])
             anion_atoms = Atoms([Atom(anion, position=(0.0, 0.0, 0.0))])
             active_atoms = self._ase_guis[0].atoms if self._ase_guis else self._images[0]
-            lower, upper = self._packmol_box(active_atoms, setup["vacuum_axes"])
-            box = " ".join(f"{value:.6f}" for value in (*lower, *upper))
+            region = "".join(f"  {line}\n" for line in solvent_region(active_atoms)[0])
+            if not region:
+                raise ValueError("The structure has no vacuum that solvent could fill.")
 
             temp_root = os.path.join(
                 os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -709,15 +711,15 @@ class StructureGeneratorModule(BaseModule):
                     f"output {output_path}\n"
                     f"structure {solvent_path}\n"
                     f"  number {int(setup['molecule_count'])}\n"
-                    f"  inside box {box}\n"
+                    f"{region}"
                     "end structure\n"
                     f"structure {cation_path}\n"
                     f"  number {int(setup['cation_count'])}\n"
-                    f"  inside box {box}\n"
+                    f"{region}"
                     "end structure\n"
                     f"structure {anion_path}\n"
                     f"  number {int(setup['anion_count'])}\n"
-                    f"  inside box {box}\n"
+                    f"{region}"
                     "end structure\n"
                 )
                 result = subprocess.run(

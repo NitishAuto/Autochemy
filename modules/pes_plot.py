@@ -8989,7 +8989,7 @@ class PESPlotModule(BaseModule):
                     nums = re.findall(r"[-+]?\d*\.\d+|\d+", temp_str)
                     if nums:
                         T_val = float(nums[0])
-                        T = T_val if "C" not in temp_str.upper() and "c" not in temp_str.lower() else T_val + 273.15
+                        T = T_val + 273.15 if re.search(r"\d\s*(°|deg\w*)?\s*C(elsius)?\b", temp_str, re.I) else T_val
                 if T <= 0: return
                 k_B = 1.380649e-23
                 h = 6.62607015e-34
@@ -9312,8 +9312,8 @@ class PESPlotModule(BaseModule):
             "png": [("PNG", "*.png"), ("All", "*.*")],
             "svg": [("SVG", "*.svg"), ("All", "*.*")],
             "pdf": [("PDF", "*.pdf"), ("All", "*.*")],
-            "tif": [("TIFF", "*.tif;*.tiff"), ("All", "*.*")],
-            "tiff": [("TIFF", "*.tif;*.tiff"), ("All", "*.*")],
+            "tif": [("TIFF", "*.tif *.tiff"), ("All", "*.*")],
+            "tiff": [("TIFF", "*.tif *.tiff"), ("All", "*.*")],
             "webp": [("WebP", "*.webp"), ("All", "*.*")],
         }
         if ft == "tiff":

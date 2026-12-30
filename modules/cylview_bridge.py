@@ -43,14 +43,16 @@ CYLVIEW_CREDITS = {
 AUTOCHEMY_CREDITS = {
     "key": "autochemy",
     "name": "AutoChemy — Computational Chemistry Suite",
-    "author": "AutoChemy Developers",
+    "author": "Nitish Kumar Singh, Saurabh Negi, Anson Thomas",
     "url": "https://github.com/NitishAuto/Autochemy",
     "acs": (
-        "AutoChemy: Modular Computational Chemistry Workflow and Publication Studio "
+        "Singh, N. K.; Negi, S.; Thomas, A. AutoChemy: Computational Chemistry Suite, 2026 "
         "(https://github.com/NitishAuto/Autochemy)."
     ),
     "bibtex": (
         "@software{autochemy,\n"
+        "  author = {Singh, Nitish Kumar and Negi, Saurabh and Thomas, Anson},\n"
+        "  year = {2026},\n"
         "  title = {{AutoChemy: Computational Chemistry Suite}},\n"
         "  url = {https://github.com/NitishAuto/Autochemy}\n"
         "}"

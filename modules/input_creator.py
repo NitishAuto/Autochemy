@@ -41,7 +41,7 @@ import webbrowser
 import math
 
 from modules import mol_editor_engine as geometry_text
-from modules import responsive, ui_level, xtb_support
+from modules import credits, responsive, ui_level, xtb_support
 from modules.autochemy_viewer import AutoChemyViewer
 from modules.software_manager import SoftwareManager, SoftwarePathDialog, show_software_not_found_dialog
 from modules.bond_reference import show_bond_chart, show_bond_query
@@ -369,7 +369,6 @@ echo %time%: Script completed successfully. >> "%SCRIPT_DIR%\\{job_name}_master.
 _GAUSSIAN_DISP = {
     "D3ZERO": "empiricaldispersion=gd3",
     "D3BJ": "empiricaldispersion=gd3bj",
-    "D4": "empiricaldispersion=gd4",
 }
 
 PERIODIC_TABLE = {
@@ -693,29 +692,29 @@ FUNCTIONAL_DATA = {
     'REVPBE': {'family': 'GGA', 'developer': 'Zhang-Yang', 'hf': '0%', 'desc': 'Modified PBE for better atomization energies.'},
     'BP86': {'family': 'GGA', 'developer': 'Becke/Perdew', 'hf': '0%', 'desc': 'Excellent classical GGA for transition metal complexes and geometries.'},
     'OLYP': {'family': 'GGA', 'developer': 'Handy-Cohen/Lee-Yang-Parr', 'hf': '0%', 'desc': 'OPTX exchange. Good for spin-state energetics.'},
-    'GLYP': {'family': 'GGA', 'developer': 'Various', 'hf': '0%', 'desc': 'Generic GGA formulation.'},
+    'GLYP': {'family': 'GGA', 'developer': 'Gill/Lee-Yang-Parr', 'hf': '0%', 'desc': 'Gill 1996 exchange with LYP correlation.'},
     'XLYP': {'family': 'GGA', 'developer': 'Xu-Goddard', 'hf': '0%', 'desc': 'Extended LYP functional.'},
     'PW91': {'family': 'GGA', 'developer': 'Perdew-Wang', 'hf': '0%', 'desc': 'Older GGA, largely superseded by PBE.'},
-    'PWP': {'family': 'GGA', 'developer': 'Perdew-Wang', 'hf': '0%', 'desc': 'Variant of PW91.'},
+    'PWP': {'family': 'GGA', 'developer': 'Perdew-Wang/Perdew', 'hf': '0%', 'desc': 'PW91 exchange with Perdew 1986 correlation.'},
     'mPWPW': {'family': 'GGA', 'developer': 'Adamo-Barone', 'hf': '0%', 'desc': 'Modified PW91 for non-covalent interactions.'},
     'mPWLYP': {'family': 'GGA', 'developer': 'Adamo-Barone', 'hf': '0%', 'desc': 'Modified PW exchange with LYP correlation.'},
     
     # Hybrid GGA
     'B3LYP': {'family': 'Hybrid GGA', 'developer': 'Becke/Lee-Yang-Parr', 'hf': '20%', 'desc': 'The most popular hybrid functional. Good general-purpose chemistry.'},
     'B3LYP/G': {'family': 'Hybrid GGA', 'developer': 'Becke/Lee-Yang-Parr', 'hf': '20%', 'desc': 'Gaussian version of B3LYP.'},
-    'PBE0': {'family': 'Hybrid GGA', 'developer': 'Perdew-Burke-Ernzerhof', 'hf': '25%', 'desc': 'Parameter-free hybrid. Excellent for general organics and reaction barriers.'},
+    'PBE0': {'family': 'Hybrid GGA', 'developer': 'Adamo-Barone', 'hf': '25%', 'desc': 'Parameter-free hybrid. Excellent for general organics and reaction barriers.'},
     'BHLYP': {'family': 'Hybrid GGA', 'developer': 'Becke/Lee-Yang-Parr', 'hf': '50%', 'desc': 'Half-and-half hybrid. Good for transition states.'},
-    'B1LYP': {'family': 'Hybrid GGA', 'developer': 'Becke/Lee-Yang-Parr', 'hf': '25%', 'desc': '1-parameter hybrid of BLYP.'},
+    'B1LYP': {'family': 'Hybrid GGA', 'developer': 'Adamo-Barone', 'hf': '25%', 'desc': '1-parameter hybrid of BLYP.'},
     'O3LYP': {'family': 'Hybrid GGA', 'developer': 'Handy-Cohen', 'hf': '11.6%', 'desc': 'Hybrid leveraging OPTX exchange.'},
     'X3LYP': {'family': 'Hybrid GGA', 'developer': 'Xu-Goddard', 'hf': '21.8%', 'desc': 'Extended hybrid. Slightly outperforms B3LYP for heats of formation.'},
     'B1P': {'family': 'Hybrid GGA', 'developer': 'Becke/Perdew', 'hf': '25%', 'desc': '1-parameter hybrid.'},
     'B3P': {'family': 'Hybrid GGA', 'developer': 'Becke/Perdew', 'hf': '20%', 'desc': '3-parameter hybrid variant.'},
     'B3PW': {'family': 'Hybrid GGA', 'developer': 'Becke-Perdew-Wang', 'hf': '20%', 'desc': 'Uses PW91 correlation instead of LYP.'},
-    'PW1PW': {'family': 'Hybrid GGA', 'developer': 'Perdew-Wang', 'hf': '25%', 'desc': '1-parameter hybrid of PW91.'},
+    'PW1PW': {'family': 'Hybrid GGA', 'developer': 'Adamo-Barone', 'hf': '25%', 'desc': '1-parameter hybrid of PW91.'},
     'mPW1PW': {'family': 'Hybrid GGA', 'developer': 'Adamo-Barone', 'hf': '25%', 'desc': 'Modified PW91 1-parameter hybrid.'},
     'mPW1LYP': {'family': 'Hybrid GGA', 'developer': 'Adamo-Barone', 'hf': '25%', 'desc': 'Modified PW exchange, LYP correlation hybrid.'},
-    'REVPBE0': {'family': 'Hybrid GGA', 'developer': 'Zhang-Yang', 'hf': '25%', 'desc': 'Hybrid constructed from revPBE.'},
-    'REVPBE38': {'family': 'Hybrid GGA', 'developer': 'Perdew', 'hf': '38%', 'desc': 'Hybrid with 38% exact exchange for better barriers.'},
+    'REVPBE0': {'family': 'Hybrid GGA', 'developer': 'Goerigk-Grimme', 'hf': '25%', 'desc': 'Hybrid of revPBE with 25% exact exchange (Goerigk, Grimme 2011).'},
+    'REVPBE38': {'family': 'Hybrid GGA', 'developer': 'Goerigk-Grimme', 'hf': '37.5%', 'desc': 'Hybrid of revPBE with 37.5% exact exchange.'},
     'BHANDHLYP': {'family': 'Hybrid GGA', 'developer': 'Becke', 'hf': '50%', 'desc': 'Half-and-half hybrid. Often used for excited states and highly localized radicals.'},
     
     # Meta GGA
@@ -723,8 +722,8 @@ FUNCTIONAL_DATA = {
     'TPSS': {'family': 'Meta GGA', 'developer': 'Tao-Perdew-Staroverov-Scuseria', 'hf': '0%', 'desc': 'Standard meta-GGA. Good for atomization energies.'},
     'revTPSS': {'family': 'Meta GGA', 'developer': 'Perdew', 'hf': '0%', 'desc': 'Revised TPSS functional.'},
     'B97M-V': {'family': 'Meta GGA', 'developer': 'Mardirossian-Head-Gordon', 'hf': '0%', 'desc': 'Combinatorially optimized meta-GGA. Great for non-covalent interactions.'},
-    'B97M-D3BJ': {'family': 'Meta GGA', 'developer': 'Head-Gordon', 'hf': '0%', 'desc': 'B97M specifically parameterized with D3(BJ).'},
-    'B97M-D4': {'family': 'Meta GGA', 'developer': 'Head-Gordon', 'hf': '0%', 'desc': 'B97M parameterized with D4 dispersion.'},
+    'B97M-D3BJ': {'family': 'Meta GGA', 'developer': 'Najibi-Goerigk', 'hf': '0%', 'desc': 'B97M-V with D3(BJ) in place of VV10.'},
+    'B97M-D4': {'family': 'Meta GGA', 'developer': 'Najibi-Goerigk', 'hf': '0%', 'desc': 'B97M-V with D4 in place of VV10.'},
     'SCAN': {'family': 'Meta GGA', 'developer': 'Perdew (Strongly Constrained)', 'hf': '0%', 'desc': 'Strongly Constrained and Appropriately Normed. Excellent non-empirical meta-GGA.'},
     'MN15-L': {'family': 'Meta GGA', 'developer': 'Minnesota (Truhlar)', 'hf': '0%', 'desc': 'Local meta-GGA. Designed for strong multi-reference character systems.'},
     
@@ -739,19 +738,19 @@ FUNCTIONAL_DATA = {
     # Range-Separated
     'CAM-B3LYP': {'family': 'Range-Separated', 'developer': 'Handy', 'hf': '19-65%', 'desc': 'Coulomb-attenuating method. Standard choice for TD-DFT (Excited States) and charge-transfer.'},
     'wB97': {'family': 'Range-Separated', 'developer': 'Head-Gordon', 'hf': '0-100%', 'desc': 'Range-separated hybrid.'},
-    'wB97X': {'family': 'Range-Separated', 'developer': 'Head-Gordon', 'hf': '16-100%', 'desc': 'Includes short-range exact exchange.'},
-    'wB97X-D3': {'family': 'Range-Separated', 'developer': 'Head-Gordon', 'hf': '19-100%', 'desc': 'One of the MOST accurate all-around functionals for energetics.'},
-    'wB97X-D4': {'family': 'Range-Separated', 'developer': 'Head-Gordon / Grimme', 'hf': '19-100%', 'desc': 'wB97X coupled with D4 dispersion.'},
-    'wB97X-V': {'family': 'Range-Separated', 'developer': 'Mardirossian-Head-Gordon', 'hf': '16-100%', 'desc': 'wB97X with VV10 non-local correlation.'},
-    'wB97X-D3BJ': {'family': 'Range-Separated', 'developer': 'Head-Gordon', 'hf': '19-100%', 'desc': 'Standard wB97X-D3 with Becke-Johnson damping.'},
-    'wB97M-D4': {'family': 'Range-Separated', 'developer': 'Head-Gordon', 'hf': '15-100%', 'desc': 'Range-separated hybrid meta-GGA with D4.'},
+    'wB97X': {'family': 'Range-Separated', 'developer': 'Head-Gordon', 'hf': '15.8-100%', 'desc': 'Includes short-range exact exchange.'},
+    'wB97X-D3': {'family': 'Range-Separated', 'developer': 'Chai group', 'hf': '19.6-100%', 'desc': 'Refit of wB97X with D3 dispersion (zero damping).'},
+    'wB97X-D4': {'family': 'Range-Separated', 'developer': 'Najibi-Goerigk', 'hf': '16.7-100%', 'desc': 'wB97X-V with D4 in place of VV10.'},
+    'wB97X-V': {'family': 'Range-Separated', 'developer': 'Mardirossian-Head-Gordon', 'hf': '16.7-100%', 'desc': 'Range-separated hybrid with VV10 non-local correlation.'},
+    'wB97X-D3BJ': {'family': 'Range-Separated', 'developer': 'Najibi-Goerigk', 'hf': '16.7-100%', 'desc': 'wB97X-V with D3(BJ) in place of VV10.'},
+    'wB97M-D4': {'family': 'Range-Separated', 'developer': 'Najibi-Goerigk', 'hf': '15-100%', 'desc': 'wB97M-V with D4 in place of VV10.'},
     'LC-BLYP': {'family': 'Range-Separated', 'developer': 'Hirao', 'hf': '0-100%', 'desc': 'Long-range corrected BLYP.'},
     'LC-PBE': {'family': 'Range-Separated', 'developer': 'Scuseria', 'hf': '0-100%', 'desc': 'Long-range corrected PBE.'},
     
     # Composite
-    'PBEh-3c': {'family': 'Composite', 'developer': 'Grimme', 'hf': '42%', 'desc': 'Ultra-fast composite method for huge molecules. Uses mini-basis set intrinsically.'},
+    'PBEh-3c': {'family': 'Composite', 'developer': 'Grimme', 'hf': '42%', 'desc': 'Fast composite method for large molecules. Uses the def2-mSVP basis set.'},
     'r2SCAN-3c': {'family': 'Composite', 'developer': 'Grimme', 'hf': '0%', 'desc': 'Robust meta-GGA composite scheme for geometries and frequencies of large systems.'},
-    'wB97X-3c': {'family': 'Composite', 'developer': 'Grimme', 'hf': '16-100%', 'desc': 'Modern composite method.'}
+    'wB97X-3c': {'family': 'Composite', 'developer': 'Grimme', 'hf': '16.7-100%', 'desc': 'Composite method with the vDZP basis set and D4 dispersion.'}
 }
 
 BASIS_SET_DATA = {
@@ -1694,7 +1693,8 @@ class InputCreatorModule5:
         self.SEMIEMPIRICAL = ['GFN-xTB','GFN2-xTB','g-xTB','XTB','GFN1-xTB','GFN0-xTB','PM3','AM1']
         self.SOLVENTS = list(SOLVENT_DATA.keys())
 
-        self.DISPERSION_MAP = {'None': '', 'Grimme D3': 'D3', 'Grimme D3 (BJ)': 'D3BJ', 'Grimme D4': 'D4'}
+        self.DISPERSION_MAP = {'None': '', 'Grimme D3 (BJ)': 'D3BJ', 'Grimme D3 (zero damping)': 'D3ZERO', 'Grimme D4': 'D4',
+                               'Grimme D3': 'D3BJ'}  # the last one is in older sessions; ORCA reads D3 as D3BJ
         self.RI_MAP = {'None': '', 'RI': 'RI', 'RIJK': 'RIJK', 'RIJCOSX': 'RIJCOSX'}
 
         self.saved_machines = {}
@@ -2499,10 +2499,10 @@ class InputCreatorModule5:
         self._last_local_job_out = ""
         self.xtb_opt_level = tk.StringVar(value="normal")
         self.xtb_gfn_level = tk.StringVar(value="2")
-        self.xtb_method = tk.StringVar(value="gxtb")
+        self.xtb_method = tk.StringVar(value="gfn2")
         self.xtb_version_choice = tk.StringVar(value=xtb_support.default_xtb_version_label())
         self.xtb_energy_unit = tk.StringVar(value="kcal/mol")
-        self.xtb_solvation_model = tk.StringVar(value="gbe")
+        self.xtb_solvation_model = tk.StringVar(value="alpb")
         self.xtb_exe_path = tk.StringVar(
             value=xtb_support.find_xtb_exe(xtb_support.default_xtb_version_label()) or ""
         )
@@ -3450,7 +3450,7 @@ class InputCreatorModule5:
         f1 = tk.Frame(grid_f, bg="#ffffff")
         f1.grid(row=0, column=0, sticky="ew", padx=(0,5), pady=(0,5))
         add_info_label(f1, "Dispersion Correction:", "Grimme's D3(BJ) or D4 are highly recommended for DFT fields to capture non-covalent interactions (free of charge).", pady=(0,0))
-        ttk.Combobox(f1, textvariable=self.dispersion, values=list(self.DISPERSION_MAP.keys())).pack(fill=tk.X)
+        ttk.Combobox(f1, textvariable=self.dispersion, values=[k for k in self.DISPERSION_MAP if k != "Grimme D3"]).pack(fill=tk.X)
 
         f2 = tk.Frame(grid_f, bg="#ffffff")
         f2.grid(row=0, column=1, sticky="ew", padx=(5,0), pady=(0,5))
@@ -3496,9 +3496,17 @@ class InputCreatorModule5:
             if "cc-p" in bas and "aug-" not in bas and ri != "None" and aux == "def2/J":
                 w.append("⚠ Warning: Correlation consistent basis needs /C or /JK aux basis")
                 
+            from modules.orca_corrections import NO_D3, NO_D3ZERO, ONLY_D3ZERO, OWN_DISPERSION
+            if disp != "None" and "3c" not in func_data and OWN_DISPERSION.search(func):
+                w.append(f"★ {func} already contains its own dispersion correction. It will be left as it is.")
+            elif "BJ" in disp and func in ONLY_D3ZERO:
+                w.append(f"★ ORCA has no D3(BJ) parameters for {func}. The input will use D3 with zero damping.")
+            elif "D3" in disp and func in (NO_D3ZERO if "zero" in disp else NO_D3):
+                w.append(f"★ ORCA has no parameters for {func} with this D3. The input will use D4.")
+
             if is_minnesota:
                 if disp != "None" and "D3" in disp:
-                    w.append("★ Recommendation: Minnesota functionals intrinsically account for dispersion, D3BJ is generally not required.")
+                    w.append("★ Recommendation: Minnesota functionals intrinsically account for dispersion, an added correction is optional.")
                 if grid not in ["defgrid3"]:
                     w.append("⚠ Warning: Minnesota functionals heavily depend on the integration grid. defgrid3 is highly recommended.")
             
@@ -3669,15 +3677,7 @@ class InputCreatorModule5:
         self.local_orca_status_lbl.pack(side=tk.LEFT, fill=tk.X)
         
         def _show_orca_citation(event=None):
-            import tkinter.messagebox as messagebox
-            msg = (
-                "ORCA developed by Dr. Neese and Co-Workers at Max Planck Institute of Kohlenforschung\n\n"
-                "1. Neese, F.\n"
-                "   Software update: the ORCA program system, version 6.0\n"
-                "   WIRES Comput. Molec. Sci. 2025 15(1), e70019\n"
-                "   doi.org/10.1002/wcms.70019"
-            )
-            messagebox.showinfo("ORCA Citation", msg, parent=self.frame)
+            credits.show(self.frame, "orca")
 
         self.lbl_orca_citation = ttk.Label(status_row, text="(i)", font=("Segoe UI", 9, "bold"), foreground="#0055D4", cursor="hand2")
         self.lbl_orca_citation.pack(side=tk.LEFT, padx=(4, 0))
@@ -4050,6 +4050,7 @@ class InputCreatorModule5:
             width=8,
         )
         self.xtb_method_combo.pack(side=tk.LEFT, padx=(0, 12))
+        self.xtb_method_combo.bind("<<ComboboxSelected>>", lambda _e: self._fit_xtb_solvation_model())
 
         self.xtb_include_solvation = tk.StringVar(value="No")
         self.xtb_solvation_label = ttk.Label(run_btn_frame, text="Include Solvation:")
@@ -4650,7 +4651,7 @@ class InputCreatorModule5:
         ttk.Label(body, text="Opt Level:").grid(row=2, column=0, sticky="w", pady=4)
         opt_cb = ttk.Combobox(
             body,
-            values=["normal", "tight", "vtight", "extreme", "loose", "vloose"],
+            values=list(xtb_support.XTB_OPT_LEVELS),
             state="readonly",
             width=12,
         )
@@ -4663,9 +4664,9 @@ class InputCreatorModule5:
         en_cb.grid(row=3, column=1, sticky="w", pady=4)
 
         ttk.Label(body, text="Solvation Model:").grid(row=4, column=0, sticky="w", pady=4)
-        solv_cb = ttk.Combobox(body, values=["gbe", "cosmo", "alpb"], state="readonly", width=12)
-        if not hasattr(self, "xtb_solvation_model"): self.xtb_solvation_model = tk.StringVar(value="gbe")
-        solv_cb.set(self.xtb_solvation_model.get())
+        solv_cb = ttk.Combobox(body, values=xtb_support.xtb_solvent_models(self.xtb_method.get()), state="readonly", width=12)
+        if not hasattr(self, "xtb_solvation_model"): self.xtb_solvation_model = tk.StringVar(value="alpb")
+        solv_cb.set(self.xtb_solvation_model.get() if self.xtb_solvation_model.get() in solv_cb["values"] else solv_cb["values"][0])
         solv_cb.grid(row=4, column=1, sticky="w", pady=4)
 
         ttk.Label(body, text="xTB executable:").grid(row=5, column=0, sticky="w", pady=4)
@@ -6857,6 +6858,9 @@ class InputCreatorModule5:
         temp_dir = tempfile.mkdtemp(prefix="neb_xtb_", dir=work_parent)
         geom_body = "\n".join(f"{s} {x} {y} {z}" for s, x, y, z in rows)
         xtb_support.write_input_xyz(os.path.join(temp_dir, "input.xyz"), geom_body)
+        if xtb_method == "gxtb" and not xtb_support.xtb_supports_gxtb(xtb_exe):
+            messagebox.showwarning("xTB", xtb_support.GXTB_MISSING)
+            return None
         xtb_args = xtb_support.build_xtb_argv(
             job="opt",
             opt_level=opt_level,
@@ -7400,8 +7404,10 @@ class InputCreatorModule5:
             func = "M062X"
         if func == "M06-L":
             func = "M06L"
-        func_l = func.lower()
-        basis = self.basis.get().strip() or "6-31g**"
+        func_l = {"PBE": "pbepbe", "PBE0": "pbe1pbe", "REVPBE": "revpbepbe", "TPSS": "tpsstpss", "TPSSh": "tpssh",
+                  "revTPSS": "revtpssrevtpss", "PW91": "pw91pw91", "BHLYP": "bhandhlyp", "B3PW": "b3pw91", "B3P": "b3p86",
+                  "mPW1PW": "mpw1pw91", "B3LYP/G": "b3lyp", "wB97X-D3": "wb97xd", "LC-PBE": "lc-wpbe"}.get(func, func.lower())
+        basis = re.sub(r"(?i)^(def2)-", r"\1", self.basis.get().strip()) or "6-31g**"
 
         task = self.task.get()
         st = self.subtask.get()
@@ -7428,10 +7434,9 @@ class InputCreatorModule5:
             f"%chk={chk_path}",
             mem_line,
             f"%nprocshared={nproc}",
-            "",
             f"# {route_body}",
             "",
-            job,
+            f"{job} (for viewing; check the method before running it in Gaussian)",
             "",
             f"{q} {m}",
         ]
@@ -8604,9 +8609,7 @@ class InputCreatorModule5:
 
         mtype = self.method_type.get()
         semi_method = getattr(self, "semi_method", tk.StringVar()).get()
-        # Input Creator now submits xTB keywords through ORCA; the xTB tab still handles direct xTB runs.
-        is_xtb_mode = False
-            
+        # xTB keywords go through ORCA here; the xTB tab handles direct xTB runs.
         orca_p = self.orca_path.get().strip()
         found_orca = '"$(command -v orca || echo orca)"'  # ORCA needs its full path to run in parallel
         if not orca_p or orca_p == "N/A":
@@ -8624,29 +8627,19 @@ class InputCreatorModule5:
             env_setup_lines = []
             if cfg_type == "Modules":
                 env_setup_lines.append("module purge")
-                if is_xtb_mode:
-                    if getattr(self, "xtb_module", tk.StringVar()).get().strip():
-                        env_setup_lines.append(f"module load {self.xtb_module.get().strip()}")
-                else:
-                    if self.mpi_module.get().strip():
-                        env_setup_lines.append(f"module load {self.mpi_module.get().strip()}")
-                    if self.orca_module.get().strip():
-                        orca_cmd = found_orca  # the module knows where ORCA is
-                        env_setup_lines.append(f"module load {self.orca_module.get().strip()}")
+                if self.mpi_module.get().strip():
+                    env_setup_lines.append(f"module load {self.mpi_module.get().strip()}")
+                if self.orca_module.get().strip():
+                    orca_cmd = found_orca  # the module knows where ORCA is
+                    env_setup_lines.append(f"module load {self.orca_module.get().strip()}")
             else:
-                if is_xtb_mode:
-                    xtb_p = getattr(self, "xtb_path", tk.StringVar()).get().strip()
-                    if xtb_p and xtb_p != "N/A":
-                        xtb_p2 = xtb_p.rstrip("/\\")
-                        env_setup_lines.append(f'export PATH="{xtb_p2}:$PATH"')
-                else:
-                    if self.mpi_path.get().strip() and self.mpi_path.get().strip() != "N/A":
-                        mpi_p = self.mpi_path.get().strip().rstrip("/\\")
-                        env_setup_lines.append(f'export PATH="{mpi_p}/bin:$PATH"')
-                        env_setup_lines.append(f'export LD_LIBRARY_PATH="{mpi_p}/lib:$LD_LIBRARY_PATH"')
-                    if self.orca_path.get().strip() and self.orca_path.get().strip() != "N/A":
-                        orca_p2 = self.orca_path.get().strip().rstrip("/\\")
-                        env_setup_lines.append(f'export PATH="{orca_p2}:$PATH"')
+                if self.mpi_path.get().strip() and self.mpi_path.get().strip() != "N/A":
+                    mpi_p = self.mpi_path.get().strip().rstrip("/\\")
+                    env_setup_lines.append(f'export PATH="{mpi_p}/bin:$PATH"')
+                    env_setup_lines.append(f'export LD_LIBRARY_PATH="{mpi_p}/lib:$LD_LIBRARY_PATH"')
+                if self.orca_path.get().strip() and self.orca_path.get().strip() != "N/A":
+                    orca_p2 = self.orca_path.get().strip().rstrip("/\\")
+                    env_setup_lines.append(f'export PATH="{orca_p2}:$PATH"')
             
             env_setup = "\n".join(env_setup_lines)
             
@@ -8659,38 +8652,6 @@ class InputCreatorModule5:
             else:
                 tmpl = SLURM_TEMPLATE
             try:
-                if is_xtb_mode:
-                    xtb_p = getattr(self, "xtb_path", tk.StringVar()).get().strip()
-                    xtb_exe = "xtb"
-                    if xtb_p and xtb_p != "N/A":
-                        xtb_exe = f"{xtb_p}/xtb".replace("\\", "/")
-                        
-                    flags = []
-                    if semi_method == "g-xTB": flags.append("--gxtb")
-                    elif semi_method == "GFN2-xTB": flags.append("--gfn 2")
-                    elif semi_method == "GFN1-xTB": flags.append("--gfn 1")
-                    elif semi_method == "GFN0-xTB": flags.append("--gfn 0")
-                    
-                    task = self.task.get()
-                    if task == "Optimisation": flags.append("--opt")
-                    elif task in ["Frequency", "Optimisation + Frequency", "Transition State (TS)"]: flags.append("--hess")
-                    
-                    chrg = self.charge.get().strip()
-                    try: uhf = str(max(0, int(self.mult.get().strip()) - 1))
-                    except: uhf = "0"
-                    flags.extend([f"--chrg {chrg}", f"--uhf {uhf}"])
-                    
-                    if getattr(self, "solvation", tk.StringVar()).get() == "With solvent":
-                        sv = getattr(self, "solvent", tk.StringVar()).get().strip().lower()
-                        if sv: flags.append(f"--gbe {sv}")
-                        
-                    flag_str = " ".join(flags)
-                    fname = job_file
-                    
-                    tmpl = re.sub(r'\{orca_cmd\}\s+"\{job_name\}\.inp"', '{orca_cmd}', tmpl)
-                    orca_cmd = f'{xtb_exe} "{fname}.xyz" {flag_str}'
-                    orca_cmd_win = orca_cmd
-
                 return tmpl.format(
                     job_name=job_file, queue=self.queue.get(),
                     nodes=self.nodes.get(), nprocs=self.nprocs.get(), time=_script_time(self.time.get(), tmpl),
@@ -8712,32 +8673,20 @@ class InputCreatorModule5:
             
             env_setup_lines = []
             if ws_os == "Windows":
-                if is_xtb_mode:
-                    xtb_p = getattr(self, "xtb_path", tk.StringVar()).get().strip()
-                    if xtb_p and xtb_p != "N/A":
-                        xtb_p2 = xtb_p.rstrip("/\\")
-                        env_setup_lines.append(f'set PATH={xtb_p2};%PATH%')
-                else:
-                    if self.mpi_path.get().strip() and self.mpi_path.get().strip() != "N/A":
-                        mpi_p = self.mpi_path.get().strip().rstrip("/\\")
-                        env_setup_lines.append(f'set PATH={mpi_p}\\bin;%PATH%')
-                    if self.orca_path.get().strip() and self.orca_path.get().strip() != "N/A":
-                        orca_p2 = self.orca_path.get().strip().rstrip("/\\")
-                        env_setup_lines.append(f'set PATH={orca_p2};%PATH%')
+                if self.mpi_path.get().strip() and self.mpi_path.get().strip() != "N/A":
+                    mpi_p = self.mpi_path.get().strip().rstrip("/\\")
+                    env_setup_lines.append(f'set PATH={mpi_p}\\bin;%PATH%')
+                if self.orca_path.get().strip() and self.orca_path.get().strip() != "N/A":
+                    orca_p2 = self.orca_path.get().strip().rstrip("/\\")
+                    env_setup_lines.append(f'set PATH={orca_p2};%PATH%')
             else:
-                if is_xtb_mode:
-                    xtb_p = getattr(self, "xtb_path", tk.StringVar()).get().strip()
-                    if xtb_p and xtb_p != "N/A":
-                        xtb_p2 = xtb_p.rstrip("/\\")
-                        env_setup_lines.append(f'export PATH="{xtb_p2}:$PATH"')
-                else:
-                    if self.mpi_path.get().strip() and self.mpi_path.get().strip() != "N/A":
-                        mpi_p = self.mpi_path.get().strip().rstrip("/\\")
-                        env_setup_lines.append(f'export PATH="{mpi_p}/bin:$PATH"')
-                        env_setup_lines.append(f'export LD_LIBRARY_PATH="{mpi_p}/lib:$LD_LIBRARY_PATH"')
-                    if self.orca_path.get().strip() and self.orca_path.get().strip() != "N/A":
-                        orca_p2 = self.orca_path.get().strip().rstrip("/\\")
-                        env_setup_lines.append(f'export PATH="{orca_p2}:$PATH"')
+                if self.mpi_path.get().strip() and self.mpi_path.get().strip() != "N/A":
+                    mpi_p = self.mpi_path.get().strip().rstrip("/\\")
+                    env_setup_lines.append(f'export PATH="{mpi_p}/bin:$PATH"')
+                    env_setup_lines.append(f'export LD_LIBRARY_PATH="{mpi_p}/lib:$LD_LIBRARY_PATH"')
+                if self.orca_path.get().strip() and self.orca_path.get().strip() != "N/A":
+                    orca_p2 = self.orca_path.get().strip().rstrip("/\\")
+                    env_setup_lines.append(f'export PATH="{orca_p2}:$PATH"')
             
             env_setup = "\n".join(env_setup_lines)
 
@@ -8746,38 +8695,6 @@ class InputCreatorModule5:
             else:
                 tmpl = custom_tmpl if custom_tmpl else (WS_LINUX_SH_SCRATCH if ws_run == "Scratch" else WS_LINUX_SH_DIRECT)
             try:
-                if is_xtb_mode:
-                    xtb_p = getattr(self, "xtb_path", tk.StringVar()).get().strip()
-                    xtb_exe = "xtb"
-                    if xtb_p and xtb_p != "N/A":
-                        xtb_exe = f"{xtb_p}/xtb".replace("\\", "/")
-                        
-                    flags = []
-                    if semi_method == "g-xTB": flags.append("--gxtb")
-                    elif semi_method == "GFN2-xTB": flags.append("--gfn 2")
-                    elif semi_method == "GFN1-xTB": flags.append("--gfn 1")
-                    elif semi_method == "GFN0-xTB": flags.append("--gfn 0")
-                    
-                    task = self.task.get()
-                    if task == "Optimisation": flags.append("--opt")
-                    elif task in ["Frequency", "Optimisation + Frequency", "Transition State (TS)"]: flags.append("--hess")
-                    
-                    chrg = self.charge.get().strip()
-                    try: uhf = str(max(0, int(self.mult.get().strip()) - 1))
-                    except: uhf = "0"
-                    flags.extend([f"--chrg {chrg}", f"--uhf {uhf}"])
-                    
-                    if getattr(self, "solvation", tk.StringVar()).get() == "With solvent":
-                        sv = getattr(self, "solvent", tk.StringVar()).get().strip().lower()
-                        if sv: flags.append(f"--gbe {sv}")
-                        
-                    flag_str = " ".join(flags)
-                    fname = job_file
-                    
-                    tmpl = re.sub(r'\{orca_cmd\}\s+"\{job_name\}\.inp"', '{orca_cmd}', tmpl)
-                    orca_cmd = f'{xtb_exe} "{fname}.xyz" {flag_str}'
-                    orca_cmd_win = orca_cmd
-
                 return tmpl.format(
                     job_name=job_file,
                     scratch_dir=self.scratch_dir.get(),
@@ -9474,7 +9391,7 @@ class InputCreatorModule5:
                 temp_k = (self.crest_temp.get() or "298.15").strip()
                 threads = (self.crest_threads.get() or "4").strip()
                 mode = (self.crest_mode.get() or "Conformer search").strip()
-                mode_flag = {"Conformer search": "", "iMTD-GC": "-v3", "MDOPT": "--mdopt"}.get(mode, "")
+                mode_flag = {"Conformer search": "", "iMTD-GC": "-v3", "MDOPT": "--mdopt ensemble.xyz"}.get(mode, "")
                 solvent_model = (self.crest_solvent_model.get() or "ALPB").strip().lower()
                 solvent = (self.crest_solvent.get() or "").strip()
                 extra = (self.crest_extra_args.get() or "").strip()
@@ -9503,7 +9420,9 @@ class InputCreatorModule5:
                 full_txt = (
                     "# CREST run template (from Input Creator 5)\n"
                     "# Save geometry to input.xyz, then run:\n"
-                    f"# {crest_cmd}\n\n"
+                    f"# {crest_cmd}\n"
+                    + ("# MDOPT optimizes many structures: save them together as ensemble.xyz first.\n" if mode == "MDOPT" else "")
+                    + "\n"
                     f"{xyz}\n"
                 )
                 self.txt_inp.delete("1.0", tk.END)
@@ -10005,6 +9924,12 @@ class InputCreatorModule5:
             return manual
         return xtb_support.find_xtb_exe(self.xtb_version_choice.get())
 
+    def _fit_xtb_solvation_model(self):
+        """Keep the solvent model to one that the chosen xTB method supports."""
+        models = xtb_support.xtb_solvent_models(self.xtb_method.get())
+        if self.xtb_solvation_model.get() not in models:
+            self.xtb_solvation_model.set(models[0])
+
     def _map_xtb_job(self):
         t = self.task.get()
         st = self.subtask.get()
@@ -10018,10 +9943,8 @@ class InputCreatorModule5:
             return "opt"
         if t == "Scan":
             return "scan"
-        if t == "Transition State (TS)":
-            return "opt"
-        if t == "IRC":
-            return "opt"
+        if t in ("Transition State (TS)", "IRC"):
+            return "none"
         return "opt"
 
     def _update_xtb_job_label(self):
@@ -10031,6 +9954,7 @@ class InputCreatorModule5:
             "hess": "Frequencies / Hessian (--hess)",
             "ohess": "Opt + Frequencies (--ohess)",
             "scan": "Relaxed PES scan (--opt + xcontrol)",
+            "none": "not available in xTB (use ORCA with GFN2-xTB)",
         }
         job = self._map_xtb_job()
         self.xtb_job_label.config(text=f"xTB job: {mapping.get(job, job)}")
@@ -10090,14 +10014,17 @@ class InputCreatorModule5:
                 return
 
         xtb_job = self._map_xtb_job()
-
+        if xtb_job == "none":
+            messagebox.showinfo("xTB", "xTB has no transition state search and no IRC.\n\n"
+                                "Use ORCA with the method GFN2-xTB for this task. Nothing was started.")
+            return
 
         opt_level = self.xtb_opt_level.get().strip()
         gfn = self.xtb_gfn_level.get().strip()
         xtb_method = (getattr(self, "xtb_method", None) and self.xtb_method.get() or "gfn2").strip().lower()
 
         if not hasattr(self, "xtb_solvation_model"):
-            self.xtb_solvation_model = tk.StringVar(value="gbe")
+            self.xtb_solvation_model = tk.StringVar(value="alpb")
             
         xtb_task_cfg = {
             "task": self.task.get(),
@@ -10126,8 +10053,10 @@ class InputCreatorModule5:
                         xtb_task_cfg["constraints"].append(
                             f"dihedral: {int(cv['a1'].get())+1}, {int(cv['a2'].get())+1}, "
                             f"{int(cv['a3'].get())+1}, {int(cv['a4'].get())+1}, auto")
-                except Exception:
-                    pass
+                except ValueError:
+                    messagebox.showwarning("xTB", "Every constraint needs whole atom numbers in all of its fields.\n\n"
+                                           "Nothing was started.")
+                    return
 
         missing = self._missing_coordinates()
         if missing:
@@ -10172,6 +10101,15 @@ class InputCreatorModule5:
                     }
             except Exception:
                 pass
+
+        if xtb_job == "scan" and not xtb_task_cfg["scan"]:
+            messagebox.showwarning("xTB", "Fill in the atoms, start, end and steps of the scan.\n\nNothing was started.")
+            return
+        try:
+            xtb_support.build_xtb_argv(xtb_job, opt_level, gfn, chrg, uhf, False, xtb_method, xtb_task_cfg)
+        except ValueError as e:
+            messagebox.showwarning("xTB", f"{e}\n\nNothing was started.")
+            return
 
         self.btn_run_xtb.config(state=tk.DISABLED)
         self.btn_cancel_xtb.config(state=tk.NORMAL)
@@ -10273,7 +10211,7 @@ class InputCreatorModule5:
                     
                     if hasattr(self, "xtb_job_history") and len(self.xtb_job_history) > 0 and self.xtb_job_history[0]["status"] == "In Progress":
                         if self._last_xtb_run_folder:
-                            self.xtb_job_history[0]["status"] = "Completed"
+                            self.xtb_job_history[0]["status"] = "Completed" if content.get("ok", True) else "Failed"
                             self.xtb_job_history[0]["folder_path"] = self._last_xtb_run_folder
                         else:
                             self.xtb_job_history[0]["status"] = "Failed"
@@ -10311,7 +10249,8 @@ class InputCreatorModule5:
                         self._auto_visualize_xtb_result()
                         self.parent.after(400, self._open_xtb_log_in_chemcraft)
 
-                self._show_toast("xTB run finished.")
+                ok = isinstance(content, dict) and content.get("ok", True)
+                self._show_toast("xTB run finished." if ok else "xTB did not finish. See the log.")
                 return
 
         self.parent.after(100, self._poll_xtb_queue)
@@ -10405,11 +10344,7 @@ class InputCreatorModule5:
                     energy_markers.append(float(m.group(1)))
                 except Exception:
                     pass
-            for m in re.finditer(r"(-?\d+\.\d+)\s*cm\^-?1", text):
-                try:
-                    freq_values.append(float(m.group(1)))
-                except Exception:
-                    pass
+            freq_values = xtb_support.parse_xtb_frequencies(text) or freq_values
         if energy_markers:
             lines.append(f"Final total energy: {energy_markers[-1]: .10f} Eh")
             lines.append("")
@@ -10910,39 +10845,7 @@ class InputCreatorModule5:
         canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
 
     def _show_xtb_citation(self):
-        papers = {
-            "GFN2-xTB": "https://doi.org/10.1021/acs.jctc.8b01176",
-            "WIREs overview": "https://doi.org/10.1002/wcms.1493",
-            "GFN1-xTB": "https://doi.org/10.1021/acs.jctc.7b00118",
-        }
-        win = tk.Toplevel(self.parent)
-        win.title("xTB Citation & Acknowledgment")
-        win.geometry("600x320")
-        win.resizable(False, False)
-
-        ttk.Label(win, text="xTB — Extended Tight Binding", font=("Segoe UI", 14, "bold")).pack(pady=(16, 4))
-        ttk.Label(
-            win,
-            text="Developed by Prof. Stefan Grimme and coworkers\n"
-                 "Mulliken Center for Theoretical Chemistry, University of Bonn",
-            font=("Segoe UI", 10), justify="center",
-        ).pack(pady=(0, 12))
-
-        ttk.Separator(win, orient="horizontal").pack(fill=tk.X, padx=20, pady=4)
-        ttk.Label(win, text="Please cite the following papers when using xTB results:",
-                  font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=20, pady=(8, 4))
-
-        refs = [
-            ("GFN2-xTB", "C. Bannwarth, S. Ehlert, S. Grimme, J. Chem. Theory Comput. 2019, 15, 1652-1671"),
-            ("WIREs overview",     "C. Bannwarth et al., WIREs Comput. Mol. Sci. 2020, 11, e01493"),
-            ("GFN1-xTB", "S. Grimme, C. Bannwarth, P. Shushkov, J. Chem. Theory Comput. 2017, 13, 1989-2009"),
-        ]
-        for key, text in refs:
-            row = ttk.Frame(win)
-            row.pack(fill=tk.X, padx=20, pady=2)
-            ttk.Label(row, text=f"• {text}", font=("Segoe UI", 9), wraplength=460).pack(side=tk.LEFT, fill=tk.X, expand=True)
-            ttk.Button(row, text="Open DOI",
-                       command=lambda u=papers[key]: webbrowser.open(u)).pack(side=tk.RIGHT, padx=(8, 0))
+        credits.show(self.parent, "xtb")
 
     def _open_xtb_output_folder(self):
         folder = getattr(self, "_last_xtb_run_folder", None)

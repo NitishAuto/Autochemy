@@ -7,7 +7,14 @@ import re
 
 # Functionals that ORCA knows under another name
 NAMES = {"BHLYP": "BHANDHLYP", "B1P": "B1P86", "B3P": "B3P86", "B3PW": "B3PW91",
-         "MN15": "LIBXC(MN15)", "MN15-L": "LIBXC(MN15L)"}
+         "SCAN": "SCANFUNC", "MN15": "LIBXC(MN15)", "MN15-L": "LIBXC(MN15L)"}
+# These names already say which dispersion correction belongs to the functional. ORCA would replace it without a word.
+OWN_DISPERSION = re.compile(r"-(V|D3|D3BJ|D4|D4REV|3c)$", re.I)
+# ORCA 7.0.0 has no D3 parameters for these and stops. All of them were run with D4.
+NO_D3 = {"B1LYP", "B1P", "B3P", "GLYP", "LC-BLYP", "LC-PBE", "O3LYP", "PW1PW", "PW91", "PWP", "X3LYP", "XLYP", "mPW1LYP",
+         "mPW1PW", "mPWPW", "wB97", "wB97X"}
+NO_D3ZERO = NO_D3 | {"B3PW", "BHANDHLYP", "BHLYP", "OLYP"}
+ONLY_D3ZERO = {"M06", "M06-L", "M06-2X"}  # damping with BJ was never fitted for these
 # Solvents with ALPB parameters, the solvent model for xTB, under the first name in the solvent list
 ALPB = {"1,4-dioxane", "1-octanol", "acetone", "acetonitrile", "aniline", "benzaldehyde", "benzene",
         "carbon disulfide", "chloroform", "dichloromethane", "diethyl ether", "n,n-dimethylformamide",
@@ -83,13 +90,25 @@ def correct(text, a, family="", custom_solvent=False):
             words[0] = "U" + words[0][1:]
 
     if dft:
+        asked = [w for w in words if w.upper() in ("D3", "D3BJ", "D3ZERO", "D4")]
+        if asked and OWN_DISPERSION.search(method):
+            drop(*asked)
+            if not composite:
+                notes.append(f"{method} already contains its own dispersion correction. {asked[0]} was left out.")
+        elif asked and asked[0].upper() in ("D3", "D3BJ") and method in ONLY_D3ZERO or (
+                asked and asked[0].upper() == "D4" and method == "M06-2X"):
+            swap(asked[0], "D3ZERO")
+            notes.append(f"ORCA has no {asked[0]} parameters for {method}. The input uses D3 with zero damping.")
+        elif asked and asked[0].upper() != "D4" and method in (NO_D3ZERO if asked[0].upper() == "D3ZERO" else NO_D3):
+            swap(asked[0], "D4")
+            notes.append(f"ORCA has no {asked[0]} parameters for {method}. The input uses D4.")
         for old, new in NAMES.items():
             if method == old:
                 swap(old, new)
         ri, aux = a.get("ri_approx", "None"), a.get("aux_basis", "None")
         if composite:
             # These methods bring their own basis set, dispersion and RI
-            drop(str(a.get("basis") or ""), "D3", "D3BJ", "D4", "RI", "RIJK", "RIJCOSX", "def2/J", "def2/JK", "AutoAux")
+            drop(str(a.get("basis") or ""), "RI", "RIJK", "RIJCOSX", "def2/J", "def2/JK", "AutoAux")
         elif ri == "None":
             # Without a word ORCA uses RI on its own
             drop("def2/J", "def2/JK", "AutoAux")
@@ -112,7 +131,7 @@ def correct(text, a, family="", custom_solvent=False):
         if a.get("semi_method") == "XTB":
             swap("GFN-XTB", "GFN2-XTB")
     # Second derivatives that ORCA has only numerically
-    numeric = no_forces or semi or vv10 or kind == "MP"
+    numeric = no_forces or semi or vv10 or kind == "MP" or (dft and method == "PW6B95")
     if numeric:
         swap("Freq", "NumFreq")
     if no_forces and shape:
@@ -159,6 +178,9 @@ def correct(text, a, family="", custom_solvent=False):
     if semi and (a.get("prop_nmr") or a.get("prop_polar")):
         drop("NMR", "Polar")
         notes.append("Semiempirical methods give no NMR shifts or polarizabilities in ORCA. They were left out.")
+    if "polar" in [w.lower() for w in words]:
+        drop("Polar")  # the word is new in ORCA 7, the block works in older versions too
+        rest = "\n%elprop\n Polar 1\nend\n" + rest
     if vv10 and a.get("prop_polar"):
         notes.append(f"{method} cannot calculate polarizabilities in ORCA. Choose another functional.")
     return done()

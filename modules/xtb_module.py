@@ -22,7 +22,7 @@ except ImportError:
     app_theme = None  # type: ignore
 
 from modules.base_module import BaseModule
-from modules import xtb_support
+from modules import credits, xtb_support
 
 
 class XTBModule(BaseModule):
@@ -461,7 +461,6 @@ class XTBModule(BaseModule):
         self._on_job_changed()
         self._refresh_scan_atom_entries()
         self._refresh_xtb_settings_summary()
-        self._refresh_crest_settings_summary()
         self._refresh_job_hint()
         if hasattr(self, "btn_vis"):
             self.btn_vis.config(state=tk.NORMAL if self._last_run_folder else tk.DISABLED)
@@ -530,7 +529,7 @@ class XTBModule(BaseModule):
         ttk.Label(body, text="Opt Level:").grid(row=3, column=0, sticky="w", pady=4)
         opt_cb = ttk.Combobox(
             body,
-            values=["normal", "tight", "vtight", "extreme", "loose", "vloose"],
+            values=list(xtb_support.XTB_OPT_LEVELS),
             state="readonly",
             width=12,
         )
@@ -738,8 +737,8 @@ class XTBModule(BaseModule):
                             f"dihedral: {int(cv['a1'].get())}, {int(cv['a2'].get())}, "
                             f"{int(cv['a3'].get())}, {int(cv['a4'].get())}, auto"
                         )
-                except Exception:
-                    pass
+                except ValueError:
+                    raise ValueError("Every constraint needs whole atom numbers in all of its fields.") from None
         if choice == "Relaxed PES scan":
             try:
                 sc_type = self.scan_ctype.get()
@@ -762,8 +761,8 @@ class XTBModule(BaseModule):
                 if sc_constraint:
                     cfg["scan_constraint"] = sc_constraint
                     cfg["scan"] = {"start": sc_start, "end": sc_end, "steps": sc_steps}
-            except Exception:
-                pass
+            except ValueError:
+                raise ValueError("Fill in the atoms, start, end and steps of the scan with numbers.") from None
         return cfg
 
     def _build_scan_meta_from_ui(self) -> dict | None:
@@ -811,7 +810,11 @@ class XTBModule(BaseModule):
             messagebox.showerror("Save XYZ", str(e))
 
     def _save_xcontrol_dialog(self) -> None:
-        txt = self.xcontrol_text()
+        try:
+            txt = self.xcontrol_text()
+        except ValueError as e:
+            messagebox.showwarning("xTB", str(e))
+            return
         if not txt.strip():
             messagebox.showinfo("xcontrol.inp", "No constraints/scan for this job — file would be empty.")
             return
@@ -844,7 +847,11 @@ class XTBModule(BaseModule):
         except ValueError:
             messagebox.showwarning("xTB", "Charge and multiplicity must be integers.")
             return
-        cfg = self._build_task_cfg()
+        try:
+            cfg = self._build_task_cfg()
+        except ValueError as e:
+            messagebox.showwarning("xTB", str(e))
+            return
         use_xc = bool(self.xcontrol_text().strip())
         args = xtb_support.build_xtb_argv(
             cfg["job"], self.xtb_opt_level.get().strip(), self.xtb_gfn_level.get().strip(), chrg, uhf, use_xc
@@ -901,7 +908,11 @@ class XTBModule(BaseModule):
             self._refresh_xtb_install_banner()
             if not exe:
                 return
-        cfg = self._build_task_cfg()
+        try:
+            cfg = self._build_task_cfg()
+        except ValueError as e:
+            messagebox.showwarning("xTB", f"{e}\n\nNothing was started.")
+            return
         job = cfg["job"]
         if not messagebox.askyesno(
             "Run xTB",
@@ -911,7 +922,6 @@ class XTBModule(BaseModule):
             return
 
         self.btn_run.config(state=tk.DISABLED)
-        self.btn_crest.config(state=tk.DISABLED)
         self.btn_stop.config(state=tk.NORMAL)
         self.btn_vis.config(state=tk.DISABLED)
         self.btn_graph.config(state=tk.DISABLED)
@@ -1021,13 +1031,16 @@ class XTBModule(BaseModule):
             return
         lines = full_text.splitlines()
         sections = []
-        for marker in ("TOTAL ENERGY", "HOMO-LUMO GAP", "GRADIENT NORM", "Frequency Printout"):
+        for marker in ("TOTAL ENERGY", "HOMO-LUMO GAP", "GRADIENT NORM"):
             for i, line in enumerate(lines):
                 if marker in line:
                     start = max(0, i - 1)
                     end = min(len(lines), i + 4)
                     sections.append("\n".join(lines[start:end]))
                     break
+        freqs = xtb_support.parse_xtb_frequencies(full_text)
+        if freqs:
+            sections.append("Frequencies (cm^-1):\n" + "\n".join(f"  {v:.2f}" for v in freqs))
         if sections:
             self.num_txt.config(state=tk.NORMAL)
             self.num_txt.delete("1.0", tk.END)
@@ -1261,21 +1274,7 @@ class XTBModule(BaseModule):
         canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
 
     def _show_citation(self) -> None:
-        papers = {
-            "GFN2-xTB": "https://doi.org/10.1021/acs.jctc.8b01176",
-            "WIREs": "https://doi.org/10.1002/wcms.1493",
-            "GFN1-xTB": "https://doi.org/10.1021/acs.jctc.7b00118",
-        }
-        win = tk.Toplevel(self._root)
-        win.title("xTB — citations")
-        win.geometry("560x300")
-        ttk.Label(win, text="xTB (S. Grimme et al.)").pack(pady=12)
-        for label, url in papers.items():
-            row = ttk.Frame(win)
-            row.pack(fill=tk.X, padx=16, pady=4)
-            ttk.Label(row, text=label).pack(side=tk.LEFT)
-            ttk.Button(row, text="Open", command=lambda u=url: webbrowser.open(u)).pack(side=tk.RIGHT)
-
+        credits.show(self.parent_frame, "xtb")
 
     def _xtb_job_history_json_path(self):
         base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

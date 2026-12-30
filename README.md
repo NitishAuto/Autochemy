@@ -41,7 +41,7 @@ AutoChemy brings everyday quantum chemistry, electronic structure analysis, mach
   <tr>
     <td width="50%" valign="top">
       <h3>Unified Molecular &amp; Periodic Workflows</h3>
-      <p>Prepare inputs, inspect results, and visualize structures across <strong>ORCA</strong>, <strong>xTB / g-xTB</strong>, <strong>CREST / GOAT</strong>, <strong>TURBOMOLE</strong>, <strong>Quantum ESPRESSO</strong>, and <strong>ASE</strong> inside one consistent interface.</p>
+      <p>Prepare inputs, inspect results, and visualize structures across <strong>ORCA</strong>, <strong>xTB / g-xTB</strong>, <strong>CREST / GOAT</strong>, <strong>TURBOMOLE</strong>, and <strong>ASE</strong> inside one consistent interface.</p>
     </td>
     <td width="50%" valign="top">
       <h3>Publication-Class 2D &amp; 3D Rendering</h3>
@@ -113,7 +113,7 @@ Keep the two versions in separate folders. Problems are fixed in 2.0 only. Both 
 | **5** | **PES Plot** | Interactive Potential Energy Surface & reaction-coordinate profile builder from ORCA outputs, supporting multi-pathway layouts, `+ / −` reagent arrows, custom styling, annotations, and high-resolution export. |
 | **6** | **Publication Studio** | CYLview-class native 3D renderer (3-light studio shading, soft cast shadows, SSAO, depth-of-field, crisp outlines), **PowerPoint 3D (`.glb`) static & animated trajectory export** (IRC, NEB, optimization, TS imaginary modes), and a **2D ChemDraw & Slide tab** (ACS 1996 skeletal conversion, CDXML/SVG/PNG, ReShiki bridge, PowerPoint copy/paste). |
 | **7** | **DIA** | Distortion–Interaction (Activation-Strain) Analysis along IRC/scan trajectories with automatic fragment detection, ORCA single-point generation, and $\Delta E = \Delta E_{\text{dist}} + \Delta E_{\text{int}}$ plotting. |
-| **8** | **Orbital Creator** | Localized orbital & QRO workflows (`orca_loc` / `orca_plot`) for generating Gaussian `.cube` and `.plt` files. |
+| **8** | **Orbital Creator** | Localized orbital & QRO workflows (`orca_loc` / `orca_plot`) for generating Gaussian `.cube` files. |
 | **9** | **ML** | Chemistry descriptor regression workbench: CSV loader, feature selection (SIS, distance correlation, mutual information), model training, and evaluation. |
 | **10** | **xTB & Conformational Analysis** | Standalone GFN-xTB / g-xTB workflow hub and CREST/GOAT conformational sampling, powered by a built-in **One-Click xTB / g-xTB Installer** for macOS, Windows, and Linux. |
 | **11** | **Molecule Editor & Library** *(library new in 2.0)* | 3D editor with 2D sketching and ChemDraw import. Click 2, 3 or 4 atoms to see and change a bond length, angle or dihedral, build with the mouse, and show symmetry elements. A searchable library of about 850 ready-made structures (simple molecules, ions, organic families, rings, ligands, transition metal complexes and isomers, organometallics, biomolecules, medicines and lattices) covers Class 10 to MSc. Sources and checks: [`tools/molecule_library`](tools/molecule_library/README.md). |
@@ -122,7 +122,7 @@ Keep the two versions in separate folders. Problems are fixed in 2.0 only. Both 
 
 | Workspace | Capabilities |
 | :--- | :--- |
-| **Periodic (`AutoChemy Materials`)** | Embedded ASE-powered structure workspace for periodic and solid-state modeling alongside Quantum ESPRESSO workflows. |
+| **Periodic (`AutoChemy Materials`)** | Embedded ASE-powered structure workspace for periodic and solid-state modeling. |
 | **Job Manager (Local & Remote HPC)** | Multi-cluster SSH/SFTP manager (Paramiko) with per-user cluster profiles, live job submission and queue monitoring, remote file browser/downloader, and an embedded terminal (passwords and OTPs are never saved). |
 
 ---
@@ -250,3 +250,4 @@ AutoChemy is **free for academic and non-profit use** under its own license. See
 - **Permitted without separate commercial permission:** personal projects, academic and other non-profit research, teaching, training, workshops, educational demonstrations, and sharing copies free of charge under the same license.
 - **Commercial use:** requires prior written permission from the copyright holders (**Nitish Kumar Singh** and **Saurabh Negi**) via [`autochemy.xyz@gmail.com`](mailto:autochemy.xyz@gmail.com).
 - **Third-party components:** external tools and upstream packages (such as CREST, xTB/g-xTB, and ASE) remain governed by their own respective licenses.
+- **Independent project:** AutoChemy is not made or endorsed by the developers of ORCA, xTB, CREST, TURBOMOLE, Gaussian or the other programs it works with. Please cite the programs and methods that you use. The button **Developers & citations** in the app lists them.

@@ -13,6 +13,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import webbrowser
 
@@ -25,8 +26,7 @@ except ImportError:
     app_theme = None  # type: ignore
 
 from modules.base_module import BaseModule
-from modules import xtb_support
-from modules.orca_parser import ORCAParser
+from modules import credits, mol_editor_engine, xtb_support
 
 
 class ConformationalSamplingModule(BaseModule):
@@ -95,22 +95,7 @@ class ConformationalSamplingModule(BaseModule):
         ttk.Button(crest_card, text="Open CREST", command=self._show_crest).pack(anchor="w")
 
     def _show_citation(self) -> None:
-        """The papers named in CREST's own README, and the method that it uses by default."""
-        papers = {
-            "CREST 3: Pracht et al., J. Chem. Phys. 2024, 160, 114110": "https://doi.org/10.1063/5.0197592",
-            "CREST: Pracht, Bohle, Grimme, Phys. Chem. Chem. Phys. 2020, 22, 7169": "https://doi.org/10.1039/C9CP06869D",
-            "Metadynamics: Grimme, J. Chem. Theory Comput. 2019, 15, 2847": "https://doi.org/10.1021/acs.jctc.9b00143",
-            "GFN2-xTB: Bannwarth, Ehlert, Grimme, J. Chem. Theory Comput. 2019, 15, 1652": "https://doi.org/10.1021/acs.jctc.8b01176",
-        }
-        win = tk.Toplevel(self.crest_frame.winfo_toplevel())
-        win.title("CREST — citations")
-        ttk.Label(win, text="CREST is made by P. Pracht, S. Grimme and co-workers. If you publish CREST results, please cite:").pack(anchor="w", padx=16, pady=12)
-        for label, url in papers.items():
-            row = ttk.Frame(win)
-            row.pack(fill=tk.X, padx=16, pady=4)
-            ttk.Label(row, text=label).pack(side=tk.LEFT)
-            ttk.Button(row, text="Open", command=lambda u=url: webbrowser.open(u)).pack(side=tk.RIGHT, padx=(12, 0))
-        ttk.Button(win, text="Close", command=win.destroy).pack(anchor="e", padx=16, pady=12)
+        credits.show(self.crest_frame, "crest", "xtb")
 
     def _build_crest_view(self) -> None:
         top = ttk.Frame(self.crest_frame)
@@ -208,7 +193,7 @@ class ConformationalSamplingModule(BaseModule):
         ttk.Combobox(
             preopt,
             textvariable=self.preopt_opt_level,
-            values=["normal", "tight", "vtight", "loose", "vloose", "extreme"],
+            values=list(xtb_support.XTB_OPT_LEVELS),
             state="readonly",
             width=10,
         ).grid(row=1, column=3, sticky="w", padx=4, pady=2)
@@ -297,18 +282,14 @@ class ConformationalSamplingModule(BaseModule):
                 except ValueError: threads = 4
                 solvent = self.crest_solvent.get().strip()
                 solvent_model = self.crest_solvent_model.get().strip()
-                extra_args = self.crest_extra_args.get().strip()
-                
+                extra_args = f"{self._crest_mode_args()} {self.crest_extra_args.get().strip()}".strip()
+
                 argv = build_crest_argv(
                     mode=mode, gfn=gfn, chrg=chrg, uhf=uhf, ewin=ewin,
                     temp=temp, threads=threads, solvent=solvent,
                     solvent_model=solvent_model, extra_args=extra_args
                 )
                 cmd_str = "crest input.xyz " + " ".join(argv)
-                
-                # Check for nanoreactor
-                if mode == "Nanoreactor":
-                    cmd_str += f" -nanoreactor {self.nanoreactor_density.get()} {self.nanoreactor_length.get()}"
                 
                 self.cmd_preview_txt.config(state=tk.NORMAL)
                 self.cmd_preview_txt.delete("1.0", tk.END)
@@ -477,7 +458,7 @@ class ConformationalSamplingModule(BaseModule):
         plot_box.pack(fill=tk.BOTH, expand=True, pady=(6, 0))
         self.crest_plot_title = ttk.Label(
             plot_box,
-            text="After CREST: sorted energies, E_min (Eh), Boltzmann % @ 298 K, and rank vs CREST file index.",
+            text="After CREST: sorted energies, E_min (Eh), Boltzmann % at the temperature above, and rank vs CREST file index.",
             
         )
         self.crest_plot_title.pack(anchor="w", pady=(0, 4))
@@ -732,6 +713,10 @@ class ConformationalSamplingModule(BaseModule):
             return body + "\n\n" + f"* xyz {ch} {mult}\n" + "\n".join(atom_lines) + "\n*\n"
         return "\n".join(out).rstrip() + "\n"
 
+    def _crest_mode_args(self) -> str:
+        return xtb_support.crest_mode_args(
+            self.crest_mode.get().strip(), self.nanoreactor_density.get(), self.nanoreactor_length.get())
+
     def _build_crest_cfg(self) -> dict:
         solvent_model = self.crest_solvent_model.get().strip().lower()
         solvent_val = self.crest_solvent.get().strip()
@@ -739,19 +724,7 @@ class ConformationalSamplingModule(BaseModule):
             solvent_val = ""
         extra_args = self.crest_extra_args.get().strip()
         mode = self.crest_mode.get().strip()
-        mode_flag = ""
-        if mode == "Protonation screening":
-            mode_flag = "--protonate"
-        elif mode == "Deprotonation screening":
-            mode_flag = "--deprotonate"
-        elif mode == "Tautomer screening":
-            mode_flag = "--tautomerize"
-        elif mode == "NCI complexes":
-            mode_flag = "--nci"
-        elif mode == "Nanoreactor setup":
-            dens = self.nanoreactor_density.get().strip()
-            length = self.nanoreactor_length.get().strip()
-            mode_flag = f"--reactor --density {dens} --length {length}"
+        mode_flag = self._crest_mode_args()
         if mode_flag:
             extra_args = f"{mode_flag} {extra_args}".strip()
         return {
@@ -779,9 +752,9 @@ class ConformationalSamplingModule(BaseModule):
     def _load_structure_file(self) -> None:
         path = filedialog.askopenfilename(
             filetypes=[
-                ("Structure files", "*.xyz;*.out;*.log;*.gjf;*.com"),
+                ("Structure files", "*.xyz *.out *.log *.gjf *.com"),
                 ("XYZ", "*.xyz"),
-                ("Output", "*.out;*.log"),
+                ("Output", "*.out *.log"),
                 ("All", "*.*"),
             ]
         )
@@ -795,135 +768,14 @@ class ConformationalSamplingModule(BaseModule):
                     self.geom_txt.delete("1.0", tk.END)
                     self.geom_txt.insert("1.0", f.read())
                 return
-            if ext in (".out", ".log"):
-                geom = self._try_orca_geometry(path)
-                if geom:
-                    self._set_geom_from_list(geom)
-                    return
-                geom = self._try_gaussian_geometry(path)
-                if geom:
-                    self._set_geom_from_list(geom)
-                    return
-                messagebox.showwarning(
-                    "Load structure",
-                    "Could not detect optimized geometry in this file. Please load an XYZ file.",
-                )
+            with open(path, encoding="utf-8", errors="replace") as f:
+                frames = mol_editor_engine.parse_structure_text(f.read(), ext)[0]
+            if frames and frames[-1][1]:
+                self._set_geom_from_list([row[:4] for row in frames[-1][1]])  # the last structure in the file
                 return
-            if ext in (".gjf", ".com"):
-                geom = self._try_gaussian_geometry(path)
-                if geom:
-                    self._set_geom_from_list(geom)
-                    return
-            messagebox.showwarning("Load structure", "Unsupported file type.")
+            messagebox.showwarning("Load structure", "No geometry was found in this file. Please load an XYZ file.")
         except Exception as e:
             messagebox.showerror("Load structure", str(e))
-
-    def _try_orca_geometry(self, path: str):
-        try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                lines = f.read().splitlines()
-        except Exception:
-            return None
-
-        patterns = [
-            "CARTESIAN COORDINATES",
-            "FINAL GEOMETRY",
-            "Coordinates (Angstroms)",
-        ]
-        start_idx = -1
-        for i in range(len(lines) - 1, -1, -1):
-            if any(p.lower() in lines[i].lower() for p in patterns):
-                start_idx = i
-                break
-        if start_idx < 0:
-            try:
-                parser = ORCAParser(path)
-                geom = parser.get_geometry()
-                if geom:
-                    return [(g.atom, g.x, g.y, g.z) for g in geom]
-            except Exception:
-                return None
-            return None
-
-        atoms = []
-        for line in lines[start_idx + 1 :]:
-            line_s = line.strip()
-            if not line_s:
-                if atoms:
-                    break
-                continue
-            if line_s.startswith("-") or line_s.startswith("="):
-                if atoms:
-                    break
-                continue
-            parts = line_s.split()
-            if len(parts) < 4:
-                if atoms:
-                    break
-                continue
-            try:
-                atom = parts[0]
-                x, y, z = float(parts[1]), float(parts[2]), float(parts[3])
-            except Exception:
-                if atoms:
-                    break
-                continue
-            atoms.append((atom, x, y, z))
-        return atoms if atoms else None
-
-    def _try_gaussian_geometry(self, path: str):
-        try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                lines = f.read().splitlines()
-        except Exception:
-            return None
-
-        def find_last_orientation(tag: str):
-            for i in range(len(lines) - 1, -1, -1):
-                if tag in lines[i]:
-                    return i
-            return -1
-
-        start = find_last_orientation("Standard orientation")
-        if start < 0:
-            start = find_last_orientation("Input orientation")
-        if start < 0:
-            return None
-
-        idx = start + 5
-        atoms = []
-        while idx < len(lines):
-            line = lines[idx].strip()
-            if not line or line.startswith("-----"):
-                if atoms:
-                    break
-                idx += 1
-                continue
-            parts = line.split()
-            if len(parts) < 6:
-                break
-            try:
-                atomic_num = int(parts[1])
-                x, y, z = float(parts[3]), float(parts[4]), float(parts[5])
-            except Exception:
-                break
-            symbol = self._atomic_number_to_symbol(atomic_num)
-            atoms.append((symbol, x, y, z))
-            idx += 1
-        return atoms if atoms else None
-
-    def _atomic_number_to_symbol(self, num: int) -> str:
-        table = [
-            "?",
-            "H", "He",
-            "Li", "Be", "B", "C", "N", "O", "F", "Ne",
-            "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar",
-            "K", "Ca", "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn",
-            "Ga", "Ge", "As", "Se", "Br", "Kr",
-        ]
-        if 0 < num < len(table):
-            return table[num]
-        return "X"
 
     def _set_geom_from_list(self, atoms):
         lines = [f"{sym} {x:.6f} {y:.6f} {z:.6f}" for sym, x, y, z in atoms]
@@ -1015,6 +867,7 @@ class ConformationalSamplingModule(BaseModule):
                     uhf=uhf,
                     opt_level=self.preopt_opt_level.get().strip(),
                     gfn=self.preopt_gfn.get().strip(),
+                    solvent=cfg["solvent"],
                 )
                 if opt_geom:
                     geom_use = opt_geom
@@ -1086,15 +939,15 @@ class ConformationalSamplingModule(BaseModule):
             except Exception:
                 pass
 
-    def _run_xtb_preopt_sync(self, geom: str, chrg: int, uhf: int, opt_level: str, gfn: str) -> str | None:
+    def _run_xtb_preopt_sync(self, geom: str, chrg: int, uhf: int, opt_level: str, gfn: str,
+                             solvent: str = "") -> str | None:
         xtb_exe = xtb_support.find_xtb_exe()
         if not xtb_exe:
             self.run_queue.put(("error", "xTB executable not found for pre-optimization."))
             return None
         work_parent = xtb_support.default_xtb_work_parent()
         os.makedirs(work_parent, exist_ok=True)
-        preopt_dir = os.path.join(work_parent, f"xtb_preopt_{os.getpid()}")
-        os.makedirs(preopt_dir, exist_ok=True)
+        preopt_dir = tempfile.mkdtemp(prefix="xtb_preopt_", dir=work_parent)  # new, so no old result can be read
         input_xyz_path = os.path.join(preopt_dir, "input.xyz")
         try:
             xtb_support.write_input_xyz(input_xyz_path, geom)
@@ -1102,7 +955,13 @@ class ConformationalSamplingModule(BaseModule):
             self.run_queue.put(("error", f"Failed to write xTB input.xyz: {e}"))
             return None
 
-        args = xtb_support.build_xtb_argv("opt", opt_level, gfn, chrg, uhf, False)
+        try:
+            args = xtb_support.build_xtb_argv(
+                "opt", opt_level, gfn, chrg, uhf, False,
+                xtb_task_cfg={"include_solvation": "Yes" if solvent else "No", "solvation_model": "alpb", "solvent": solvent})
+        except ValueError as e:
+            self.run_queue.put(("error", str(e)))
+            return None
         cmd = [xtb_exe, "input.xyz"] + args
         cmd_display = " ".join(f'"{c}"' if " " in c else c for c in cmd)
         self.run_queue.put(("log", f"\n[xTB pre-opt] Working dir: {preopt_dir}\n$ {cmd_display}\n"))
@@ -1134,6 +993,9 @@ class ConformationalSamplingModule(BaseModule):
             return None
 
         opt_xyz = os.path.join(preopt_dir, "xtbopt.xyz")
+        if proc.returncode != 0:
+            self.run_queue.put(("error", f"xTB pre-opt did not finish normally. See {res_out}."))
+            return None
         if not os.path.isfile(opt_xyz):
             self.run_queue.put(("error", "xTB pre-opt did not produce xtbopt.xyz."))
             return None
@@ -1540,16 +1402,30 @@ class ConformationalSamplingModule(BaseModule):
             f"Rotamers: {count_structures(rotamers_xyz) if os.path.isfile(rotamers_xyz) else 0}",
             f"Energy table: {'found' if os.path.isfile(energies_path) else 'not found'}",
         ]
+        special = xtb_support.CREST_RESULT_FILES.get(self._last_run_job)
+        if special:
+            path = os.path.join(folder, special[0])
+            summary_lines[3:] = [f"Structures in {special[0]}: {count_structures(path) if os.path.isfile(path) else 0}"]
+            energies = xtb_support.parse_multi_xyz_comment_energies(path)
+            if energies:
+                low = min(energies)
+                summary_lines += [f"  {i:>3}: {e:.8f} Eh   {(e - low) * 627.509:.2f} kcal/mol"
+                                  for i, e in enumerate(energies, 1)]
+            eh_list = csv_written = None
         if csv_written:
             summary_lines.append(f"Energy CSV: {csv_written}")
-        elif eh_list is None:
+        elif eh_list is None and not special:
             summary_lines.append("Energy CSV: (skipped — need conformers/rotamers XYZ or crest.energies + anchor XYZ)")
         self.num_txt.config(state=tk.NORMAL)
         self.num_txt.delete("1.0", tk.END)
         self.num_txt.insert(tk.END, "\n".join(summary_lines) + "\n")
         self.num_txt.config(state=tk.DISABLED)
+        try:
+            temp_k = float(self.crest_temp.get())
+        except ValueError:
+            temp_k = 298.15
         if eh_list and getattr(self, "crest_plot_host", None) is not None:
-            msg = xtb_support.embed_crest_energy_bar_chart(self.crest_plot_host, eh_list)
+            msg = xtb_support.embed_crest_energy_bar_chart(self.crest_plot_host, eh_list, temp_k)
             if msg and getattr(self, "crest_plot_title", None) is not None:
                 self.crest_plot_title.config(text=msg)
             elif getattr(self, "crest_plot_title", None) is not None:
@@ -1563,7 +1439,7 @@ class ConformationalSamplingModule(BaseModule):
         if not folder:
             messagebox.showinfo("Viewer", "No run folder yet.")
             return
-        for name in ("crest_best.xyz", "crest_conformers.xyz", "crest_rotamers.xyz", "input.xyz"):
+        for name in (*xtb_support.crest_result_files(self._last_run_job), "input.xyz"):
             p = os.path.join(folder, name)
             if os.path.isfile(p):
                 self._open_file_external(p)

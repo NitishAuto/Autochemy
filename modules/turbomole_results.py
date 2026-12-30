@@ -37,6 +37,8 @@ def parse(text):
     mode = ''
     state = None
     config = None
+    solved = False
+    solved_rows = []
     if text.lstrip().startswith('$grad'):
         lines = text.splitlines()
         starts = [i for i,line in enumerate(lines,1) if dashboard.HEADER.match(line)]
@@ -57,6 +59,12 @@ def parse(text):
         if 'number, symmetry, multiplicity:' in low:
             parts = s.split(':')[-1].split()
             state = parts[:3] if len(parts)>=3 else None
+        m = re.match(r'\|\s*(\S+)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*[-.\d]+\s*\|\s*([-.\d]+)\s*\|\s*[-.\d]+\s*\|',s)
+        if m and solved and number(m[4])>0:
+            # The table of the solver lists every state. Moments and strengths exist only for some of them.
+            solved_rows.append((i,(m[1]+' '+m[3],m[2],number(m[4]),round(1239.841984/number(m[4]),3),'')))
+        elif 'excitation energies' in low and s.startswith('|'):
+            solved = 'cc2 excitation' in low or 'adc(2) excitation' in low or 'cis(d) excitation' in low
         if state and 'frequency' in low:
             m = re.search(r'a\.u\.\s+([-+.\dEe]+)\s+e\.?v',s,re.I)
             if m and number(m[1])>0:
@@ -118,6 +126,13 @@ def parse(text):
             add(INFO,'Record',s.strip('* '))
         elif low.startswith(('$symmetry ','$scfconv ','$maxcor ','$scfiterlimit ','$denconv ','geoopt ','irrep=','basis =','functional ')):
             add(INFO,'Control',s)
+    listed = {row[:2] for _,row in tables.get(UV,[])}
+    for i,row in solved_rows:
+        if row[:2] not in listed:
+            listed.add(row[:2])
+            add(UV,*row)
+    if UV in tables:
+        tables[UV].sort(key=lambda item:item[1][2])
     return {k:tables[k] for k in COLUMNS if k in tables}
 
 
@@ -288,12 +303,12 @@ class Results(ttk.Frame):
         c.delete('all')
         self.points = []
         k = self.category.get()
-        if k not in (IR,UV,NTO,SCF):
+        if k not in (IR,UV,NTO,SCF,ENERGY,GRAD):
             return
         x,y = {ENERGY:(0,1),GRAD:(0,2),IR:(2,3),UV:(2,4),NTO:(0,2),SCF:(0,1)}[k]
         values = [(float(r[x]),float(r[y]),str(n)) for n,(_,r) in enumerate(self.data[k]) if r[y]!='']
         if not values:
-            c.create_text(15,35,text='No intensities reported',anchor='w',fill=self.ink)
+            c.create_text(15,35,text='No values to draw',anchor='w',fill=self.ink)
             return
         w,h = max(120,c.winfo_width()-20),c.winfo_height()-24
         lo,hi = min(a for a,b,n in values),max(a for a,b,n in values)
