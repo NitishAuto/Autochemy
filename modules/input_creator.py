@@ -4050,7 +4050,13 @@ class InputCreatorModule5:
             width=8,
         )
         self.xtb_method_combo.pack(side=tk.LEFT, padx=(0, 12))
-        self.xtb_method_combo.bind("<<ComboboxSelected>>", lambda _e: self._fit_xtb_solvation_model())
+        self._xtb_method_chosen = False
+
+        def _method_picked(_event=None):
+            self._xtb_method_chosen = True
+            self._fit_xtb_solvation_model()
+
+        self.xtb_method_combo.bind("<<ComboboxSelected>>", _method_picked)
 
         self.xtb_include_solvation = tk.StringVar(value="No")
         self.xtb_solvation_label = ttk.Label(run_btn_frame, text="Include Solvation:")
@@ -6850,17 +6856,14 @@ class InputCreatorModule5:
             return None
         opt_level = self.xtb_opt_level.get().strip()
         gfn = self.xtb_gfn_level.get().strip()
-        xtb_method = (self.xtb_method.get() or "gfn2").strip().lower()
-        if xtb_method not in ("gxtb", "gfn2"):
-            xtb_method = "gfn2"
+        xtb_method = self._ask_xtb_method(xtb_exe)
+        if xtb_method is None:
+            return None
         work_parent = xtb_support.default_xtb_work_parent()
         os.makedirs(work_parent, exist_ok=True)
         temp_dir = tempfile.mkdtemp(prefix="neb_xtb_", dir=work_parent)
         geom_body = "\n".join(f"{s} {x} {y} {z}" for s, x, y, z in rows)
         xtb_support.write_input_xyz(os.path.join(temp_dir, "input.xyz"), geom_body)
-        if xtb_method == "gxtb" and not xtb_support.xtb_supports_gxtb(xtb_exe):
-            messagebox.showwarning("xTB", xtb_support.GXTB_MISSING)
-            return None
         xtb_args = xtb_support.build_xtb_argv(
             job="opt",
             opt_level=opt_level,
@@ -9924,6 +9927,17 @@ class InputCreatorModule5:
             return manual
         return xtb_support.find_xtb_exe(self.xtb_version_choice.get())
 
+    def _ask_xtb_method(self, xtb_exe):
+        """The method of the next xTB run, 'gxtb' or 'gfn2', or None if the user cancels."""
+        current = (self.xtb_method.get() or "gfn2").strip().lower()
+        method = xtb_support.choose_xtb_method(
+            xtb_exe, current if current == "gxtb" else "gfn2", getattr(self, "_xtb_method_chosen", False))
+        if method is not None:
+            self._xtb_method_chosen = True
+            self.xtb_method.set(method)
+            self._fit_xtb_solvation_model()
+        return method
+
     def _fit_xtb_solvation_model(self):
         """Keep the solvent model to one that the chosen xTB method supports."""
         models = xtb_support.xtb_solvent_models(self.xtb_method.get())
@@ -10021,7 +10035,9 @@ class InputCreatorModule5:
 
         opt_level = self.xtb_opt_level.get().strip()
         gfn = self.xtb_gfn_level.get().strip()
-        xtb_method = (getattr(self, "xtb_method", None) and self.xtb_method.get() or "gfn2").strip().lower()
+        xtb_method = self._ask_xtb_method(xtb_exe)
+        if xtb_method is None:
+            return
 
         if not hasattr(self, "xtb_solvation_model"):
             self.xtb_solvation_model = tk.StringVar(value="alpb")

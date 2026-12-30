@@ -114,7 +114,8 @@ class XTBModule(BaseModule):
         )
         self.job_cb.grid(row=0, column=1, sticky="ew", padx=4, pady=2)
 
-        self.xtb_gfn_level = tk.StringVar(value="2")
+        self.xtb_gfn_level = tk.StringVar(value="2")  # "g-xTB" or a GFN level
+        self._method_chosen = False
         self.xtb_version_choice = tk.StringVar(value=xtb_support.default_xtb_version_label())
         self.xtb_opt_level = tk.StringVar(value="normal")
         
@@ -491,11 +492,30 @@ class XTBModule(BaseModule):
             except tk.TclError:
                 pass
 
+    def _method_label(self) -> str:
+        level = self.xtb_gfn_level.get().strip()
+        return "g-xTB" if level == "g-xTB" else f"GFN{level}-xTB"
+
+    def _ask_method(self, exe: str) -> tuple[str, str] | None:
+        """GFN level and method of the next run, or None if the user cancels."""
+        level = self.xtb_gfn_level.get().strip()
+        method = xtb_support.choose_xtb_method(exe, "gxtb" if level == "g-xTB" else "gfn2", self._method_chosen)
+        if method is None:
+            return None
+        self._method_chosen = True
+        if method == "gxtb":
+            level = "g-xTB"
+        elif level == "g-xTB":
+            level = "2"
+        self.xtb_gfn_level.set(level)
+        self._refresh_xtb_settings_summary()
+        return ("2" if method == "gxtb" else level), method
+
     def _refresh_xtb_settings_summary(self):
         if getattr(self, "xtb_settings_summary", None) is None:
             return
         self.xtb_settings_summary.config(
-            text=f"{self.xtb_version_choice.get()} | GFN{self.xtb_gfn_level.get()} | {self.xtb_opt_level.get()} | {self.xtb_energy_unit.get()}"
+            text=f"{self.xtb_version_choice.get()} | {self._method_label()} | {self.xtb_opt_level.get()} | {self.xtb_energy_unit.get()}"
         )
 
     def _open_xtb_settings(self):
@@ -522,8 +542,8 @@ class XTBModule(BaseModule):
 
         version_cb.bind("<<ComboboxSelected>>", _sync_path)
 
-        ttk.Label(body, text="GFN Level:").grid(row=2, column=0, sticky="w", pady=4)
-        gfn_cb = ttk.Combobox(body, values=["2", "1", "0"], state="readonly", width=8)
+        ttk.Label(body, text="Method (GFN level):").grid(row=2, column=0, sticky="w", pady=4)
+        gfn_cb = ttk.Combobox(body, values=["g-xTB", "2", "1", "0"], state="readonly", width=8)
         gfn_cb.set(self.xtb_gfn_level.get())
         gfn_cb.grid(row=2, column=1, sticky="w", pady=4)
         ttk.Label(body, text="Opt Level:").grid(row=3, column=0, sticky="w", pady=4)
@@ -552,6 +572,8 @@ class XTBModule(BaseModule):
 
         def _apply():
             self.xtb_version_choice.set(version_cb.get())
+            if gfn_cb.get() != self.xtb_gfn_level.get():
+                self._method_chosen = True
             self.xtb_gfn_level.set(gfn_cb.get())
             self.xtb_opt_level.set(opt_cb.get())
             self.xtb_energy_unit.set(en_cb.get())
@@ -645,7 +667,7 @@ class XTBModule(BaseModule):
 
     def _refresh_job_hint(self) -> None:
         m = {
-            "Single point": "Command: xtb input.xyz --chrg ... --uhf ... --gfn ...",
+            "Single point": "Command: xtb input.xyz --chrg ... --uhf ... --gfn ... (or --gxtb)",
             "Geometry optimization": "Command: xtb input.xyz --opt ...",
             "Frequencies (Hessian)": "Command: xtb input.xyz --hess ...",
             "Optimization + frequencies": "Command: xtb input.xyz --ohess ...",
@@ -852,9 +874,13 @@ class XTBModule(BaseModule):
         except ValueError as e:
             messagebox.showwarning("xTB", str(e))
             return
+        picked = self._ask_method(exe)
+        if picked is None:
+            return
+        gfn, method = picked
         use_xc = bool(self.xcontrol_text().strip())
         args = xtb_support.build_xtb_argv(
-            cfg["job"], self.xtb_opt_level.get().strip(), self.xtb_gfn_level.get().strip(), chrg, uhf, use_xc
+            cfg["job"], self.xtb_opt_level.get().strip(), gfn, chrg, uhf, use_xc, method
         )
         arg_str = " ".join(f'"{a}"' if " " in str(a) else str(a) for a in args)
         if os.name == "nt":
@@ -914,9 +940,13 @@ class XTBModule(BaseModule):
             messagebox.showwarning("xTB", f"{e}\n\nNothing was started.")
             return
         job = cfg["job"]
+        picked = self._ask_method(exe)
+        if picked is None:
+            return
+        gfn, method = picked
         if not messagebox.askyesno(
             "Run xTB",
-            f"Run GFN{self.xtb_gfn_level.get()}-xTB ({job})?\n\n"
+            f"Run {self._method_label()} ({job})?\n\n"
             "xTB is semiempirical — for screening / pre-optimization only.",
         ):
             return
@@ -932,7 +962,7 @@ class XTBModule(BaseModule):
         self.num_txt.delete("1.0", tk.END)
         self.num_txt.insert("1.0", "Computing... values will appear here after run.")
         self.num_txt.config(state=tk.DISABLED)
-        self.log_txt.insert(tk.END, f"Starting GFN{self.xtb_gfn_level.get()}-xTB ({job})...\n")
+        self.log_txt.insert(tk.END, f"Starting {self._method_label()} ({job})...\n")
 
         self.xtb_queue = queue.Queue()
         self._set_last_run_state(engine="xtb", folder=None, job=job, is_scan=False)
@@ -942,7 +972,6 @@ class XTBModule(BaseModule):
             w.destroy()
         self.scan_plot_title.config(text="Scan graph will appear here after run.")
         opt = self.xtb_opt_level.get().strip()
-        gfn = self.xtb_gfn_level.get().strip()
 
         def work():
             suite_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -956,7 +985,7 @@ class XTBModule(BaseModule):
                 uhf,
                 opt,
                 gfn,
-                "gfn2",
+                method,
                 cfg,
                 work_parent_dir=work_parent,
             )

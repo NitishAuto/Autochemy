@@ -572,6 +572,23 @@ def xtb_supports_gxtb(xtb_exe: str) -> bool:
     return _gxtb_support[key]
 
 
+def choose_xtb_method(xtb_exe: str, method: str, chosen: bool = False) -> str | None:
+    """'gxtb' or 'gfn2' for this program, or None to start nothing.
+
+    A program with g-xTB asks once which method to use and suggests g-xTB, unless the user has ``chosen`` already.
+    """
+    from tkinter import messagebox
+    supported = xtb_supports_gxtb(xtb_exe)
+    if method == "gxtb" and not supported:
+        return "gfn2" if messagebox.askyesno("xTB", GXTB_MISSING + "\n\nUse GFN2-xTB for this run?") else None
+    if method != "gxtb" and supported and not chosen:
+        answer = messagebox.askyesnocancel(
+            "xTB", "Your xTB program contains the new g-xTB method. It is suggested for energies, gradients and "
+            "optimizations.\n\nYes: use g-xTB (suggested)\nNo: use GFN2-xTB")
+        return None if answer is None else "gxtb" if answer else method
+    return method
+
+
 def parse_xtb_frequencies(text: str) -> list[float]:
     """Frequencies in cm^-1 from the last 'eigval :' table of an xTB output, without the zero rows of
     translation and rotation. Imaginary frequencies are negative."""
@@ -772,6 +789,11 @@ def xtb_thread_worker(
     cmd_display = " ".join(f'"{c}"' if " " in c else c for c in cmd)
     xtb_queue.put(("log", f"Working dir: {temp_dir}\n$ {cmd_display}  (stdout → res.out)\n\n"))
 
+    is_gxtb = (xtb_method or "").strip().lower() == "gxtb"
+    if is_gxtb and job != "sp" and xtb_task_cfg.get("include_solvation") == "Yes":
+        xtb_queue.put(("log", "Note: the g-xTB developers advise caution with solvent models in optimizations and "
+                              "frequencies. Check the result against the gas phase.\n\n"))
+
     res_fh = open(res_out_path, "w", encoding="utf-8", errors="replace")
     returncode = None
     try:
@@ -780,6 +802,8 @@ def xtb_thread_worker(
             run_env = build_xtb_subprocess_env(xtb_exe)
         except Exception:
             run_env = dict(os.environ)
+        if is_gxtb and job in ("hess", "ohess") and sys.platform == "darwin":
+            run_env["OMP_NUM_THREADS"] = "1"  # known problem of g-xTB 2.0 on macOS with parallel frequencies
         popen_kw: dict = {
             "cwd": temp_dir,
             "stdout": res_fh,

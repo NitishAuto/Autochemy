@@ -2,6 +2,7 @@
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import numpy as np
@@ -39,6 +40,22 @@ class LaunchCheck(unittest.TestCase):
         self.assertRaises(ValueError, x.xtb_solvent_args, "gfn2", "gbe", "water")
         self.assertRaises(ValueError, x.xtb_solvent_args, "gfn2", "alpb", "cyclohexane")
         self.assertEqual(x.crest_mode_args("Protonation screening", "", ""), "--protonate")
+
+    def test_xtb_method_is_asked_once_and_suggests_gxtb(self):
+        with mock.patch.object(x, "xtb_supports_gxtb", return_value=True), \
+                mock.patch("tkinter.messagebox.askyesnocancel", side_effect=[True, False, None]) as ask:
+            self.assertEqual([x.choose_xtb_method("xtb", "gfn2") for _ in range(3)], ["gxtb", "gfn2", None])
+            self.assertEqual(x.choose_xtb_method("xtb", "gfn2", chosen=True), "gfn2")
+            self.assertEqual(ask.call_count, 3)
+        with mock.patch.object(x, "xtb_supports_gxtb", return_value=False), \
+                mock.patch("tkinter.messagebox.askyesno", side_effect=[True, False]):
+            self.assertEqual([x.choose_xtb_method("xtb", "gxtb") for _ in range(2)], ["gfn2", None])
+            self.assertEqual(x.choose_xtb_method("xtb", "gfn2"), "gfn2")
+
+    def test_no_solvent_unless_asked(self):
+        for method in ("gfn2", "gxtb"):
+            args = x.build_xtb_argv("opt", "normal", "2", 0, 0, False, method, {"include_solvation": "No", "solvent": "water"})
+            self.assertFalse({"--alpb", "--gbe", "--gbsa", "--cosmo"} & set(args))
 
     def test_dihedral_sign(self):
         # IUPAC: looking along the middle bond, a clockwise turn is positive

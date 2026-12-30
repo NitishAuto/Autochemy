@@ -90,7 +90,7 @@ The full notes are on the [2.0 release page](https://github.com/NitishAuto/Autoc
 
 | | **AutoChemy 2.0** (recommended) | **AutoChemy 1.0** (older) |
 | :--- | :--- | :--- |
-| **Get it** | [Download ZIP](https://github.com/NitishAuto/Autochemy/archive/refs/tags/v2.0.zip) | [Download ZIP](https://github.com/NitishAuto/Autochemy/archive/refs/tags/v1.0.zip) |
+| **Get it** | [Download ZIP](https://github.com/NitishAuto/Autochemy/archive/refs/heads/main.zip) | [Download ZIP](https://github.com/NitishAuto/Autochemy/archive/refs/tags/v1.0.zip) |
 | **With git** | `git clone https://github.com/NitishAuto/Autochemy.git` | `git clone --branch v1.0 https://github.com/NitishAuto/Autochemy.git` |
 | **What it is** | The current version, with a new look, the molecule library, the Programs window for TURBOMOLE, ORCA and Gaussian, and recovery of unsaved work | The version that was here until December 2026, with the program unchanged |
 | **Known problems** | Please [report what you find](https://github.com/NitishAuto/Autochemy/issues) | **Some can move your files or give wrong results.** Read the [list](https://github.com/NitishAuto/Autochemy/blob/v1.0/KNOWN_ISSUES.md) first |
@@ -133,7 +133,7 @@ Keep the two versions in separate folders. Problems are fixed in 2.0 only. Both 
 - **Python 3.10+** (on launch, AutoChemy's unified launcher automatically discovers Python, Conda/Miniforge/Anaconda, or `.venv` and installs dependencies from [`requirements.txt`](requirements.txt)).
 
 ### 2. Get AutoChemy 2.0
-[Download the ZIP](https://github.com/NitishAuto/Autochemy/archive/refs/tags/v2.0.zip) and unpack it, or use git:
+[Download the ZIP](https://github.com/NitishAuto/Autochemy/archive/refs/heads/main.zip) and unpack it, or use git:
 ```bash
 git clone https://github.com/NitishAuto/Autochemy.git
 cd Autochemy
