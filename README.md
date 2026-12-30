@@ -233,7 +233,7 @@ If AutoChemy helps your research or teaching, please consider citing it in your 
 
 ```bibtex
 @software{autochemy,
-  author = {Singh, Nitish Kumar and Negi, Saurabh and Thomas, Anson},
+  author = {Singh, Nitish Kumar and Negi, Saurabh Singh and Thomas, Anson},
   title  = {{AutoChemy: Computational Chemistry Suite}},
   year   = {2026},
   url    = {https://github.com/NitishAuto/Autochemy}
@@ -248,6 +248,6 @@ If AutoChemy helps your research or teaching, please consider citing it in your 
 
 AutoChemy is **free for academic and non-profit use** under its own license. See [`LICENSE`](LICENSE) for the full terms:
 - **Permitted without separate commercial permission:** personal projects, academic and other non-profit research, teaching, training, workshops, educational demonstrations, and sharing copies free of charge under the same license.
-- **Commercial use:** requires prior written permission from the copyright holders (**Nitish Kumar Singh** and **Saurabh Negi**) via [`autochemy.xyz@gmail.com`](mailto:autochemy.xyz@gmail.com).
+- **Commercial use:** requires prior written permission from the copyright holders (**Nitish Kumar Singh** and **Saurabh Singh Negi**) via [`autochemy.xyz@gmail.com`](mailto:autochemy.xyz@gmail.com).
 - **Third-party components:** external tools and upstream packages (such as CREST, xTB/g-xTB, and ASE) remain governed by their own respective licenses.
 - **Independent project:** AutoChemy is not made or endorsed by the developers of ORCA, xTB, CREST, TURBOMOLE, Gaussian or the other programs it works with. Please cite the programs and methods that you use. The button **Developers & citations** in the app lists them.
