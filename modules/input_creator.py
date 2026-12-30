@@ -2400,8 +2400,8 @@ class InputCreatorModule5:
         switches_f = ttk.Frame(header_frame)
         switches_f.pack(side=tk.RIGHT)
 
-        import webbrowser
-        btn_tut = ttk.Button(switches_f, text="▶ Watch Tutorial", command=lambda: webbrowser.open("https://youtu.be/DGfbHzG0zwc?si=qmIuWWVuD4vQM2-P"))
+        from modules import tutorials
+        btn_tut = ttk.Button(switches_f, text="▶ Watch Tutorial", command=lambda: tutorials.watch("Input Creator"))
         btn_tut.pack(side=tk.RIGHT, padx=5)
         if ui_icons is not None:
             ui_icons.attach_icon(btn_tut, "tutorial", 15)

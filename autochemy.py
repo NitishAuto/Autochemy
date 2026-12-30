@@ -16,7 +16,7 @@ import traceback
 # Add modules to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from modules import app_shell, app_theme, credits, recovery, responsive, safe_store, ui_level
+from modules import app_shell, app_theme, credits, recovery, responsive, safe_store, tutorials, ui_level
 from modules.base_module import BaseModule
 from modules.software_manager import SoftwarePathDialog
 
@@ -212,6 +212,10 @@ class ORCASoftwareSuite:
         self._programs_btn = ttk.Button(bar, text="Programs", command=self._open_programs)
         self._programs_btn.pack(side=tk.RIGHT, padx=(6, 0))
         app_shell.Tooltip(self._programs_btn, "Find, set up or install TURBOMOLE, ORCA and Gaussian")
+        self._tutorials_btn = ttk.Menubutton(bar, text="Tutorials")
+        self._tutorials_menu = self._tutorials_btn["menu"] = tutorials.fill(tk.Menu(self._tutorials_btn, tearoff=0))
+        self._tutorials_btn.pack(side=tk.RIGHT, padx=(6, 0))
+        app_shell.Tooltip(self._tutorials_btn, "Short videos on YouTube, also on how to make your own module")
         self._ssh_btn = ttk.Button(bar, text="SSH", command=self._open_ssh_settings)
         self._ssh_btn.pack(side=tk.RIGHT, padx=(6, 0))
         self._ssh_status_var = tk.StringVar(value="Passwordless SSH: Checking...")
@@ -224,14 +228,18 @@ class ORCASoftwareSuite:
         credits.show(self.root, *credits.keys_for(self._current_module_name))
 
     def _fit_top_bar(self, _event=None):
-        """The SSH status is also the SSH button's tooltip, so it gives way first."""
-        shown = bool(self._ssh_status_lbl.winfo_manager())
-        needed = sum(w.winfo_reqwidth() + 16 for w in self._top_bar.pack_slaves() if w is not self._ssh_status_lbl)
-        fits = self._top_bar.winfo_width() >= needed + self._ssh_status_lbl.winfo_reqwidth() + 16
-        if fits and not shown:
-            self._ssh_status_lbl.pack(side=tk.RIGHT, padx=(8, 2))
-        elif shown and not fits:
-            self._ssh_status_lbl.pack_forget()
+        """In a narrow window the SSH status goes first (it is also the SSH button's tooltip), then the credits (Help menu)."""
+        status, cite = self._ssh_status_lbl, self._credits_btn
+        room = self._top_bar.winfo_width() - sum(
+            w.winfo_reqwidth() + 16 for w in self._top_bar.pack_slaves() if w not in (status, cite))
+        show_cite = self._current_module_name in credits.MODULES and room >= cite.winfo_reqwidth()
+        show_status = room >= status.winfo_reqwidth() + 16 + (cite.winfo_reqwidth() + 16 if show_cite else 0)
+        for widget, show, how in ((cite, show_cite, dict(side=tk.LEFT, padx=(10, 0), after=self._page_title)),
+                                  (status, show_status, dict(side=tk.RIGHT, padx=(8, 2)))):
+            if show and not widget.winfo_manager():
+                widget.pack(**how)
+            elif not show and widget.winfo_manager():
+                widget.pack_forget()
 
     def _on_window_resize(self, event):
         if event.widget is self.root and event.width != self._window_width:
@@ -276,6 +284,8 @@ class ORCASoftwareSuite:
 
         self._help_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="Help", menu=self._help_menu)
+        self._help_tutorials_menu = tutorials.fill(tk.Menu(self._help_menu, tearoff=0))
+        self._help_menu.add_cascade(label="Video Tutorials", menu=self._help_tutorials_menu)
         self._help_menu.add_command(label="About", command=self._show_about)
         self._help_menu.add_command(label="Developers and Citations", command=lambda: credits.show(self.root))
 
@@ -283,7 +293,7 @@ class ORCASoftwareSuite:
 
     def _style_all_menus(self):
         for menu in (self._menubar, self._file_menu, self._view_menu, self._modules_menu,
-                     self._paths_menu, self._help_menu):
+                     self._paths_menu, self._help_menu, self._help_tutorials_menu, self._tutorials_menu):
             app_theme.style_menu(menu, self._palette)
 
     def _show_job_manager_sidebar(self):
@@ -636,10 +646,7 @@ class ORCASoftwareSuite:
         self._current_module_name = module_name
         self.sidebar.select(module_name)
         self._page_title.configure(text=app_shell.DISPLAY_NAMES.get(module_name, module_name))
-        if module_name in credits.MODULES:
-            self._credits_btn.pack(side=tk.LEFT, padx=(10, 0), after=self._page_title)
-        else:
-            self._credits_btn.pack_forget()
+        self.root.after_idle(self._fit_top_bar)
         self.page.set_minimum(*self.PAGE_MINIMUM.get(module_name, self.PAGE_MINIMUM_DEFAULT))
         self.root.title(f"AutoChemy 2.0 — {module_name}")
         
