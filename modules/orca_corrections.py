@@ -12,8 +12,9 @@ NAMES = {"BHLYP": "BHANDHLYP", "B1P": "B1P86", "B3P": "B3P86", "B3PW": "B3PW91",
 OWN_DISPERSION = re.compile(r"-(V|D3|D3BJ|D4|D4REV|3c)$", re.I)
 # ORCA 7.0.0 has no D3 parameters for these and stops. All of them were run with D4.
 NO_D3 = {"B1LYP", "B1P", "B3P", "GLYP", "LC-BLYP", "LC-PBE", "O3LYP", "PW1PW", "PW91", "PWP", "X3LYP", "XLYP", "mPW1LYP",
-         "mPW1PW", "mPWPW", "wB97", "wB97X"}
+         "mPW1PW", "mPWPW", "revTPSS", "wB97", "wB97X"}
 NO_D3ZERO = NO_D3 | {"B3PW", "BHANDHLYP", "BHLYP", "OLYP"}
+NO_DISPERSION = {"MN15", "MN15-L"}  # no D3 and no D4 parameters
 ONLY_D3ZERO = {"M06", "M06-L", "M06-2X"}  # damping with BJ was never fitted for these
 # Solvents with ALPB parameters, the solvent model for xTB, under the first name in the solvent list
 ALPB = {"1,4-dioxane", "1-octanol", "acetone", "acetonitrile", "aniline", "benzaldehyde", "benzene",
@@ -95,6 +96,9 @@ def correct(text, a, family="", custom_solvent=False):
             drop(*asked)
             if not composite:
                 notes.append(f"{method} already contains its own dispersion correction. {asked[0]} was left out.")
+        elif asked and method in NO_DISPERSION:
+            drop(*asked)
+            notes.append(f"ORCA has no dispersion parameters for {method}. {asked[0]} was left out.")
         elif asked and asked[0].upper() in ("D3", "D3BJ") and method in ONLY_D3ZERO or (
                 asked and asked[0].upper() == "D4" and method == "M06-2X"):
             swap(asked[0], "D3ZERO")

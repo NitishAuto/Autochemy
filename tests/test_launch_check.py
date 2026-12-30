@@ -1,10 +1,12 @@
 """Guards the scientific corrections from the check of December 2026."""
+import json
 import os
 import sys
 import unittest
 from unittest import mock
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
 import numpy as np
 
 from modules import credits, xtb_support as x
@@ -28,6 +30,15 @@ class LaunchCheck(unittest.TestCase):
         self.assertIn("D3ZERO", first("M06-2X", "D4"))
         self.assertIn("D3BJ", first("PBE0", "D3BJ"))
         self.assertIn("SCANFUNC", first("SCAN", "D4"))
+        self.assertIn("D4", first("revTPSS", "D3BJ"))
+        self.assertFalse({"D3BJ", "D4"} & set(first("MN15", "D3BJ") + first("MN15-L", "D4")))
+
+    def test_library_has_no_impossible_spin(self):
+        number = {s: n for n, s in ATOMIC_NUM_TO_SYM.items()}
+        with open(os.path.join(ROOT, "modules", "data", "molecule_library.jsonl"), encoding="utf-8") as f:
+            for m in map(json.loads, filter(str.strip, f)):
+                electrons = sum(number[s] for s in m["symbols"].split()) - m["charge"]
+                self.assertEqual((electrons - m["unpaired"]) % 2, 0, m["name"])
 
     def test_polar_is_a_block(self):
         text = correct("!RKS PBE0 def2-SVP RIJCOSX def2/J SP Polar\n\n* xyz 0 1\nHe 0 0 0\n*", {**DFT, "method": "PBE0"}, "")[0]

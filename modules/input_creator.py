@@ -3496,9 +3496,11 @@ class InputCreatorModule5:
             if "cc-p" in bas and "aug-" not in bas and ri != "None" and aux == "def2/J":
                 w.append("⚠ Warning: Correlation consistent basis needs /C or /JK aux basis")
                 
-            from modules.orca_corrections import NO_D3, NO_D3ZERO, ONLY_D3ZERO, OWN_DISPERSION
+            from modules.orca_corrections import NO_D3, NO_D3ZERO, NO_DISPERSION, ONLY_D3ZERO, OWN_DISPERSION
             if disp != "None" and "3c" not in func_data and OWN_DISPERSION.search(func):
                 w.append(f"★ {func} already contains its own dispersion correction. It will be left as it is.")
+            elif disp != "None" and func in NO_DISPERSION:
+                w.append(f"★ ORCA has no dispersion parameters for {func}. The correction will be left out.")
             elif "BJ" in disp and func in ONLY_D3ZERO:
                 w.append(f"★ ORCA has no D3(BJ) parameters for {func}. The input will use D3 with zero damping.")
             elif "D3" in disp and func in (NO_D3ZERO if "zero" in disp else NO_D3):
@@ -9386,7 +9388,7 @@ class InputCreatorModule5:
                     messagebox.showinfo(
                         "Use CREST module",
                         "For local CREST runs, please use the dedicated CREST module in Conformational Sampling.\n\n"
-                        "Input Creator 5 is intended to prepare templates, while local CREST execution is handled there."
+                        "The Input Creator prepares templates, while local CREST execution is handled there."
                     )
                     return
                 gfn = (self.crest_gfn_level.get() or "2").strip()
@@ -9421,7 +9423,7 @@ class InputCreatorModule5:
                 geom_txt = "\n".join(lines)
                 xyz = f"*XYZ {self.charge.get()} {self.mult.get()}\n{geom_txt}\n*"
                 full_txt = (
-                    "# CREST run template (from Input Creator 5)\n"
+                    "# CREST run template (from AutoChemy)\n"
                     "# Save geometry to input.xyz, then run:\n"
                     f"# {crest_cmd}\n"
                     + ("# MDOPT optimizes many structures: save them together as ensemble.xyz first.\n" if mode == "MDOPT" else "")

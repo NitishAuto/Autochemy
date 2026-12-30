@@ -391,13 +391,17 @@ FCC = [(0, 0, 0), (.5, .5, 0), (.5, 0, .5), (0, .5, .5)]
 T4 = [(.25, .25, .25), (.75, .75, .25), (.75, .25, .75), (.25, .75, .75)]
 
 
+# These pieces hold more anions than cations. As neutral singlets they would have an odd number of electrons
+PIECE_CHARGE = {"Sodium chloride (rock salt)": -1, "Caesium chloride": -7}
+
+
 def crystals():
     f = frozenset
     hexagonal = lambda a, c: [[a, 0, 0], [-a / 2, a * math.sqrt(3) / 2, 0], [0, 0, c]]
     unit = ((0, 0, 0), (1, 1, 1))
-    yield "Sodium chloride (rock salt)", "6:6 coordination. a = 5.64 Å.", lattice(
+    yield "Sodium chloride (rock salt)", "6:6 coordination. a = 5.64 Å. The piece shown has 13 Na⁺ and 14 Cl⁻, so its charge is −1.", lattice(
         cubic(5.64), [("Cl", p) for p in FCC] + [("Na", (p[0] + .5, p[1], p[2])) for p in FCC], 2, unit, {f(("Na", "Cl")): 3.0})
-    yield "Caesium chloride", "8:8 coordination. a = 4.12 Å.", lattice(
+    yield "Caesium chloride", "8:8 coordination. a = 4.12 Å. The piece shown has 1 Cs⁺ and 8 Cl⁻, so its charge is −7.", lattice(
         cubic(4.12), [("Cl", (0, 0, 0)), ("Cs", (.5, .5, .5))], 2, unit, {f(("Cs", "Cl")): 3.7})
     yield "Zinc blende (ZnS)", "4:4 coordination. a = 5.41 Å.", lattice(
         cubic(5.41), [("S", p) for p in FCC] + [("Zn", p) for p in T4], 2, unit, {f(("Zn", "S")): 2.5})
@@ -475,7 +479,7 @@ def main():
     add("Fullerene C60", "Simple molecules / Cages and rings of main group elements", "11", 0, 0, "Truncated icosahedron",
         "Buckminsterfullerene: 12 pentagons and 20 hexagons.", atoms, bonds, "Published bond lengths")
     for name, note, (atoms, bonds) in crystals():
-        add(name, "Crystal structures / Pieces of common lattices", "12", 0, 0, "Crystal piece",
+        add(name, "Crystal structures / Pieces of common lattices", "12", PIECE_CHARGE.get(name, 0), 0, "Crystal piece",
             note + " For viewing only, not for a calculation.", atoms, bonds, "Published cell constants")
     os.makedirs(os.path.join(HERE, "build"), exist_ok=True)
     json.dump(out, open(os.path.join(HERE, "build", "simple.json"), "w"))
