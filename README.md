@@ -51,7 +51,7 @@ AutoChemy brings everyday quantum chemistry, electronic structure analysis, mach
   <tr>
     <td width="50%" valign="top">
       <h3>Adaptive &amp; Ergonomic Interface</h3>
-      <p>Switch seamlessly between <strong>Beginner</strong> and <strong>Experienced</strong> modes, toggle <strong>Light / Dark</strong> themes, customize editor font sizes, and pick up right where you left off with automatic session restore.</p>
+      <p>Switch seamlessly between <strong>Beginner</strong> and <strong>Experienced</strong> modes, toggle <strong>Light / Dark</strong> themes, choose the text size (<strong>View > Text size</strong>), customize editor font sizes, and pick up right where you left off with automatic session restore.</p>
     </td>
     <td width="50%" valign="top">
       <h3>Zero-Friction Cross-Platform Setup</h3>
@@ -151,7 +151,7 @@ cd Autochemy
 > **Windows Users:** When you first run `Start AutoChemy.bat`, Windows may show a *"Publisher could not be verified"* security prompt because the script was downloaded from the internet. Uncheck **"Always ask before opening this file"** and click **Run** to proceed.
 
 > [!NOTE]
-> The automatic tests of 2.0 pass on macOS. Windows and Linux were not tested for this release, so please [tell us](https://github.com/NitishAuto/Autochemy/issues) if something does not work there.
+> The automatic tests pass on macOS and Linux (Rocky Linux 9). Windows was not tested, so please [tell us](https://github.com/NitishAuto/Autochemy/issues) if something does not work there.
 
 ### 4. Connect TURBOMOLE, ORCA and Gaussian
 

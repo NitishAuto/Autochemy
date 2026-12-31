@@ -19,6 +19,7 @@ import tkinter.font as tkfont
 from tkinter import ttk
 from typing import Dict, List, Optional, Tuple
 
+from modules.modern_style import px
 from modules.ui_kit import wheel_steps
 
 _FRAMES = {"Frame", "TFrame", "Labelframe", "TLabelframe"}
@@ -99,7 +100,7 @@ class _Flow:
             info = child.pack_info()
             if info["side"] not in ("left", "right"):
                 return False
-            if child.winfo_class() in _FRAMES and child.winfo_reqheight() > _MAX_TOOL_HEIGHT:
+            if child.winfo_class() in _FRAMES and child.winfo_reqheight() > px(_MAX_TOOL_HEIGHT):
                 return False
         return True
 
@@ -447,8 +448,9 @@ def fit_dialog(window: tk.Toplevel) -> None:
         # Only on opening, so that a size the user drags later stays. Text boxes and tables ask for
         # far more than they need, hence the limit.
         window._ac_fitted = True
-        width = max(width, min(window.winfo_reqwidth(), int(width * 1.3)))
-        height = max(height, min(window.winfo_reqheight(), int(height * 1.3)))
+        # Their sizes are written for a 96 DPI screen; px() follows larger ones.
+        width = max(width, min(window.winfo_reqwidth(), px(width * 1.3)))
+        height = max(height, min(window.winfo_reqheight(), px(height * 1.3)))
     if (width, height) == current and width <= max_w and height <= max_h:
         return
     width, height = min(width, max_w), min(height, max_h)

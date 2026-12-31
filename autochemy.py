@@ -16,8 +16,9 @@ import traceback
 # Add modules to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from modules import app_shell, app_theme, credits, recovery, responsive, safe_store, tutorials, ui_level
+from modules import app_shell, app_theme, credits, modern_style, recovery, responsive, safe_store, tutorials, ui_level
 from modules.base_module import BaseModule
+from modules.modern_style import px
 from modules.software_manager import SoftwarePathDialog
 
 
@@ -75,7 +76,7 @@ class ORCASoftwareSuite:
     SESSION_AUTOSAVE_MS = 2000  # changes are looked for this often; only a change is written
     SESSION_FILENAME = os.path.join("AutoChemy_User_Data", ".orca_last_session.json")
     MIN_WINDOW = (760, 480)
-    SIDEBAR_BREAKPOINT = 1180  # narrower windows start with the icon rail
+    SIDEBAR_BREAKPOINT = 1060  # narrower windows start with the icon rail
     # Smallest page each section still works in; below that the page scrolls.
     PAGE_MINIMUM_DEFAULT = (640, 560)
     PAGE_MINIMUM = {
@@ -109,16 +110,19 @@ class ORCASoftwareSuite:
         self.root = root
         root._orca_app = self
         self.root.title("AutoChemy 2.0")
-        w = min(1680, max(self.MIN_WINDOW[0], self.root.winfo_screenwidth() - 40))
-        h = min(960, max(self.MIN_WINDOW[1], self.root.winfo_screenheight() - 80))
+        app_theme.configure_default_fonts(self.root)  # also finds the scale that px() uses
+        screen_w, screen_h = self.root.winfo_screenwidth() - 40, self.root.winfo_screenheight() - 80
+        w = min(px(1680), max(self.MIN_WINDOW[0], screen_w))
+        h = min(px(960), max(self.MIN_WINDOW[1], screen_h))
         self.root.geometry(f"{w}x{h}")
-        self.root.minsize(*self.MIN_WINDOW)
+        min_w, min_h = px(*self.MIN_WINDOW)
+        self.root.minsize(max(self.MIN_WINDOW[0], min(min_w, screen_w)),
+                          max(self.MIN_WINDOW[1], min(min_h, screen_h)))
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self.theme_mode = "light"
         self.editor_font_pt = 12
         self.beginner_mode = True
-        app_theme.configure_default_fonts(self.root)
         self.style = ttk.Style()
         self._beginner_mode_var = None
         self._session_autosave_job = None
@@ -247,7 +251,7 @@ class ORCASoftwareSuite:
             self._apply_sidebar_width()
 
     def _apply_sidebar_width(self):
-        narrow = self._window_width < self.SIDEBAR_BREAKPOINT
+        narrow = self._window_width < px(self.SIDEBAR_BREAKPOINT)
         if narrow != self._window_narrow:
             # A manual choice holds until the window crosses the breakpoint.
             self._window_narrow = narrow
@@ -272,6 +276,13 @@ class ORCASoftwareSuite:
         menubar.add_cascade(label="View", menu=self._view_menu)
         self._view_menu.add_command(label="Dark theme", command=lambda: self._set_theme("dark"))
         self._view_menu.add_command(label="Light theme", command=lambda: self._set_theme("light"))
+        self._view_menu.add_separator()
+        self._text_size_var = tk.DoubleVar(value=app_theme.text_size())
+        self._text_size_menu = tk.Menu(self._view_menu, tearoff=0)
+        for label, value in app_theme.TEXT_SIZES:
+            self._text_size_menu.add_radiobutton(label=label, value=value, variable=self._text_size_var,
+                                                 command=self._on_text_size)
+        self._view_menu.add_cascade(label="Text size", menu=self._text_size_menu)
 
         self._modules_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="Modules", menu=self._modules_menu)
@@ -292,7 +303,7 @@ class ORCASoftwareSuite:
         self._style_all_menus()
 
     def _style_all_menus(self):
-        for menu in (self._menubar, self._file_menu, self._view_menu, self._modules_menu,
+        for menu in (self._menubar, self._file_menu, self._view_menu, self._text_size_menu, self._modules_menu,
                      self._paths_menu, self._help_menu, self._help_tutorials_menu, self._tutorials_menu):
             app_theme.style_menu(menu, self._palette)
 
@@ -309,6 +320,16 @@ class ORCASoftwareSuite:
         self._configure_style()
         self._style_all_menus()
         self._broadcast_theme()
+
+    def _on_text_size(self):
+        from tkinter import messagebox
+        try:
+            app_theme.save_text_size(self._text_size_var.get())
+        except OSError as exc:
+            messagebox.showerror("Text size", f"Could not save the text size:\n{exc}", parent=self.root)
+            return
+        messagebox.showinfo("Text size", "The new text size is used the next time you start AutoChemy.",
+                            parent=self.root)
 
     def _manage_paths(self):
         SoftwarePathDialog(self.root)
@@ -647,7 +668,7 @@ class ORCASoftwareSuite:
         self.sidebar.select(module_name)
         self._page_title.configure(text=app_shell.DISPLAY_NAMES.get(module_name, module_name))
         self.root.after_idle(self._fit_top_bar)
-        self.page.set_minimum(*self.PAGE_MINIMUM.get(module_name, self.PAGE_MINIMUM_DEFAULT))
+        self.page.set_minimum(*px(*self.PAGE_MINIMUM.get(module_name, self.PAGE_MINIMUM_DEFAULT)))
         self.root.title(f"AutoChemy 2.0 — {module_name}")
         
         self.root.config(cursor="")
@@ -682,10 +703,22 @@ class ORCASoftwareSuite:
         geometry = app_state.get("window_geometry")
         window_state = app_state.get("window_state")
         if isinstance(geometry, str) or isinstance(window_state, str):
+            geometry = self._geometry_for_scale(geometry, app_state.get("window_scale"))
             self.root.after_idle(lambda g=geometry, s=window_state: self._restore_window_state(g, s))
 
         requested_module = app_state.get("current_module")
         return requested_module if isinstance(requested_module, str) else None
+
+    def _geometry_for_scale(self, geometry, saved_scale):
+        """The saved window size, enlarged or reduced when text and controls now have another scale."""
+        match = re.match(r"(\d+)x(\d+)(.*)$", geometry) if isinstance(geometry, str) else None
+        old = float(saved_scale) if isinstance(saved_scale, (int, float)) and saved_scale > 0 else 1.0
+        if not match or abs(modern_style.ui_scale - old) < 0.01:
+            return geometry
+        ratio = modern_style.ui_scale / old
+        width = min(int(int(match[1]) * ratio), self.root.winfo_screenwidth() - 40)
+        height = min(int(int(match[2]) * ratio), self.root.winfo_screenheight() - 80)
+        return f"{width}x{height}"  # without the old place, which could put the larger window off the screen
 
     def _restore_window_state(self, geometry, window_state):
         try:
@@ -913,6 +946,7 @@ class ORCASoftwareSuite:
                 "beginner_mode": self.beginner_mode,
                 "current_module": self._current_module_name,
                 "window_geometry": self.root.geometry(),
+                "window_scale": modern_style.ui_scale,
                 "window_state": window_state,
             },
             "modules": modules_state,

@@ -20,6 +20,15 @@ except Exception:  # pragma: no cover - Pillow is a hard dependency of the figur
 
 _SCALE = 4
 
+# How much larger than on a 96 DPI screen the pixel-sized parts are drawn; set by app_theme.
+ui_scale = 1.0
+
+
+def px(*values):
+    """Pixel sizes for this screen: one number, or a tuple for several."""
+    scaled = tuple(int(round(v * ui_scale)) for v in values)
+    return scaled[0] if len(scaled) == 1 else scaled
+
 
 def mix(a: str, b: str, t: float) -> str:
     """Blend two #rrggbb colours; t=0 gives a, t=1 gives b."""
@@ -29,7 +38,7 @@ def mix(a: str, b: str, t: float) -> str:
 
 
 def _finish(im, w, h):
-    return im.resize((w, h), Image.Resampling.LANCZOS)
+    return im.resize(px(w, h), Image.Resampling.LANCZOS)
 
 
 def _canvas(w, h, base):
@@ -141,9 +150,10 @@ def _create_elements(style: ttk.Style, im: Dict[str, "ImageTk.PhotoImage"]) -> N
     # ttk looks up the moving part by the end of its name, so ".thumb" and ".slider" matter.
     def make(name, base, *states, border=8, sticky="nsew", **kw):
         if border == 8:
-            kw.setdefault("width", 18)
-            kw.setdefault("height", 18)
-            kw.setdefault("padding", (2, 1))
+            border = px(8)
+            kw.setdefault("width", px(18))
+            kw.setdefault("height", px(18))
+            kw.setdefault("padding", px(2, 1))
         style.element_create(name, "image", im[base],
                              *[tuple(s[:-1]) + (im[s[-1]],) for s in states],
                              border=border, sticky=sticky, **kw)
@@ -159,13 +169,13 @@ def _create_elements(style: ttk.Style, im: Dict[str, "ImageTk.PhotoImage"]) -> N
     for kind in ("check", "radio"):
         make(f"AC.{kind}", kind, ("disabled", "selected", f"{kind}_on_off"),
              ("disabled", f"{kind}_off"), ("selected", f"{kind}_on"),
-             border=0, width=22, sticky="w")
+             border=0, width=px(22), sticky="w")
     make("AC.Vertical.Scrollbar.thumb", "vthumb", ("disabled", "vtrough"), ("pressed", "vthumb_hover"),
-         ("active", "vthumb_hover"), border=(0, 6), height=24)
+         ("active", "vthumb_hover"), border=px(0, 6), height=px(24))
     make("AC.Horizontal.Scrollbar.thumb", "hthumb", ("disabled", "htrough"), ("pressed", "hthumb_hover"),
-         ("active", "hthumb_hover"), border=(6, 0), width=24)
-    make("AC.Horizontal.Scale.trough", "htrough", border=(6, 0), width=24, sticky="ew")
-    make("AC.Vertical.Scale.trough", "vtrough", border=(0, 6), height=24, sticky="ns")
+         ("active", "hthumb_hover"), border=px(6, 0), width=px(24))
+    make("AC.Horizontal.Scale.trough", "htrough", border=px(6, 0), width=px(24), sticky="ew")
+    make("AC.Vertical.Scale.trough", "vtrough", border=px(0, 6), height=px(24), sticky="ns")
     make("AC.Scale.slider", "knob", ("disabled", "knob_off"), ("pressed", "knob_hover"),
          ("active", "knob_hover"), border=0, sticky="")
 

@@ -9,11 +9,12 @@ from __future__ import annotations
 import os
 import sys
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import ttk
 from typing import Callable, Dict, List, Optional, Tuple
 
 from modules import app_theme
-from modules.modern_style import mix
+from modules.modern_style import mix, px
 from modules.ui_kit import wheel_steps
 
 try:
@@ -62,7 +63,7 @@ GROUPS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     ("", ("About us",)),
 )
 
-WIDE, RAIL = 214, 60
+WIDE, RAIL = 214, 60  # at 96 DPI; WIDE grows when a section name needs more
 
 
 def _points(canvas_scale: float, values, dx=0.0, dy=0.0):
@@ -78,10 +79,10 @@ def draw_icon(canvas: tk.Canvas, name: str, x: float, y: float, size: int, color
         for shape in shapes:
             kind, values = shape[0], shape[1:]
             if kind == "line":
-                canvas.create_line(*_points(k, values, x, y), fill=color, width=1.6, capstyle="round",
+                canvas.create_line(*_points(k, values, x, y), fill=color, width=1.6 * size / 20, capstyle="round",
                                    joinstyle="round", tags=tag)
             elif kind == "oval":
-                canvas.create_oval(*_points(k, values, x, y), outline=color, width=1.6, tags=tag)
+                canvas.create_oval(*_points(k, values, x, y), outline=color, width=1.6 * size / 20, tags=tag)
             else:
                 cx, cy, r = values
                 canvas.create_oval(*_points(k, (cx - r, cy - r, cx + r, cy + r), x, y), fill=color, outline=color,
@@ -171,6 +172,7 @@ class IconButton(tk.Canvas):
     """Borderless square icon button."""
 
     def __init__(self, parent, icon: str, command: Callable[[], None], tooltip, size: int = 32):
+        size = px(size)
         super().__init__(parent, width=size, height=size, highlightthickness=0, bd=0, takefocus=1, cursor="hand2")
         self.icon, self.command, self.size = icon, command, size
         self.palette = app_theme.PALETTES["light"]
@@ -198,14 +200,19 @@ class IconButton(tk.Canvas):
         self.configure(bg=p["bg_root"])
         self.delete("all")
         if self.hover:
-            draw_rounded(self, 0, 0, self.size, self.size, 8, mix(p["bg_root"], p["fg"], 0.08))
-        pad = (self.size - 20) // 2
-        draw_icon(self, self.icon, pad, pad, 20, p["fg"], "icon")
+            draw_rounded(self, 0, 0, self.size, self.size, px(8), mix(p["bg_root"], p["fg"], 0.08))
+        icon = px(20)
+        pad = (self.size - icon) // 2
+        draw_icon(self, self.icon, pad, pad, icon, p["fg"], "icon")
 
 
 class NavItem(tk.Canvas):
     def __init__(self, parent, name: str, command: Callable[[str], None]):
-        super().__init__(parent, height=34, highlightthickness=0, bd=0, takefocus=1, cursor="hand2")
+        size = 13 if sys.platform == "darwin" else 10
+        self.fonts = {bold: tkfont.Font(root=parent, family=app_theme.DEFAULT_FONT_FAMILY, size=size,
+                                        weight="bold" if bold else "normal") for bold in (False, True)}
+        height = max(px(34), self.fonts[True].metrics("linespace") + px(12))
+        super().__init__(parent, height=height, highlightthickness=0, bd=0, takefocus=1, cursor="hand2")
         self.name, self.command = name, command
         self.label = DISPLAY_NAMES.get(name, name)
         self.selected = self.hover = self.compact = False
@@ -219,6 +226,10 @@ class NavItem(tk.Canvas):
         self.bind("<Return>", lambda e: self.command(self.name))
         self.bind("<space>", lambda e: self.command(self.name))
         self.bind("<Configure>", lambda e: self.draw())
+
+    def wanted_width(self) -> int:
+        """Width that shows the whole name, also in bold."""
+        return px(40) + self.fonts[True].measure(self.label) + px(10)
 
     def _set(self, **kw):
         self.__dict__.update(kw)
@@ -234,24 +245,24 @@ class NavItem(tk.Canvas):
             return
         color = p["fg"]
         if self.selected:
-            draw_rounded(self, 0, 1, w, h - 1, 8, mix(base, p["accent"], 0.15))
+            draw_rounded(self, 0, 1, w, h - 1, px(8), mix(base, p["accent"], 0.15))
             color = p["accent"]
         elif self.hover:
-            draw_rounded(self, 0, 1, w, h - 1, 8, mix(base, p["fg"], 0.06))
+            draw_rounded(self, 0, 1, w, h - 1, px(8), mix(base, p["fg"], 0.06))
         icon_color = color if self.selected else mix(base, p["fg"], 0.66)
-        x = (w - 20) // 2 if self.compact else 10
-        draw_icon(self, self.name, x, (h - 20) // 2, 20, icon_color, "icon")
+        size = px(20)
+        x = (w - size) // 2 if self.compact else px(10)
+        draw_icon(self, self.name, x, (h - size) // 2, size, icon_color, "icon")
         if not self.compact:
-            size = 10 if sys.platform.startswith("linux") else (13 if sys.platform == "darwin" else 10)
-            self.create_text(40, h // 2, text=self.label, anchor="w", fill=color,
-                             font=(app_theme.DEFAULT_FONT_FAMILY, size, "bold" if self.selected else "normal"))
+            self.create_text(px(40), h // 2, text=self.label, anchor="w", fill=color,
+                             font=self.fonts[bool(self.selected)])
 
 
 class Sidebar(tk.Frame):
     """Grouped navigation: full width with names, or a narrow icon rail."""
 
     def __init__(self, parent, logo_path: str, on_select: Callable[[str], None]):
-        super().__init__(parent, width=WIDE, bd=0, highlightthickness=0)
+        super().__init__(parent, width=px(WIDE), bd=0, highlightthickness=0)
         self.pack_propagate(False)
         self.on_select = on_select
         self.logo_path = logo_path
@@ -295,7 +306,14 @@ class Sidebar(tk.Frame):
                 item = self.items[name] = NavItem(self.body, name, self.on_select)
                 item.bind("<FocusIn>", lambda e, i=item: self.reveal(i), add="+")
         self._arrange()
+        self.configure(width=self.wanted_width())
         self.recolor(self.palette)
+
+    def wanted_width(self) -> int:
+        if self.compact:
+            return px(RAIL)
+        # 2 x 8 around the entries, 9 for the scrollbar and 1 for the edge
+        return max([px(WIDE)] + [item.wanted_width() + px(26) for item in self.items.values()])
 
     def _arrange(self) -> None:
         for child in self.body.pack_slaves():
@@ -309,13 +327,13 @@ class Sidebar(tk.Frame):
             heading, rule = next(headings), next(rules)
             if self.compact or not title:
                 if not first:
-                    rule.pack(fill="x", padx=12, pady=6)
+                    rule.pack(fill="x", padx=px(12), pady=px(6))
             else:
-                heading.pack(fill="x", padx=18, pady=(0 if first else 10, 3))
+                heading.pack(fill="x", padx=px(18), pady=px(0 if first else 10, 3))
             for name in names:
                 item = self.items[name]
                 item.compact = self.compact
-                item.pack(fill="x", padx=8, pady=1)
+                item.pack(fill="x", padx=px(8), pady=1)
                 item.draw()
             first = False
 
@@ -323,7 +341,7 @@ class Sidebar(tk.Frame):
         if compact == self.compact:
             return
         self.compact = compact
-        self.configure(width=RAIL if compact else WIDE)
+        self.configure(width=self.wanted_width())
         self._arrange()
         self._draw_logo()
 
@@ -379,9 +397,9 @@ class Sidebar(tk.Frame):
                 ImageDraw.Draw(tile).rounded_rectangle([0, 0, 175, 143], radius=30, fill="#ffffff")
                 mark.thumbnail((152, 120), Image.Resampling.LANCZOS)
                 tile.alpha_composite(mark, ((176 - mark.width) // 2, (144 - mark.height) // 2))
-                im = tile.resize((44, 36), Image.Resampling.LANCZOS)
+                im = tile.resize(px(44, 36), Image.Resampling.LANCZOS)
             else:
-                im.thumbnail((144, 90), Image.Resampling.LANCZOS)
+                im.thumbnail(px(144, 90), Image.Resampling.LANCZOS)
             photo = self._logos[self.compact] = ImageTk.PhotoImage(im, master=self)
         self.logo.configure(image=photo)
 
@@ -392,7 +410,7 @@ class Sidebar(tk.Frame):
         self.canvas.configure(scrollregion=(0, 0, 1, max(total, view)))
         overflow = total > view > 1
         if overflow and not self.bar.winfo_ismapped():
-            self.bar.place(relx=1.0, x=-1, y=self.canvas.winfo_y(), height=view, anchor="ne", width=9)
+            self.bar.place(relx=1.0, x=-1, y=self.canvas.winfo_y(), height=view, anchor="ne", width=px(9))
         elif overflow:
             self.bar.place_configure(y=self.canvas.winfo_y(), height=view)
         else:

@@ -9,10 +9,10 @@ import sys
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import ttk
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
-from modules import modern_style
-from modules.modern_style import mix
+from modules import modern_style, safe_store
+from modules.modern_style import mix, px
 
 DEFAULT_FONT_FAMILY = "Noto Sans"
 DEFAULT_MONO_FAMILY = "DejaVu Sans Mono"
@@ -293,45 +293,77 @@ def detect_platform_fonts(root: tk.Misc) -> Tuple[str, str]:
     return ui_font, mono_font
 
 
-def _calibrate_linux_dpi(root: tk.Misc) -> None:
-    """Calibrate Tk X11 scaling on Linux so fonts are neither tiny (72 DPI) nor clipped."""
-    if not sys.platform.startswith("linux"):
-        return
-    try:
-        cur_scale = float(root.tk.call("tk", "scaling"))
-    except Exception:
-        cur_scale = 1.0
+TEXT_SIZES = (("Small", 0.9), ("Normal", 1.0), ("Large", 1.2), ("Very large", 1.45))
+_DISPLAY_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                             "AutoChemy_User_Data", ".autochemy_display.json")
+_LINUX_TEXT = 1.1  # point sizes look smaller on Linux than the same sizes on Windows and macOS
 
-    dpi = None
+
+def text_size() -> float:
+    """The factor chosen under View > Text size."""
     try:
-        out = subprocess.check_output(
-            ["xrdb", "-query"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=0.5,
-        )
+        value = float((safe_store.read_json(_DISPLAY_FILE) or {}).get("text_size", 1.0))
+    except Exception:
+        return 1.0
+    return value if 0.5 <= value <= 3.0 else 1.0
+
+
+def save_text_size(value: float) -> None:
+    safe_store.write_json(_DISPLAY_FILE, {"text_size": float(value)})
+
+
+def _desktop_dpi() -> Optional[float]:
+    """The DPI that the Linux desktop publishes for its scaling (Xft.dpi), or None."""
+    value = ""
+    try:
+        out = subprocess.check_output(["xrdb", "-query"], stderr=subprocess.DEVNULL, text=True, timeout=0.5)
         for line in out.splitlines():
             if line.lower().startswith("xft.dpi:"):
-                val = line.split(":", 1)[1].strip()
-                parsed = float(val)
-                if 72.0 <= parsed <= 300.0:
-                    dpi = parsed
+                value = line.split(":", 1)[1].strip()
                 break
     except Exception:
-        pass
-
-    if dpi is not None:
-        target = dpi / 72.0
-    else:
-        # Many X11 setups leave Tk at 72 DPI (scaling ~1.0), making point fonts 25% too small.
-        target = max(cur_scale, 96.0 / 72.0)
-
-    target = max(1.0, min(2.5, target))
-    if abs(target - cur_scale) > 0.08:
+        # xrdb is not installed everywhere. Tk reads the same resources for a window of class Xft.
         try:
-            root.tk.call("tk", "scaling", target)
+            probe = tk.Tk(className="Xft")
+            probe.withdraw()
+            value = probe.option_get("dpi", "Dpi")
+            probe.destroy()
         except Exception:
             pass
+    try:
+        dpi = float(value)
+    except ValueError:
+        return None
+    return dpi if 72.0 <= dpi <= 300.0 else None
+
+
+def linux_dpi(desktop: Optional[float], tk_scaling: float, width: int, height: int) -> float:
+    """DPI to draw with. A desktop that asks for more than 96 is followed.
+
+    Without desktop scaling a 4K screen still says 96, and everything would be tiny there. The
+    smaller side counts, so that two ordinary screens side by side are not taken for a large one.
+    """
+    dpi = desktop if desktop else max(96.0, tk_scaling * 72.0)
+    if dpi < 110 and min(height, width * 9 / 16) >= 1800:
+        dpi = 144.0
+    return max(96.0, min(240.0, dpi))
+
+
+def configure_scale(root: tk.Misc) -> None:
+    """Set the size of text (tk scaling) and of everything measured in pixels (modern_style.px)."""
+    chosen = text_size()
+    try:
+        current = float(root.tk.call("tk", "scaling"))
+        if sys.platform.startswith("linux"):
+            dpi = linux_dpi(_desktop_dpi(), current, root.winfo_screenwidth(), root.winfo_screenheight())
+            root.tk.call("tk", "scaling", dpi / 72.0 * _LINUX_TEXT * chosen)
+            modern_style.ui_scale = dpi / 96.0 * chosen
+        else:
+            if chosen != 1.0:
+                root.tk.call("tk", "scaling", current * chosen)
+            modern_style.ui_scale = chosen
+    except tk.TclError:
+        pass
 
 
 def _remap_font_value(value: Any, ui_font: str, mono_font: str) -> Any:
@@ -460,7 +492,7 @@ def install_font_mapper(ui_font: str, mono_font: str) -> None:
 
 
 def configure_default_fonts(root: tk.Misc) -> None:
-    _calibrate_linux_dpi(root)
+    configure_scale(root)
     ui_font, mono_font = detect_platform_fonts(root)
     install_font_mapper(ui_font, mono_font)
 
@@ -557,47 +589,47 @@ def configure_ttk_style(style: ttk.Style, mode: str) -> Dict[str, str]:
     style.map(".", foreground=[("disabled", muted)])
     style.configure("TFrame", background=bg)
     style.configure("TPanedwindow", background=bg)
-    style.configure("Sash", sashthickness=8, gripcount=0, **flat)
+    style.configure("Sash", sashthickness=px(8), gripcount=0, **flat)
     style.configure("TSeparator", background=line)
     style.configure("TLabel", background=bg, foreground=fg, font=(ui_font, base_pt))
     style.map("TLabel", background=[("disabled", bg)], foreground=[("disabled", muted)])
 
     for name in ("TButton", "TMenubutton"):
-        style.configure(name, background=button_bg, foreground=p["button_fg"], padding=(10, 5),
+        style.configure(name, background=button_bg, foreground=p["button_fg"], padding=px(10, 5),
                         width="", anchor="center", font=(ui_font, base_pt),
                         **({"borderwidth": 0} if rounded else {}))
         style.map(name, background=[("active", button_bg if rounded else line)],
                   foreground=[("disabled", mix(bg, muted, 0.65))])
-    style.configure("TMenubutton", padding=(10, 5, 2, 5))
+    style.configure("TMenubutton", padding=px(10, 5, 2, 5))
     style.configure("Accent.TButton", background=bg if rounded else p["accent"],
-                    foreground=p["on_accent"], padding=(14, 6), font=(ui_font, base_pt, "bold"))
+                    foreground=p["on_accent"], padding=px(14, 6), font=(ui_font, base_pt, "bold"))
     style.map("Accent.TButton", background=[("active", bg if rounded else p["accent"])],
               foreground=[("disabled", muted)])
     for name in ("Toolbutton", "Tab.Toolbutton"):
-        style.configure(name, background=bg, foreground=muted, padding=(8, 5), anchor="center",
+        style.configure(name, background=bg, foreground=muted, padding=px(8, 5), anchor="center",
                         font=(ui_font, base_pt), borderwidth=0)
         style.map(name, background=[("active", bg)],
                   foreground=[("selected", p["accent"]), ("disabled", mix(bg, muted, 0.5)), ("active", fg)])
-    style.configure("Tab.Toolbutton", padding=(11, 5))
+    style.configure("Tab.Toolbutton", padding=px(11, 5))
 
     for name in ("TCheckbutton", "TRadiobutton"):
-        style.configure(name, background=bg, foreground=fg, padding=(2, 3))
+        style.configure(name, background=bg, foreground=fg, padding=px(2, 3))
         style.map(name, background=[("active", bg)], foreground=[("disabled", muted)])
 
     field = p["entry_bg"]
     for name in ("TEntry", "TCombobox", "TSpinbox"):
         style.configure(name, fieldbackground=field, background=bg, foreground=p["entry_fg"],
-                        insertcolor=p["entry_insert"], padding=(7, 4), arrowcolor=muted,
+                        insertcolor=p["entry_insert"], padding=px(7, 4), arrowcolor=muted,
                         selectbackground=p["editor_select_bg"], selectforeground=p["editor_select_fg"])
         style.map(name, foreground=[("disabled", muted)], fieldbackground=[("readonly", field)],
                   bordercolor=[("focus", p["accent"])])
-    style.configure("TSpinbox", lightcolor=field, darkcolor=field, bordercolor=line, arrowsize=11)
+    style.configure("TSpinbox", lightcolor=field, darkcolor=field, bordercolor=line, arrowsize=px(11))
     style.map("TCombobox", background=[("active", bg)],
               fieldbackground=[("readonly", field)],
               foreground=[("disabled", muted), ("readonly", p["entry_fg"])],
               selectbackground=[("readonly", field)],
               selectforeground=[("readonly", p["entry_fg"])])
-    style.configure("Choice.TButton", foreground=p["accent"], font=(ui_font, base_pt + 3, "bold"), padding=(12, 7))
+    style.configure("Choice.TButton", foreground=p["accent"], font=(ui_font, base_pt + 3, "bold"), padding=px(12, 7))
     root = style.master
     # Classic Tk widgets (editors, lists, plain dialogs) created from now on. Colours that a
     # section sets itself still win.
@@ -625,10 +657,10 @@ def configure_ttk_style(style: ttk.Style, mode: str) -> Dict[str, str]:
         style.map(f"{orient}.TScrollbar", background=[("active", bg if rounded else line)])
         style.configure(f"{orient}.TProgressbar", background=p["accent"], troughcolor=p["trough"],
                         bordercolor=p["trough"], lightcolor=p["accent"], darkcolor=p["accent"],
-                        thickness=8)
+                        thickness=px(8))
 
     style.configure("TNotebook", background=bg, borderwidth=0, **flat)
-    style.configure("TNotebook.Tab", background=bg, foreground=muted, padding=[12, 6], **flat)
+    style.configure("TNotebook.Tab", background=bg, foreground=muted, padding=px(12, 6), **flat)
     style.map("TNotebook.Tab", background=[("selected", p["tab_selected"])],
               foreground=[("selected", p["accent"])])
     # Notebooks that use responsive.TabStrip draw their own wrapping tab row.
@@ -641,11 +673,11 @@ def configure_ttk_style(style: ttk.Style, mode: str) -> Dict[str, str]:
     style.configure("TLabelframe.Label", background=bg, foreground=fg, font=(ui_font, base_pt, "bold"))
 
     style.configure("Treeview", background=p["tree_bg"], foreground=p["tree_fg"],
-                    fieldbackground=p["tree_bg"], rowheight=max(26, int(base_pt * 2.6)),
+                    fieldbackground=p["tree_bg"], rowheight=max(px(26), tkfont.Font(root=style.master, font=(ui_font, base_pt)).metrics("linespace") + px(8)),
                     font=(ui_font, base_pt), bordercolor=line, lightcolor=p["tree_bg"],
                     darkcolor=p["tree_bg"], borderwidth=1)
     style.configure("Treeview.Heading", background=p["bg_sidebar_header"], foreground=muted,
-                    font=(ui_font, base_pt, "bold"), relief="flat", padding=(6, 5),
+                    font=(ui_font, base_pt, "bold"), relief="flat", padding=px(6, 5),
                     bordercolor=line, lightcolor=p["bg_sidebar_header"], darkcolor=p["bg_sidebar_header"])
     style.map("Treeview.Heading", background=[("active", line)], foreground=[("active", fg)])
     style.map("Treeview", background=[("selected", p["tree_sel_bg"])],
